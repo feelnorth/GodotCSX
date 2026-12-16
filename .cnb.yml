@@ -1,0 +1,38 @@
+# Stage 0: mirror only. Build/test gates will be added after review.
+main:
+  push:
+    - name: github mirror backup
+      docker:
+        image: node:20
+      imports:
+        - https://cnb.cool/godmud-2026/secrets/-/blob/main/github.yml
+      stages:
+        - name: check secret token injected
+          script: node tools/cnb-ci/push-github-mirror.cjs --step=check-env
+        - name: verify github api auth
+          script: node tools/cnb-ci/push-github-mirror.cjs --step=check-api
+        - name: verify token has git push write scope
+          script: node tools/cnb-ci/push-github-mirror.cjs --step=check-receive-pack
+        - name: clone clean bare repo from cnb
+          script: node tools/cnb-ci/push-github-mirror.cjs --step=clone-bare
+        - name: push main branch and tags to github
+          script: node tools/cnb-ci/push-github-mirror.cjs --step=push --mode=branch-and-tags
+
+v*:
+  tag_push:
+    - name: github tag mirror backup
+      docker:
+        image: node:20
+      imports:
+        - https://cnb.cool/godmud-2026/secrets/-/blob/main/github.yml
+      stages:
+        - name: check secret token injected
+          script: node tools/cnb-ci/push-github-mirror.cjs --step=check-env
+        - name: verify github api auth
+          script: node tools/cnb-ci/push-github-mirror.cjs --step=check-api
+        - name: verify token has git push write scope
+          script: node tools/cnb-ci/push-github-mirror.cjs --step=check-receive-pack
+        - name: clone clean bare repo from cnb
+          script: node tools/cnb-ci/push-github-mirror.cjs --step=clone-bare
+        - name: push tags to github
+          script: node tools/cnb-ci/push-github-mirror.cjs --step=push --mode=tags-only

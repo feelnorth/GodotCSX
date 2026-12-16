@@ -1,0 +1,42 @@
+# .NET build outputs
+**/bin/
+**/obj/
+**/.vs/
+**/.idea/
+*.user
+*.suo
+
+# Godot editor/import cache
+.godot/
+**/.godot/
+
+# Native and Web build outputs
+build/
+dist/
+artifacts/
+*.pck
+*.wasm
+*.a
+*.lib
+*.dll
+*.so
+*.dylib
+*.framework/
+*.xcframework/
+
+# Downloaded SDKs and runtimes
+.tools/
+tools/emsdk/
+tools/mono-runtime/
+tools/dotnet-runtime/
+runtime-cache/
+packages/
+stage0/dotnet-probe/
+stage0/.tools/
+.generated-checks/
+.cnb-mirror-tmp.git/
+
+# Local test outputs and logs
+TestResults/
+*.log
+*.tmp
