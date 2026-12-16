@@ -8,32 +8,33 @@ const outputPath = path.join(outputDir, "wechat-wasm-compatibility.json");
 const defaultTemplateDir = path.join(process.env.APPDATA || "", "Godot", "export_templates", "4.6.2.stable");
 const selectedTemplateNames = new Set(["web_nothreads_release.zip"]);
 const forbiddenTargetFeatures = new Set(["call-indirect-overlong", "exception-handling"]);
+const exceptionHandlingOpcodes = new Set([0x06, 0x07, 0x08, 0x09, 0x18, 0x19, 0x1f]);
 const strict = process.argv.includes("--strict");
 
 function main() {
   fs.mkdirSync(outputDir, { recursive: true });
-  const wasmFiles = collectWasmFiles();
+  const wasmFiles = collectWasmFiles(parseInspectWasmArguments());
   const templateFiles = collectTemplateFiles();
   const inspectedWasm = wasmFiles.map(candidate => inspectWasmFile(candidate.filePath, candidate.role));
   const inspectedTemplates = templateFiles.map(candidate => inspectTemplateZip(candidate.filePath, candidate.role));
   const bridgeCallbackReturn = inspectJavaScriptBridgeCallbackReturn();
   const incompatible = [
-    ...inspectedWasm.filter(item => item.status === "inspected" && item.hasExceptionSection),
-    ...inspectedTemplates.filter(item => item.status === "inspected" && item.hasExceptionSection),
+    ...inspectedWasm.filter(item => item.hasExceptionSection),
+    ...inspectedTemplates.filter(item => item.hasExceptionSection),
   ];
   const forbiddenFeatureArtifacts = [
-    ...inspectedWasm.filter(item => item.status === "inspected" && item.forbiddenTargetFeatures.length > 0),
+    ...inspectedWasm.filter(item => (item.forbiddenTargetFeatures || []).length > 0),
     ...inspectedTemplates.flatMap(item =>
-      item.status === "inspected"
-        ? item.entries.filter(entry => entry.status === "inspected" && entry.forbiddenTargetFeatures.length > 0)
+      item.entries
+        ? item.entries.filter(entry => (entry.forbiddenTargetFeatures || []).length > 0)
         : [],
     ),
   ];
   const overlongCallIndirectArtifacts = [
-    ...inspectedWasm.filter(item => item.status === "inspected" && item.overlongCallIndirectCount > 0),
+    ...inspectedWasm.filter(item => (item.overlongCallIndirectCount || 0) > 0),
     ...inspectedTemplates.flatMap(item =>
-      item.status === "inspected"
-        ? item.entries.filter(entry => entry.status === "inspected" && entry.overlongCallIndirectCount > 0)
+      item.entries
+        ? item.entries.filter(entry => (entry.overlongCallIndirectCount || 0) > 0)
         : [],
     ),
   ];
@@ -42,6 +43,11 @@ function main() {
   const blockingOverlongCallIndirectArtifacts = overlongCallIndirectArtifacts.filter(
     item => item.blocking && isOverlongCallIndirectBlockingRole(item.role),
   );
+  const blockingScanFailures = [
+    ...inspectedWasm,
+    ...inspectedTemplates,
+    ...inspectedTemplates.flatMap(item => item.entries || []),
+  ].filter(item => item.blocking && (item.status === "failed" || item.status === "missing-wasm"));
   const blockingSourceIssues = bridgeCallbackReturn.blocking && bridgeCallbackReturn.status !== "passed" ? [bridgeCallbackReturn] : [];
 
   const report = {
@@ -49,6 +55,7 @@ function main() {
       blockingIncompatible.length > 0 ||
       blockingForbiddenFeatureArtifacts.length > 0 ||
       blockingOverlongCallIndirectArtifacts.length > 0 ||
+      blockingScanFailures.length > 0 ||
       blockingSourceIssues.length > 0
         ? "blocked"
         : "passed",
@@ -66,9 +73,12 @@ function main() {
     blockingForbiddenFeatureArtifacts,
     overlongCallIndirectArtifacts,
     blockingOverlongCallIndirectArtifacts,
+    blockingScanFailures,
     blockingSourceIssues,
     recommendation:
-      blockingIncompatible.length > 0
+      blockingScanFailures.length > 0
+        ? "A strict candidate could not be scanned completely. Treat the artifact as blocked and update the instruction scanner before accepting it."
+        : blockingIncompatible.length > 0
         ? "Build or install a Godot Web export template without Wasm EH. For Godot 4.6.2, inspect platform/web/detect.py and replace SUPPORT_LONGJMP='wasm' with a WeChat-compatible longjmp mode before compiling custom web_nothreads_release.zip."
         : blockingOverlongCallIndirectArtifacts.length > 0
           ? "Canonicalize Web side modules after linking so call_indirect immediates use canonical LEB encoding. For godottsx_runtime.wasm, run tools/web-wasm-side-module-abi/canonicalize-side-module-wasm.cjs or rebuild via native/godottsx_runtime/SConstruct."
@@ -100,10 +110,25 @@ function main() {
     (blockingIncompatible.length > 0 ||
       blockingForbiddenFeatureArtifacts.length > 0 ||
       blockingOverlongCallIndirectArtifacts.length > 0 ||
+      blockingScanFailures.length > 0 ||
       blockingSourceIssues.length > 0)
   ) {
     process.exit(1);
   }
+}
+
+function parseInspectWasmArguments() {
+  const values = [];
+  for (let index = 0; index < process.argv.length; index += 1) {
+    const argument = process.argv[index];
+    if (argument.startsWith("--inspect-wasm=")) {
+      values.push(argument.slice("--inspect-wasm=".length));
+    } else if (argument === "--inspect-wasm" && process.argv[index + 1]) {
+      values.push(process.argv[index + 1]);
+      index += 1;
+    }
+  }
+  return values;
 }
 
 function inspectJavaScriptBridgeCallbackReturn() {
@@ -138,8 +163,14 @@ function inspectJavaScriptBridgeCallbackReturn() {
   };
 }
 
-function collectWasmFiles() {
+function collectWasmFiles(extraWasmFiles = []) {
   const candidates = [
+    ...extraWasmFiles.map(filePath => ({
+      filePath: path.resolve(filePath),
+      role: "custom-built-template-wasm",
+      blocking: true,
+      required: true,
+    })),
     {
       filePath: path.join(root, "godot-js-bridge-demo", "build", "wechatgame", "godot", "index.wasm"),
       role: "exported-wechat-wasm",
@@ -182,7 +213,7 @@ function collectWasmFiles() {
     },
   ];
   return uniqueCandidates(candidates).filter(
-    candidate => fs.existsSync(candidate.filePath) && fs.statSync(candidate.filePath).isFile(),
+    candidate => candidate.required || (fs.existsSync(candidate.filePath) && fs.statSync(candidate.filePath).isFile()),
   );
 }
 
@@ -219,6 +250,7 @@ function inspectWasmFile(filePath, candidateRole) {
   try {
     const bytes = fs.readFileSync(filePath);
     const sections = inspectWasmSections(bytes);
+    const metadata = createSectionMetadata(sections);
     return createInspectionResult({
       artifact: filePath,
       kind: "wasm-file",
@@ -226,12 +258,14 @@ function inspectWasmFile(filePath, candidateRole) {
       size: bytes.length,
       bytes,
       sections,
+      ...metadata,
     });
   } catch (error) {
     return {
       status: "failed",
       kind: "wasm-file",
       role: candidateRole,
+      blocking: isBlockingRole(candidateRole),
       artifact: filePath,
       error: error && error.message ? error.message : String(error),
     };
@@ -246,12 +280,14 @@ function inspectTemplateZip(filePath, candidateRole) {
         status: "missing-wasm",
         kind: "template-zip",
         role: candidateRole,
+        blocking: isBlockingRole(candidateRole),
         artifact: filePath,
       };
     }
     const inspectedEntries = entries.map(entry => {
       const bytes = readZipEntryBytes(filePath, entry);
       const sections = inspectWasmSections(bytes);
+      const metadata = createSectionMetadata(sections);
       return createInspectionResult({
         artifact: filePath,
         kind: "template-zip-entry",
@@ -260,6 +296,7 @@ function inspectTemplateZip(filePath, candidateRole) {
         size: bytes.length,
         bytes,
         sections,
+        ...metadata,
       });
     });
     return {
@@ -277,19 +314,30 @@ function inspectTemplateZip(filePath, candidateRole) {
       status: "failed",
       kind: "template-zip",
       role: candidateRole,
+      blocking: isBlockingRole(candidateRole),
       artifact: filePath,
       error: error && error.message ? error.message : String(error),
     };
   }
 }
 
-function createInspectionResult({ artifact, kind, role, entry, size, bytes, sections }) {
+function createSectionMetadata(sections) {
   const sectionIds = sections.map(section => section.id);
   const targetFeatures = sections.flatMap(section => section.targetFeatures || []);
   const forbidden = targetFeatures.filter(feature => forbiddenTargetFeatures.has(feature.name));
-  const overlongCallIndirect = detectOverlongCallIndirect(bytes, sections);
+  return { sectionIds, targetFeatures, forbiddenTargetFeatures: forbidden };
+}
+
+function createInspectionResult({ artifact, kind, role, entry, size, bytes, sections, sectionIds, targetFeatures, forbiddenTargetFeatures: forbidden }) {
+  let overlongCallIndirect = [];
+  let scanError = null;
+  try {
+    overlongCallIndirect = detectOverlongCallIndirect(bytes, sections);
+  } catch (error) {
+    scanError = error && error.message ? error.message : String(error);
+  }
   return {
-    status: "inspected",
+    status: scanError ? "failed" : "inspected",
     kind,
     role,
     blocking: isBlockingRole(role),
@@ -303,6 +351,7 @@ function createInspectionResult({ artifact, kind, role, entry, size, bytes, sect
     overlongCallIndirect: overlongCallIndirect.slice(0, 20),
     sectionIds,
     sections,
+    error: scanError,
   };
 }
 
@@ -448,12 +497,17 @@ function skipInstructionImmediate(bytes, offset, endOffset, opcode) {
     opcode === 0x1a ||
     opcode === 0x1b ||
     opcode === 0xd1 ||
-    (opcode >= 0x45 && opcode <= 0xc4)
+    (opcode >= 0x45 && opcode <= 0xc4) ||
+    opcode === 0xd3 ||
+    opcode === 0xd4
   ) {
     return offset;
   }
   if (opcode === 0x02 || opcode === 0x03 || opcode === 0x04) {
     return skipBlockType(bytes, offset, endOffset);
+  }
+  if (exceptionHandlingOpcodes.has(opcode)) {
+    return skipExceptionHandlingImmediate(bytes, offset, endOffset, opcode);
   }
   if (opcode === 0x0c || opcode === 0x0d || opcode === 0x10 || opcode === 0x12 || (opcode >= 0x20 && opcode <= 0x26) || opcode === 0xd2) {
     return readUnsignedLeb128WithLength(bytes, offset, endOffset).offset;
@@ -499,7 +553,86 @@ function skipInstructionImmediate(bytes, offset, endOffset, opcode) {
   if (opcode === 0xfc) {
     return skipFcImmediate(bytes, offset, endOffset);
   }
+  if (opcode === 0xd5 || opcode === 0xd6) {
+    return readUnsignedLeb128WithLength(bytes, offset, endOffset).offset;
+  }
+  if (opcode === 0xfd) {
+    return skipSimdImmediate(bytes, offset, endOffset);
+  }
+  if (opcode === 0xfe) {
+    return skipAtomicImmediate(bytes, offset, endOffset);
+  }
   throw new Error(`Unsupported wasm opcode 0x${opcode.toString(16)} while scanning call_indirect.`);
+}
+
+function skipExceptionHandlingImmediate(bytes, offset, endOffset, opcode) {
+  if (opcode === 0x06) {
+    return skipBlockType(bytes, offset, endOffset);
+  }
+  if (opcode === 0x19) {
+    return offset;
+  }
+  if (opcode === 0x1f) {
+    return skipTryTableImmediate(bytes, offset, endOffset);
+  }
+  return readUnsignedLeb128WithLength(bytes, offset, endOffset).offset;
+}
+
+function skipTryTableImmediate(bytes, offset, endOffset) {
+  let cursor = skipBlockType(bytes, offset, endOffset);
+  const catchCount = readUnsignedLeb128WithLength(bytes, cursor, endOffset);
+  cursor = catchCount.offset;
+  for (let index = 0; index < catchCount.value; index += 1) {
+    if (cursor >= endOffset) {
+      throw new Error("Unexpected end of try_table catch entry.");
+    }
+    const kind = bytes[cursor];
+    cursor += 1;
+    if (kind === 0x00 || kind === 0x01) {
+      cursor = readUnsignedLeb128WithLength(bytes, cursor, endOffset).offset;
+    }
+    cursor = readUnsignedLeb128WithLength(bytes, cursor, endOffset).offset;
+  }
+  return cursor;
+}
+
+function skipSimdImmediate(bytes, offset, endOffset) {
+  const subopcode = readUnsignedLeb128WithLength(bytes, offset, endOffset);
+  let cursor = subopcode.offset;
+  const value = subopcode.value;
+  // SIMD vector loads and stores 0x00..0x0b carry memarg.
+  if (value <= 0x0b || (value >= 0x54 && value <= 0x5d)) {
+    cursor = skipMemoryImmediate(bytes, cursor, endOffset);
+    if (value >= 0x54 && value <= 0x5b) return assertRange(cursor + 1, endOffset);
+    return cursor;
+  }
+  // v128.const and i8x16.shuffle carry sixteen lane bytes.
+  if (value === 0x0c || value === 0x0d) {
+    return assertRange(cursor + 16, endOffset);
+  }
+  // Lane extract/replace operations carry one lane index byte.
+  if (value >= 0x15 && value <= 0x22) {
+    return assertRange(cursor + 1, endOffset);
+  }
+  // Currently assigned SIMD subopcodes in the remaining range are plain ops.
+  if (value >= 0x0e && value <= 0xff) return cursor;
+  throw new Error(`Unsupported wasm SIMD subopcode ${value} while scanning call_indirect.`);
+}
+
+function skipAtomicImmediate(bytes, offset, endOffset) {
+  const subopcode = readUnsignedLeb128WithLength(bytes, offset, endOffset);
+  if (subopcode.value === 0x03) {
+    return assertRange(subopcode.offset + 1, endOffset);
+  }
+  if (subopcode.value <= 0x02 || (subopcode.value >= 0x10 && subopcode.value <= 0x4e)) {
+    return skipMemoryImmediate(bytes, subopcode.offset, endOffset);
+  }
+  throw new Error(`Unsupported wasm atomic subopcode ${subopcode.value} while scanning call_indirect.`);
+}
+
+function skipMemoryImmediate(bytes, offset, endOffset) {
+  const align = readUnsignedLeb128WithLength(bytes, offset, endOffset);
+  return readUnsignedLeb128WithLength(bytes, align.offset, endOffset).offset;
 }
 
 function skipFcImmediate(bytes, offset, endOffset) {
@@ -733,5 +866,6 @@ if (require.main === module) {
 
 module.exports = {
   detectOverlongCallIndirect,
+  inspectWasmFile,
   inspectWasmSections,
 };

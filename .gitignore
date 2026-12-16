@@ -34,7 +34,9 @@ packages/
 stage0/dotnet-probe/
 stage0/.tools/
 .generated-checks/
+.stage0-public-clean/
 .cnb-mirror-tmp.git/
+.generated-checks/work-orders/
 
 # Local test outputs and logs
 TestResults/

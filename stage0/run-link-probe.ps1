@@ -1,6 +1,7 @@
 param(
     [string]$Repo = (Split-Path -Parent $PSScriptRoot),
-    [string]$GodotTsxRoot = "E:\project\cocos\workspace\godot\JsBradge",
+    [Parameter(Mandatory = $true)]
+    [string]$GodotTsxRoot,
     [string]$RuntimePack = "10.0.10"
 )
 
