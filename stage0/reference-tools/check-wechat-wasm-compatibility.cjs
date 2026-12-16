@@ -41,7 +41,7 @@ function main() {
   const blockingIncompatible = incompatible.filter(item => item.blocking);
   const blockingForbiddenFeatureArtifacts = forbiddenFeatureArtifacts.filter(item => item.blocking);
   const blockingOverlongCallIndirectArtifacts = overlongCallIndirectArtifacts.filter(
-    item => item.blocking && isOverlongCallIndirectBlockingRole(item.role),
+    item => item.blocking,
   );
   const blockingScanFailures = [
     ...inspectedWasm,
@@ -842,10 +842,6 @@ function sectionName(id) {
 
 function isBlockingRole(role) {
   return role !== "installed-advisory-template";
-}
-
-function isOverlongCallIndirectBlockingRole(role) {
-  return /dispatcher/i.test(String(role || ""));
 }
 
 function uniqueCandidates(values) {

@@ -2,6 +2,7 @@
 "use strict";
 
 const assert = require("node:assert/strict");
+const childProcess = require("node:child_process");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -92,12 +93,27 @@ try {
   assert.equal(unsupported.status, "failed");
   assert.equal(unsupported.blocking, true);
 
+  const cliCandidate = path.join(tempDir, "cli-overlong.wasm");
+  const cliModule = wasmModule({ instructions: [...overlongCallIndirect, 0x0b] });
+  fs.writeFileSync(cliCandidate, cliModule);
+  const checkerPath = path.resolve(__dirname, "../reference-tools/check-wechat-wasm-compatibility.cjs");
+  const cliResult = childProcess.spawnSync(process.execPath, [checkerPath, "--strict", "--inspect-wasm", cliCandidate], {
+    encoding: "utf8",
+    env: { ...process.env, GODOTCSX_WORK_ORDERS_ONLY: "1" },
+  });
+  assert.notEqual(cliResult.status, 0, "strict CLI must reject overlong call_indirect on a custom template role");
+  const generatedReportPath = path.resolve(__dirname, "../../.generated-checks/wechat-wasm-compatibility.json");
+  const generatedReport = JSON.parse(fs.readFileSync(generatedReportPath, "utf8"));
+  assert.equal(generatedReport.status, "blocked");
+  assert.equal(generatedReport.blockingOverlongCallIndirectArtifacts.length, 1);
+
   console.log("PASS: EH-Wasm is detected");
   console.log("PASS: EH-JS module without EH is scanned");
   console.log("PASS: SIMD immediate is skipped and later call_indirect is scanned");
   console.log("PASS: atomic immediate is skipped and later call_indirect is scanned");
   console.log("PASS: SIMD lane memory immediate is skipped and later call_indirect is scanned");
   console.log("PASS: unsupported opcode produces a blocking scan failure");
+  console.log("PASS: strict CLI final decision blocks overlong call_indirect on custom template role");
 } finally {
   fs.rmSync(tempDir, { recursive: true, force: true });
 }
