@@ -1,0 +1,25 @@
+{
+  "description": "GodotCSX managed WebAssembly stage-zero mini-game host",
+  "miniprogramRoot": "./",
+  "compileType": "minigame",
+  "libVersion": "latest",
+  "appid": "touristappid",
+  "projectname": "GodotCSX Stage 0 mini-game",
+  "setting": {
+    "urlCheck": false,
+    "es6": true,
+    "enhance": true,
+    "minified": true,
+    "compileHotReLoad": false,
+    "checkInvalidKey": true,
+    "checkSiteMap": false,
+    "checkIsLogin": false,
+    "useMultiFrameRuntime": false,
+    "useApiHook": true,
+    "useApiHostProcess": true,
+    "babelSetting": { "ignore": [], "disablePlugins": [], "outputPath": "" },
+    "useCompilerPlugins": false,
+    "showShadowRootInWxmlPanel": true
+  },
+  "condition": {}
+}

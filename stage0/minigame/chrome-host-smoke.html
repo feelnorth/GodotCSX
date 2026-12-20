@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>GodotCSX mini-game host smoke test</title>
+</head>
+<body style="margin:0;background:#111">
+  <canvas id="canvas" width="640" height="360"></canvas>
+  <script>
+    const canvas = document.getElementById("canvas");
+    const worker = new Worker("chrome-host-smoke-worker.js");
+    globalThis.godotcsxStage0Record = { events: [], environment: "Chrome worker with simulated mini-game APIs" };
+    worker.onmessage = ({ data }) => {
+      if (data.type !== "stage0-record") {
+        godotcsxStage0Record.events.push(data);
+        console[data.level || "log"](...data.values);
+        return;
+      }
+      godotcsxStage0Record = data.record;
+      console.log(JSON.stringify({ savedByWorker: data.record.checks }));
+      fetch("/__stage0/record", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ output: new URLSearchParams(location.search).get("output") || "wechat-minigame-round6/chrome-host.raw.json", record: data.record }),
+      }).then(response => { if (!response.ok) throw new Error(`Saving Chrome record failed: ${response.status}`); return response.json(); })
+        .then(result => console.log(`GODOTCSX_MINIGAME_RECORD_SAVED=${result.saved}`))
+        .catch(error => console.error(error));
+    };
+    worker.onerror = event => console.error(event.message);
+    const offscreen = canvas.transferControlToOffscreen();
+    worker.postMessage({ canvas: offscreen }, [offscreen]);
+  </script>
+</body>
+</html>
+
+

@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>GodotCSX Stage Zero</title>
+  <style>
+    html, body, canvas { margin: 0; width: 100%; height: 100%; background: #111; overflow: hidden; }
+    canvas { display: block; }
+  </style>
+</head>
+<body>
+  <canvas id="canvas"></canvas>
+  <script>
+    const stage0Record = globalThis.godotcsxStage0Record = {
+      url: location.href,
+      timeOrigin: performance.timeOrigin,
+      userAgent: navigator.userAgent,
+      startedAt: new Date(performance.timeOrigin).toISOString(),
+      viewport: { width: innerWidth, height: innerHeight, devicePixelRatio },
+      events: [],
+      memorySamples: []
+    };
+    for (const level of ["log", "warn", "error"]) {
+      const original = console[level].bind(console);
+      console[level] = (...values) => {
+        stage0Record.events.push({
+          level,
+          elapsedMs: performance.now(),
+          values: values.map(value => value instanceof Error ? value.stack : String(value))
+        });
+        original(...values);
+      };
+    }
+    addEventListener("error", event => console.error(event.error ?? event.message));
+    addEventListener("unhandledrejection", event => console.error(event.reason));
+    globalThis.saveGodotcsxStage0Record = async output => {
+      const record = structuredClone(stage0Record);
+      record.finishedAt = new Date().toISOString();
+      const messages = record.events.flatMap(event => event.values);
+      record.pageState = document.readyState;
+      record.requests = performance.getEntriesByType("resource").map(resource => ({ name: resource.name, responseStatus: resource.responseStatus ?? null, transferSize: resource.transferSize }));
+      const markers = [
+        "MANAGED_CALL", "EXCEPTION", "TASK_DELAY", "NODE2D", "NODE2D_PROCESS",
+        "TIMER_SIGNAL", "HOT_RELOAD"
+      ].map(name => `GODOTCSX_CHECK_${name}=PASS`);
+      markers.push("GODOTCSX_MONO_UNMANAGED_ENTRY=PASS", "GODOTCSX_FIRST_FRAME=PASS", "GODOTCSX_ENGINE=PASS");
+      record.checks = Object.fromEntries(markers.map(marker => [marker, messages.some(value => value.includes(marker))]));
+      record.firstFrameMs = record.events.find(event => event.values.some(value => value.includes("GODOTCSX_FIRST_FRAME=PASS")))?.elapsedMs;
+      record.peakWasmMemoryBytes = Math.max(0, ...messages
+        .filter(value => /^GODOTCSX_MEMORY_(SAMPLE|BASELINE|BENCHMARK)=/.test(value))
+        .map(value => Number(value.split("=")[1])));
+      record.peakJsHeapUsedBytes = Math.max(0, ...record.memorySamples.map(sample => sample.jsHeapUsedBytes ?? 0));
+      const response = await fetch("/__stage0/record", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ output, record })
+      });
+      if (!response.ok) throw new Error(await response.text());
+      return { ...await response.json(), checks: record.checks, firstFrameMs: record.firstFrameMs };
+    };
+    setInterval(() => {
+      stage0Record.memorySamples.push({
+        elapsedMs: performance.now(),
+        jsHeapUsedBytes: performance.memory?.usedJSHeapSize ?? null
+      });
+    }, 250);
+  </script>
+  <script src="godot.js"></script>
+  <script>
+    const parameters = new URLSearchParams(location.search);
+    const stage0Args = [];
+    if (parameters.has("benchmark")) stage0Args.push("--stage0-benchmark");
+    if (parameters.has("first-frame-only")) stage0Args.push("--stage0-first-frame-only");
+    if (parameters.has("exception-benchmark")) stage0Args.push("--stage0-eh-benchmark");
+    const engineArguments = stage0Args.length === 0 ? [] : ["--", ...stage0Args];
+    const engine = new Engine({
+      args: engineArguments,
+      canvasResizePolicy: 2,
+      executable: "godot",
+      mainPack: "godot.pck",
+      gdextensionLibs: [],
+      ensureCrossOriginIsolationHeaders: false,
+      serviceWorker: ""
+    });
+    engine.startGame().then(() => {
+      console.log("GODOTCSX_ENGINE=PASS");
+    }).catch(error => console.error("GODOTCSX_ENGINE=FAIL", error));
+  </script>
+</body>
+</html>

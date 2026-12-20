@@ -1,0 +1,181 @@
+diff --git a/drivers/gles3/rasterizer_scene_gles3.cpp b/drivers/gles3/rasterizer_scene_gles3.cpp
+index 04e07531de..37dbabc425 100644
+--- a/drivers/gles3/rasterizer_scene_gles3.cpp
++++ b/drivers/gles3/rasterizer_scene_gles3.cpp
+@@ -48,6 +48,8 @@
+ 
+ #ifdef GLES3_ENABLED
+ 
++static constexpr uint32_t GLES3_MAX_DIRECTIONAL_LIGHTS = 4;
++
+ RasterizerSceneGLES3 *RasterizerSceneGLES3::singleton = nullptr;
+ 
+ RenderGeometryInstance *RasterizerSceneGLES3::geometry_instance_create(RID p_base) {
+@@ -1676,7 +1678,7 @@ void RasterizerSceneGLES3::_setup_lights(const RenderDataGLES3 *p_render_data, b
+ 		RS::LightType type = light_storage->light_get_type(base);
+ 		switch (type) {
+ 			case RS::LIGHT_DIRECTIONAL: {
+-				if (r_directional_light_count >= RendererSceneRender::MAX_DIRECTIONAL_LIGHTS || light_storage->light_directional_get_sky_mode(base) == RS::LIGHT_DIRECTIONAL_SKY_MODE_SKY_ONLY) {
++				if (r_directional_light_count >= GLES3_MAX_DIRECTIONAL_LIGHTS || light_storage->light_directional_get_sky_mode(base) == RS::LIGHT_DIRECTIONAL_SKY_MODE_SKY_ONLY) {
+ 					continue;
+ 				}
+ 
+@@ -1687,7 +1689,7 @@ void RasterizerSceneGLES3::_setup_lights(const RenderDataGLES3 *p_render_data, b
+ 
+ 				if (has_shadow) {
+ 					// Lights with shadow are incremented from the end of the array.
+-					index = MAX_DIRECTIONAL_LIGHTS - 1 - r_directional_shadow_count;
++					index = GLES3_MAX_DIRECTIONAL_LIGHTS - 1 - r_directional_shadow_count;
+ 				}
+ 				DirectionalLightData &light_data = scene_state.directional_lights[index];
+ 
+@@ -1732,7 +1734,7 @@ void RasterizerSceneGLES3::_setup_lights(const RenderDataGLES3 *p_render_data, b
+ 						: 0.0;
+ 
+ 				if (has_shadow) {
+-					DirectionalShadowData &shadow_data = scene_state.directional_shadows[MAX_DIRECTIONAL_LIGHTS - 1 - r_directional_shadow_count];
++					DirectionalShadowData &shadow_data = scene_state.directional_shadows[GLES3_MAX_DIRECTIONAL_LIGHTS - 1 - r_directional_shadow_count];
+ 
+ 					RS::LightDirectionalShadowMode shadow_mode = light_storage->light_directional_get_shadow_mode(base);
+ 
+@@ -1994,7 +1996,7 @@ void RasterizerSceneGLES3::_setup_lights(const RenderDataGLES3 *p_render_data, b
+ 
+ 	glBindBufferBase(GL_UNIFORM_BUFFER, SCENE_DIRECTIONAL_LIGHT_UNIFORM_LOCATION, scene_state.directional_light_buffer);
+ 	if (r_directional_light_count) {
+-		glBufferData(GL_UNIFORM_BUFFER, sizeof(DirectionalLightData) * MAX_DIRECTIONAL_LIGHTS, scene_state.directional_lights, GL_STREAM_DRAW);
++		glBufferData(GL_UNIFORM_BUFFER, sizeof(DirectionalLightData) * GLES3_MAX_DIRECTIONAL_LIGHTS, scene_state.directional_lights, GL_STREAM_DRAW);
+ 	}
+ 
+ 	glBindBufferBase(GL_UNIFORM_BUFFER, SCENE_POSITIONAL_SHADOW_UNIFORM_LOCATION, scene_state.positional_shadow_buffer);
+@@ -2004,7 +2006,7 @@ void RasterizerSceneGLES3::_setup_lights(const RenderDataGLES3 *p_render_data, b
+ 
+ 	glBindBufferBase(GL_UNIFORM_BUFFER, SCENE_DIRECTIONAL_SHADOW_UNIFORM_LOCATION, scene_state.directional_shadow_buffer);
+ 	if (r_directional_shadow_count) {
+-		glBufferData(GL_UNIFORM_BUFFER, sizeof(DirectionalShadowData) * MAX_DIRECTIONAL_LIGHTS, scene_state.directional_shadows, GL_STREAM_DRAW);
++		glBufferData(GL_UNIFORM_BUFFER, sizeof(DirectionalShadowData) * GLES3_MAX_DIRECTIONAL_LIGHTS, scene_state.directional_shadows, GL_STREAM_DRAW);
+ 	}
+ 	glBindBuffer(GL_UNIFORM_BUFFER, 0);
+ }
+@@ -3232,7 +3234,7 @@ void RasterizerSceneGLES3::_render_list_template(RenderListParameters *p_params,
+ 						continue;
+ 					}
+ 				} else if (pass > 0) {
+-					uint32_t shadow_id = MAX_DIRECTIONAL_LIGHTS - 1 - (pass - int32_t(inst->light_passes.size()));
++					uint32_t shadow_id = GLES3_MAX_DIRECTIONAL_LIGHTS - 1 - (pass - int32_t(inst->light_passes.size()));
+ 					if (inst->lightmap_instance.is_valid() && scene_state.directional_lights[shadow_id].bake_mode == RenderingServer::LIGHT_BAKE_STATIC) {
+ 						// Skip shadows for static lights on meshes with a lightmap.
+ 						continue;
+@@ -3485,7 +3487,7 @@ void RasterizerSceneGLES3::_render_list_template(RenderListParameters *p_params,
+ 					} else {
+ 						// Render directional lights.
+ 
+-						uint32_t shadow_id = MAX_DIRECTIONAL_LIGHTS - 1 - (pass - int32_t(inst->light_passes.size()));
++						uint32_t shadow_id = GLES3_MAX_DIRECTIONAL_LIGHTS - 1 - (pass - int32_t(inst->light_passes.size()));
+ 						if (!(scene_state.directional_lights[shadow_id].mask & inst->layer_mask)) {
+ 							// Disable additive lighting when masks are not overlapping.
+ 							spec_constants &= ~SceneShaderGLES3::USE_ADDITIVE_LIGHTING;
+@@ -3556,7 +3558,7 @@ void RasterizerSceneGLES3::_render_list_template(RenderListParameters *p_params,
+ 							}
+ 						}
+ 					} else {
+-						uint32_t shadow_id = MAX_DIRECTIONAL_LIGHTS - 1 - (pass - int32_t(inst->light_passes.size()));
++						uint32_t shadow_id = GLES3_MAX_DIRECTIONAL_LIGHTS - 1 - (pass - int32_t(inst->light_passes.size()));
+ 						material_storage->shaders.scene_shader.version_set_uniform(SceneShaderGLES3::DIRECTIONAL_SHADOW_INDEX, shadow_id, shader->version, instance_variant, spec_constants);
+ 
+ 						GLuint tex = GLES3::LightStorage::get_singleton()->directional_shadow_get_texture();
+@@ -4389,8 +4391,8 @@ RasterizerSceneGLES3::RasterizerSceneGLES3() {
+ 		glBindBuffer(GL_UNIFORM_BUFFER, scene_state.spot_light_buffer);
+ 		GLES3::Utilities::get_singleton()->buffer_allocate_data(GL_UNIFORM_BUFFER, scene_state.spot_light_buffer, light_buffer_size, nullptr, GL_STREAM_DRAW, "SpotLight UBO");
+ 
+-		uint32_t directional_light_buffer_size = MAX_DIRECTIONAL_LIGHTS * sizeof(DirectionalLightData);
+-		scene_state.directional_lights = memnew_arr(DirectionalLightData, MAX_DIRECTIONAL_LIGHTS);
++		uint32_t directional_light_buffer_size = GLES3_MAX_DIRECTIONAL_LIGHTS * sizeof(DirectionalLightData);
++		scene_state.directional_lights = memnew_arr(DirectionalLightData, GLES3_MAX_DIRECTIONAL_LIGHTS);
+ 		glGenBuffers(1, &scene_state.directional_light_buffer);
+ 		glBindBuffer(GL_UNIFORM_BUFFER, scene_state.directional_light_buffer);
+ 		GLES3::Utilities::get_singleton()->buffer_allocate_data(GL_UNIFORM_BUFFER, scene_state.directional_light_buffer, directional_light_buffer_size, nullptr, GL_STREAM_DRAW, "DirectionalLight UBO");
+@@ -4401,8 +4403,8 @@ RasterizerSceneGLES3::RasterizerSceneGLES3() {
+ 		glBindBuffer(GL_UNIFORM_BUFFER, scene_state.positional_shadow_buffer);
+ 		GLES3::Utilities::get_singleton()->buffer_allocate_data(GL_UNIFORM_BUFFER, scene_state.positional_shadow_buffer, shadow_buffer_size, nullptr, GL_STREAM_DRAW, "Positional Shadow UBO");
+ 
+-		uint32_t directional_shadow_buffer_size = MAX_DIRECTIONAL_LIGHTS * sizeof(DirectionalShadowData);
+-		scene_state.directional_shadows = memnew_arr(DirectionalShadowData, MAX_DIRECTIONAL_LIGHTS);
++		uint32_t directional_shadow_buffer_size = GLES3_MAX_DIRECTIONAL_LIGHTS * sizeof(DirectionalShadowData);
++		scene_state.directional_shadows = memnew_arr(DirectionalShadowData, GLES3_MAX_DIRECTIONAL_LIGHTS);
+ 		glGenBuffers(1, &scene_state.directional_shadow_buffer);
+ 		glBindBuffer(GL_UNIFORM_BUFFER, scene_state.directional_shadow_buffer);
+ 		GLES3::Utilities::get_singleton()->buffer_allocate_data(GL_UNIFORM_BUFFER, scene_state.directional_shadow_buffer, directional_shadow_buffer_size, nullptr, GL_STREAM_DRAW, "Directional Shadow UBO");
+@@ -4427,7 +4429,7 @@ RasterizerSceneGLES3::RasterizerSceneGLES3() {
+ 		String global_defines;
+ 		global_defines += "#define MAX_GLOBAL_SHADER_UNIFORMS 256\n"; // TODO: this is arbitrary for now
+ 		global_defines += "\n#define MAX_LIGHT_DATA_STRUCTS " + itos(config->max_renderable_lights) + "\n";
+-		global_defines += "\n#define MAX_DIRECTIONAL_LIGHT_DATA_STRUCTS " + itos(MAX_DIRECTIONAL_LIGHTS) + "\n";
++		global_defines += "\n#define MAX_DIRECTIONAL_LIGHT_DATA_STRUCTS " + itos(GLES3_MAX_DIRECTIONAL_LIGHTS) + "\n";
+ 		global_defines += "\n#define MAX_FORWARD_LIGHTS " + itos(config->max_lights_per_object) + "u\n";
+ 		global_defines += "\n#define MAX_ROUGHNESS_LOD " + itos(sky_globals.roughness_layers - 1) + ".0\n";
+ 		if (config->force_vertex_shading) {
+diff --git a/drivers/unix/os_unix.cpp b/drivers/unix/os_unix.cpp
+index 044e9a0cf6..6105fd31f2 100644
+--- a/drivers/unix/os_unix.cpp
++++ b/drivers/unix/os_unix.cpp
+@@ -110,6 +110,10 @@
+ 
+ /// Clock Setup function (used by get_ticks_usec)
+ static uint64_t _clock_start = 0;
++#ifdef WEB_ENABLED
++#include <emscripten/emscripten.h>
++static double _web_clock_start_ms = 0.0;
++#endif
+ #if defined(__APPLE__)
+ static double _clock_scale = 0;
+ static void _setup_clock() {
+@@ -120,7 +124,13 @@ static void _setup_clock() {
+ 	_clock_start = mach_absolute_time() * _clock_scale;
+ }
+ #else
+-#if defined(CLOCK_MONOTONIC_RAW) && !defined(WEB_ENABLED) // This is a better clock on Linux.
++#if defined(WEB_ENABLED)
++static void _setup_clock() {
++	_web_clock_start_ms = emscripten_get_now();
++	_clock_start = static_cast<uint64_t>(_web_clock_start_ms * 1000.0);
++}
++#else
++#if defined(CLOCK_MONOTONIC_RAW) // This is a better clock on Linux.
+ #define GODOT_CLOCK CLOCK_MONOTONIC_RAW
+ #else
+ #define GODOT_CLOCK CLOCK_MONOTONIC
+@@ -131,6 +141,7 @@ static void _setup_clock() {
+ 	_clock_start = ((uint64_t)tv_now.tv_nsec / 1000L) + (uint64_t)tv_now.tv_sec * 1000000L;
+ }
+ #endif
++#endif
+ 
+ struct sigaction old_action;
+ 
+@@ -389,6 +400,9 @@ void OS_Unix::delay_usec(uint32_t p_usec) const {
+ uint64_t OS_Unix::get_ticks_usec() const {
+ #if defined(__APPLE__)
+ 	uint64_t longtime = mach_absolute_time() * _clock_scale;
++#elif defined(WEB_ENABLED)
++	const double elapsed_ms = emscripten_get_now() - _web_clock_start_ms;
++	uint64_t longtime = _clock_start + (elapsed_ms > 0.0 ? static_cast<uint64_t>(elapsed_ms * 1000.0) : 0);
+ #else
+ 	// Unchecked return. Static analyzers might complain.
+ 	// If _setup_clock() succeeded, we assume clock_gettime() works.
+diff --git a/platform/web/detect.py b/platform/web/detect.py
+index 49dc2c50f5..55c747dd02 100644
+--- a/platform/web/detect.py
++++ b/platform/web/detect.py
+@@ -315,9 +315,9 @@ def configure(env: "SConsEnvironment"):
+     # Wrap the JavaScript support code around a closure named Godot.
+     env.Append(LINKFLAGS=["-sMODULARIZE=1", "-sEXPORT_NAME='Godot'"])
+ 
+-    # Force long jump mode to 'wasm'
+-    env.Append(CCFLAGS=["-sSUPPORT_LONGJMP='wasm'"])
+-    env.Append(LINKFLAGS=["-sSUPPORT_LONGJMP='wasm'"])
++    # GodotCSX Stage 0 WeChat compatibility: use Emscripten longjmp support.
++    env.Append(CCFLAGS=["-sSUPPORT_LONGJMP='emscripten'"])
++    env.Append(LINKFLAGS=["-sSUPPORT_LONGJMP='emscripten'"])
+ 
+     # Allow increasing memory buffer size during runtime. This is efficient
+     # when using WebAssembly (in comparison to asm.js) and works well for

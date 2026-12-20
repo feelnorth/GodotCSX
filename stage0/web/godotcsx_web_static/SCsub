@@ -1,0 +1,98 @@
+#!/usr/bin/env python
+import os
+from SCons.Subst import quote_spaces
+
+Import("env")
+Import("env_modules")
+
+runtime_root = os.environ.get("GODOTCSX_MONO_RUNTIME_ROOT", "")
+generated_root = os.environ.get("GODOTCSX_MONO_GENERATED_ROOT", "")
+if not runtime_root or not generated_root:
+    raise RuntimeError("GODOTCSX_MONO_RUNTIME_ROOT and GODOTCSX_MONO_GENERATED_ROOT are required")
+
+include_root = os.path.join(runtime_root, "include")
+include_mono = os.path.join(include_root, "mono-2.0")
+include_wasm = os.path.join(include_root, "wasm")
+api_bindings = os.path.join(generated_root, "godotcsx_api_bindings.h")
+if not os.path.isfile(api_bindings):
+    raise RuntimeError("godotcsx_api_bindings.h was not generated from extension_api.json")
+generated_js_path = os.environ.get("GODOTCSX_GENERATED_IMPORTS_JS", "")
+if not generated_js_path or not os.path.isfile(generated_js_path):
+    raise RuntimeError("GODOTCSX_GENERATED_IMPORTS_JS is required")
+
+exception_mode = os.environ.get("GODOTCSX_EXCEPTION_MODE", "js")
+if exception_mode == "wasm":
+    # Emscripten's Wasm EH link mode matches the compile flags selected by build-stage0.ps1.
+    env.Append(LINKFLAGS=["-fwasm-exceptions", "-sSUPPORT_LONGJMP=wasm"])
+elif exception_mode == "js":
+    # Mono's JS exception archive needs Emscripten's catch wrappers in the final link.
+    env.Append(LINKFLAGS=["-sDISABLE_EXCEPTION_CATCHING=0"])
+else:
+    raise RuntimeError("GODOTCSX_EXCEPTION_MODE must be js or wasm")
+
+env_module = env_modules.Clone()
+env_module.AppendUnique(CPPPATH=[include_root, include_mono, include_wasm, generated_root])
+api_method_object = env_module.Object("MonoWasmHost.cpp")
+env.Depends(api_method_object, api_bindings)
+env_module.AppendUnique(CPPDEFINES=["GEN_PINVOKE", "LINK_ICALLS", "INVARIANT_GLOBALIZATION"])
+minigame_host_js = os.environ.get("GODOTCSX_MINIGAME_HOST_JS", "")
+if minigame_host_js:
+    if not os.path.isfile(minigame_host_js):
+        raise RuntimeError("GODOTCSX_MINIGAME_HOST_JS does not exist")
+    env.AddJSLibraries([minigame_host_js])
+    env.AppendUnique(EXPORTED_RUNTIME_METHODS=["FS"])
+    env_module.AppendUnique(CPPDEFINES=["GODOTCSX_MINIGAME_HOST"])
+
+if os.environ.get("GODOTCSX_MONO_AOT_ENABLED") == "1":
+    driver_gen = os.environ.get("GODOTCSX_MONO_AOT_DRIVER", "")
+    if not driver_gen or not os.path.isfile(driver_gen):
+        raise RuntimeError("GODOTCSX_MONO_AOT_DRIVER must point to driver-gen.c")
+    if not os.path.isfile(os.path.join(generated_root, "driver-gen.c")):
+        raise RuntimeError("driver-gen.c is required for a Mono AOT template")
+    env_module.AppendUnique(CPPDEFINES=["EE_MODE_LLVMONLY_INTERP", "ENABLE_AOT", "DRIVER_GEN"])
+env_module.add_source_files(env.modules_sources, "register_types.cpp")
+env_module.add_source_files(env.modules_sources, os.environ.get("GODOTCSX_MONO_HOST_CPP", "MonoWasmHost.cpp"))
+for source in ["runtime.c", "corebindings.c", "driver.c", "pinvoke.c"]:
+    source_path = os.path.join(runtime_root, "src", source)
+    objects = env_module.Object(source_path)
+    env.Depends(objects, env.Glob(os.path.join(generated_root, "*.h")) + env.Glob(os.path.join(generated_root, "*.c")))
+    env.modules_sources += objects
+
+merged_archive = os.environ.get("GODOTCSX_MONO_MERGED_ARCHIVE", "")
+archives_file = os.environ.get("GODOTCSX_MONO_ARCHIVES_FILE", "")
+archives = []
+if archives_file:
+    if not os.path.isfile(archives_file):
+        raise RuntimeError("GODOTCSX_MONO_ARCHIVES_FILE does not exist")
+    with open(archives_file, "r", encoding="utf-8-sig") as f:
+        archives = [line.strip().strip('"') for line in f if line.strip()]
+    if not archives or any(not os.path.isfile(item) for item in archives):
+        raise RuntimeError("GODOTCSX_MONO_ARCHIVES_FILE contains a missing archive")
+elif merged_archive and os.path.isfile(merged_archive):
+    archives = [merged_archive]
+else:
+    raise RuntimeError("GODOTCSX_MONO_MERGED_ARCHIVE or GODOTCSX_MONO_ARCHIVES_FILE is required")
+
+aot_objects_file = os.environ.get("GODOTCSX_MONO_AOT_OBJECTS_FILE", "")
+aot_objects = []
+if aot_objects_file:
+    if not os.path.isfile(aot_objects_file):
+        raise RuntimeError("GODOTCSX_MONO_AOT_OBJECTS_FILE does not exist")
+    with open(aot_objects_file, "r", encoding="utf-8-sig") as f:
+        aot_objects = [line.strip().strip('"') for line in f if line.strip()]
+    if not aot_objects or any(not os.path.isfile(item) for item in aot_objects):
+        raise RuntimeError("GODOTCSX_MONO_AOT_OBJECTS_FILE contains a missing object")
+
+rsp_path = os.path.join(os.environ.get("GODOTCSX_MONO_RESPONSE_DIR", runtime_root), "godotcsx-mono-link.rsp")
+response_lines = ["-sERROR_ON_UNDEFINED_SYMBOLS=1", "-Wl,--start-group"]
+response_lines.extend('"' + archive.replace("\\", "/") + '"' for archive in archives)
+response_lines.extend('"' + item.replace("\\", "/") + '"' for item in aot_objects)
+response_lines.append("-Wl,--end-group")
+response_lines.extend(["--js-library", '"' + generated_js_path.replace("\\", "/") + '"'])
+with open(rsp_path, "w", encoding="utf-8", newline="\n") as response_file:
+    response_file.write("\n".join(response_lines) + "\n")
+env.Append(LINKFLAGS=["@" + rsp_path.replace("\\", "/")])
+if os.name == "nt":
+    env["TEMPFILEARGESCFUNC"] = lambda argument: quote_spaces(argument.replace("\\", "/"))
+    env["LINKCOM"] = "${TEMPFILE('$LINK -o $TARGET $LINKFLAGS $__RPATH $SOURCES $_LIBDIRFLAGS $_LIBFLAGS','$LINKCOMSTR')}"
+env.Depends(env.modules_sources, archives + aot_objects + [generated_js_path, rsp_path, api_bindings])

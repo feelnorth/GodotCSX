@@ -42,3 +42,10 @@ stage0/.tools/
 TestResults/
 *.log
 *.tmp
+
+# Generated code (do not commit generated stubs)
+*.g.cs
+
+# Python build cache
+__pycache__/
+*.pyc

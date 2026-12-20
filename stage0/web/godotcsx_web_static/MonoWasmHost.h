@@ -1,0 +1,60 @@
+#pragma once
+
+#include "core/extension/gdextension_interface.gen.h"
+#include "scene/2d/node_2d.h"
+#include "scene/main/node.h"
+#include "scene/main/timer.h"
+
+struct GodotCSXNativeApi {
+    GDExtensionInterfaceObjectMethodBindPtrcall object_method_bind_ptrcall = nullptr;
+
+    GDExtensionMethodBindPtr node_get_child_count = nullptr;
+    GDExtensionMethodBindPtr node2d_get_position = nullptr;
+    GDExtensionMethodBindPtr node2d_set_position = nullptr;
+};
+
+class MonoWasmHost : public Node {
+    GDCLASS(MonoWasmHost, Node);
+
+    struct AssemblyStorage {
+        String name;
+        PackedByteArray bytes;
+    };
+    Vector<AssemblyStorage> assemblies;
+    static uint64_t peak_heap_bytes;
+    bool booted = false;
+    bool main_invoked = false;
+    Vector<Node2D *> players;
+    bool benchmark_enabled = false;
+    bool exception_benchmark_enabled = false;
+    int benchmark_frame = 0;
+    int memory_sample_frame = 0;
+    Array benchmark_samples;
+    Timer *timer = nullptr;
+    GodotCSXNativeApi native_api;
+
+    using InitializeCallback = void (*)(GodotCSXNativeApi *);
+    using CreatePlayerCallback = void (*)(void *);
+    using ProcessPlayerCallback = void (*)(void *, double);
+    using TimerTimeoutCallback = void (*)();
+
+    InitializeCallback managed_initialize = nullptr;
+    CreatePlayerCallback managed_create_player = nullptr;
+    ProcessPlayerCallback managed_process_player = nullptr;
+    TimerTimeoutCallback managed_timer_timeout = nullptr;
+    TimerTimeoutCallback managed_eh_benchmark = nullptr;
+
+protected:
+    static void _bind_methods();
+    void _notification(int p_what);
+
+public:
+    void on_first_frame();
+    void on_timer_timeout();
+    bool boot();
+    void pump();
+    static uint64_t get_peak_heap_bytes() { return peak_heap_bytes; }
+    static void register_script_class_cache();
+    bool is_booted() const { return booted; }
+    bool is_main_invoked() const { return main_invoked; }
+};

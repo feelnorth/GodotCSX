@@ -1,0 +1,15 @@
+{
+  "deviceOrientation": "portrait",
+  "showStatusBar": false,
+  "workers": "",
+  "subpackages": [
+    {
+      "name": "godot",
+      "root": "subpackage/godot/"
+    },
+    {
+      "name": "assets",
+      "root": "subpackage/assets/"
+    }
+  ]
+}

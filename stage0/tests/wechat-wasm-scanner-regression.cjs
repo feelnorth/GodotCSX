@@ -6,7 +6,7 @@ const childProcess = require("node:child_process");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { inspectWasmFile } = require("../reference-tools/check-wechat-wasm-compatibility.cjs");
+const { collectWasmFiles, inspectWasmFile } = require("../reference-tools/check-wechat-wasm-compatibility.cjs");
 
 function uleb(value) {
   const bytes = [];
@@ -97,15 +97,37 @@ try {
   const cliModule = wasmModule({ instructions: [...overlongCallIndirect, 0x0b] });
   fs.writeFileSync(cliCandidate, cliModule);
   const checkerPath = path.resolve(__dirname, "../reference-tools/check-wechat-wasm-compatibility.cjs");
-  const cliResult = childProcess.spawnSync(process.execPath, [checkerPath, "--strict", "--inspect-wasm", cliCandidate], {
+  const generatedReportPath = path.join(tempDir, "strict-report.json");
+  const cliResult = childProcess.spawnSync(process.execPath, [checkerPath, "--strict", "--work-orders-only", "--inspect-wasm", cliCandidate, "--output", generatedReportPath], {
     encoding: "utf8",
-    env: { ...process.env, GODOTCSX_WORK_ORDERS_ONLY: "1" },
   });
   assert.notEqual(cliResult.status, 0, "strict CLI must reject overlong call_indirect on a custom template role");
-  const generatedReportPath = path.resolve(__dirname, "../../.generated-checks/wechat-wasm-compatibility.json");
   const generatedReport = JSON.parse(fs.readFileSync(generatedReportPath, "utf8"));
   assert.equal(generatedReport.status, "blocked");
   assert.equal(generatedReport.blockingOverlongCallIndirectArtifacts.length, 1);
+
+  const exportedWasm = path.join(tempDir, 'build', 'web', 'godot.wasm');
+  const templateWasm = path.join(tempDir, '.tools', 'godot-4.6.2-src', 'bin', 'godot.web.template_release.wasm32.nothreads.wasm');
+  for (const filename of [exportedWasm, templateWasm]) {
+    fs.mkdirSync(path.dirname(filename), { recursive: true });
+    fs.writeFileSync(filename, cliModule);
+  }
+  const defaultCandidates = collectWasmFiles([], { rootDirectory: tempDir, workOrdersOnly: false });
+  assert.deepEqual(defaultCandidates.map(candidate => candidate.filePath).sort(), [exportedWasm, templateWasm].sort());
+  assert(defaultCandidates.every(candidate => inspectWasmFile(candidate.filePath, candidate.role).blocking));
+  const isolatedCandidates = collectWasmFiles([cliCandidate], { rootDirectory: tempDir, workOrdersOnly: true });
+  assert.deepEqual(isolatedCandidates.map(candidate => candidate.filePath), [cliCandidate]);
+  const missingCandidate = path.join(tempDir, 'missing.wasm');
+  const missingResult = childProcess.spawnSync(process.execPath, [checkerPath, '--strict', '--work-orders-only', '--inspect-wasm', missingCandidate, '--output', generatedReportPath], { encoding: 'utf8' });
+  assert.equal(missingResult.status, 1);
+  const missingReport = JSON.parse(fs.readFileSync(generatedReportPath, 'utf8'));
+  assert.equal(missingReport.blockingScanFailures.length, 1);
+  assert.equal(missingReport.installedTemplates.length, 0);
+  assert.equal(missingReport.bridgeCallbackReturn.status, 'not-checked');
+
+  console.log('PASS: default export and custom template paths are scanned');
+  console.log('PASS: --work-orders-only scans explicit candidates and excludes installed templates');
+  console.log('PASS: strict CLI rejects a missing explicit candidate');
 
   console.log("PASS: EH-Wasm is detected");
   console.log("PASS: EH-JS module without EH is scanned");

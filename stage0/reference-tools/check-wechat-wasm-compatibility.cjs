@@ -3,21 +3,28 @@ const path = require("path");
 const zlib = require("zlib");
 
 const root = path.resolve(__dirname, "..", "..");
-const outputDir = path.join(root, ".generated-checks");
-const outputPath = path.join(outputDir, "wechat-wasm-compatibility.json");
+const reportOption = process.argv.indexOf("--output");
+if (reportOption >= 0 && !process.argv[reportOption + 1]) {
+  throw new Error("--output requires a report filename.");
+}
+const outputPath = reportOption >= 0
+  ? path.resolve(process.argv[reportOption + 1])
+  : path.join(root, ".generated-checks", "wechat-wasm-compatibility.json");
+const outputDir = path.dirname(outputPath);
 const defaultTemplateDir = path.join(process.env.APPDATA || "", "Godot", "export_templates", "4.6.2.stable");
 const selectedTemplateNames = new Set(["web_nothreads_release.zip"]);
 const forbiddenTargetFeatures = new Set(["call-indirect-overlong", "exception-handling"]);
 const exceptionHandlingOpcodes = new Set([0x06, 0x07, 0x08, 0x09, 0x18, 0x19, 0x1f]);
 const strict = process.argv.includes("--strict");
+const workOrdersOnly = process.argv.includes("--work-orders-only");
 
 function main() {
   fs.mkdirSync(outputDir, { recursive: true });
   const wasmFiles = collectWasmFiles(parseInspectWasmArguments());
-  const templateFiles = collectTemplateFiles();
+  const templateFiles = workOrdersOnly ? [] : collectTemplateFiles();
   const inspectedWasm = wasmFiles.map(candidate => inspectWasmFile(candidate.filePath, candidate.role));
   const inspectedTemplates = templateFiles.map(candidate => inspectTemplateZip(candidate.filePath, candidate.role));
-  const bridgeCallbackReturn = inspectJavaScriptBridgeCallbackReturn();
+  const bridgeCallbackReturn = workOrdersOnly ? { status: "not-checked", blocking: false } : inspectJavaScriptBridgeCallbackReturn();
   const incompatible = [
     ...inspectedWasm.filter(item => item.hasExceptionSection),
     ...inspectedTemplates.filter(item => item.hasExceptionSection),
@@ -81,9 +88,9 @@ function main() {
         : blockingIncompatible.length > 0
         ? "Build or install a Godot Web export template without Wasm EH. For Godot 4.6.2, inspect platform/web/detect.py and replace SUPPORT_LONGJMP='wasm' with a WeChat-compatible longjmp mode before compiling custom web_nothreads_release.zip."
         : blockingOverlongCallIndirectArtifacts.length > 0
-          ? "Canonicalize Web side modules after linking so call_indirect immediates use canonical LEB encoding. For godottsx_runtime.wasm, run tools/web-wasm-side-module-abi/canonicalize-side-module-wasm.cjs or rebuild via native/godottsx_runtime/SConstruct."
+          ? "Canonicalize Web side modules after linking so call_indirect immediates use canonical LEB encoding. Rebuild the affected module with matching Emscripten flags and canonical indirect-call operands."
         : blockingForbiddenFeatureArtifacts.length > 0
-          ? "Rebuild custom Web side modules without forbidden target_features. For godottsx_runtime.wasm, keep godot-cpp Web side-module flags aligned with the patched Godot Web template and avoid SUPPORT_LONGJMP='wasm'."
+          ? "Rebuild custom Web side modules without forbidden target_features. Keep the runtime and Godot template flags aligned with the selected exception mode."
         : "No Wasm EH section was detected in inspected files.",
   };
 
@@ -163,7 +170,16 @@ function inspectJavaScriptBridgeCallbackReturn() {
   };
 }
 
-function collectWasmFiles(extraWasmFiles = []) {
+function collectWasmFiles(extraWasmFiles = [], options = {}) {
+  const scanRoot = options.rootDirectory || root;
+  const explicitOnly = options.workOrdersOnly ?? workOrdersOnly;
+  const defaultArtifacts = explicitOnly ? [] : [
+    ['build/web/index.wasm', 'exported-web-wasm'],
+    ['build/web/godot.wasm', 'exported-web-wasm'],
+    ['build/wechatgame/godot/index.wasm', 'exported-wechat-wasm'],
+    ['build/wechatgame/godot/godot.wasm', 'exported-wechat-wasm'],
+    ['.tools/godot-4.6.2-src/bin/godot.web.template_release.wasm32.nothreads.wasm', 'custom-built-template-wasm'],
+  ];
   const candidates = [
     ...extraWasmFiles.map(filePath => ({
       filePath: path.resolve(filePath),
@@ -171,47 +187,12 @@ function collectWasmFiles(extraWasmFiles = []) {
       blocking: true,
       required: true,
     })),
-    {
-      filePath: path.join(root, "godot-js-bridge-demo", "build", "wechatgame", "godot", "index.wasm"),
-      role: "exported-wechat-wasm",
-      blocking: true,
-    },
-    {
-      filePath: path.join(root, "godot-js-bridge-demo", "build", "wechatgame", "godot", "godottsx_runtime.wasm"),
-      role: "exported-wechat-dispatcher-wasm",
-      blocking: true,
-    },
-    {
-      filePath: path.join(root, "godot-js-bridge-demo", "build", "web", "index.wasm"),
-      role: "exported-web-wasm",
-      blocking: true,
-    },
-    {
-      filePath: path.join(
-        root,
-        "godot-js-bridge-demo",
-        "addons",
-        "godottsx_runtime",
-        "bin",
-        "web",
-        "release",
-        "godottsx_runtime.wasm",
-      ),
-      role: "source-web-dispatcher-wasm",
-      blocking: true,
-    },
-    {
-      filePath: path.join(
-        root,
-        ".tools",
-        "godot-4.6.2-src",
-        "bin",
-        "godot.web.template_release.wasm32.nothreads.wasm",
-      ),
-      role: "custom-built-template-wasm",
-      blocking: true,
-    },
   ];
+  candidates.push(...defaultArtifacts.map(([relativePath, role]) => ({
+    filePath: path.join(scanRoot, relativePath),
+    role,
+    blocking: true,
+  })));
   return uniqueCandidates(candidates).filter(
     candidate => candidate.required || (fs.existsSync(candidate.filePath) && fs.statSync(candidate.filePath).isFile()),
   );
@@ -861,6 +842,7 @@ if (require.main === module) {
 }
 
 module.exports = {
+  collectWasmFiles,
   detectOverlongCallIndirect,
   inspectWasmFile,
   inspectWasmSections,

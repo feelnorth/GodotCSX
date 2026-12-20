@@ -1,0 +1,23 @@
+<Project>
+  <Target Name="GodotCSXCapturePublishInputs"
+          AfterTargets="_CompleteWasmBuildNative"
+          Condition="'$(Stage0CaptureDirectory)' != ''">
+    <MakeDir Directories="$(Stage0CaptureDirectory)" />
+    <WriteLinesToFile File="$(Stage0CaptureDirectory)/managed-assemblies.txt"
+                      Lines="@(_WasmAssembliesInternal->'%(Identity)')"
+                      Overwrite="true" Encoding="UTF-8" />
+    <WriteLinesToFile File="$(Stage0CaptureDirectory)/mono-aot-objects.txt"
+                      Lines="@(_BitcodeFile->'%(ObjectFile)')"
+                      Overwrite="true" Encoding="UTF-8" />
+    <WriteLinesToFile File="$(Stage0CaptureDirectory)/mono-aot-driver.txt"
+                      Lines="$(_DriverGenCPath)"
+                      Overwrite="true" Encoding="UTF-8" />
+    <WriteLinesToFile File="$(Stage0CaptureDirectory)/published-managed-assemblies.txt"
+                      Lines="@(_WasmAssembliesInternal->'%(Identity)')"
+                      Overwrite="true" Encoding="UTF-8" />
+    <Copy SourceFiles="$(_DriverGenCPath)"
+          DestinationFiles="$(Stage0CaptureDirectory)/driver-gen.c"
+          SkipUnchangedFiles="true"
+          Condition="'$(RunAOTCompilation)' == 'true'" />
+  </Target>
+</Project>

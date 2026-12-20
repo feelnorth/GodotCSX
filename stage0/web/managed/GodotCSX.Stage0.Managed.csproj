@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk.WebAssembly">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework Condition="'$(Stage0TargetFramework)' != ''">$(Stage0TargetFramework)</TargetFramework>
+    <TargetFramework Condition="'$(Stage0TargetFramework)' == ''">net10.0</TargetFramework>
+    <RuntimeIdentifier>browser-wasm</RuntimeIdentifier>
+    <UseMonoRuntime>true</UseMonoRuntime>
+    <RuntimeFrameworkVersion Condition="'$(Stage0RuntimeFrameworkVersion)' != ''">$(Stage0RuntimeFrameworkVersion)</RuntimeFrameworkVersion>
+    <WasmBuildNative>true</WasmBuildNative>
+    <WasmEnableExceptionHandling Condition="'$(WasmEnableExceptionHandling)' == ''">false</WasmEnableExceptionHandling>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <WasmEnableThreads>false</WasmEnableThreads>
+    <PublishTrimmed>true</PublishTrimmed>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <TrimmerRootAssembly Include="System.Runtime" />
+    <TrimmerRootAssembly Include="System.Console" />
+  </ItemGroup>
+  <Import Project="../capture-publish.targets" />
+</Project>

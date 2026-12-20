@@ -1,0 +1,227 @@
+import fs from "node:fs/promises";
+import path from "node:path";
+import os from "node:os";
+import crypto from "node:crypto";
+
+function readArgument(name, fallback) {
+  const index = process.argv.indexOf(name);
+  return index < 0 ? fallback : process.argv[index + 1];
+}
+
+const route = readArgument("--route", "unknown");
+const testUrl = readArgument("--url");
+const outputPath = readArgument("--output");
+const chromeEndpoint = readArgument("--chrome-endpoint", "http://127.0.0.1:9223");
+const timeoutMs = Number(readArgument("--timeout-ms", "60000"));
+const benchmark = process.argv.includes("--benchmark");
+const exceptionBenchmark = process.argv.includes("--exception-benchmark");
+const firstFrameOnly = process.argv.includes("--first-frame-only");
+const userAgent = readArgument("--user-agent");
+const viewport = readArgument("--viewport", "1280x800").split("x").map(Number);
+if (viewport.length !== 2 || viewport.some(value => !Number.isInteger(value) || value <= 0)) {
+  throw new Error("--viewport must use positive integer WIDTHxHEIGHT dimensions.");
+}
+if (!testUrl || !outputPath) {
+  throw new Error("Usage: node run-chrome-checks.mjs --route <name> --url <url> --output <file>");
+}
+
+const requiredMarkers = [
+  "GODOTCSX_CHECK_MANAGED_CALL=PASS",
+  "GODOTCSX_CHECK_EXCEPTION=PASS",
+  "GODOTCSX_CHECK_TASK_DELAY=PASS",
+  "GODOTCSX_ENGINE=PASS",
+  "GODOTCSX_FIRST_FRAME=PASS",
+  "GODOTCSX_MONO_UNMANAGED_ENTRY=PASS",
+  "GODOTCSX_CHECK_NODE2D=PASS",
+  "GODOTCSX_CHECK_NODE2D_PROCESS=PASS",
+  "GODOTCSX_CHECK_TIMER_SIGNAL=PASS",
+  "GODOTCSX_CHECK_HOT_RELOAD=PASS",
+];
+const startedAt = new Date().toISOString();
+const hostCpuStart = os.cpus().map(cpu => ({ ...cpu.times }));
+const hostSampleStart = performance.now();
+const hostSamples = [];
+let lastCpuSample = { elapsedMs: 0, times: hostCpuStart };
+const artifactDirectory = readArgument("--artifact-directory");
+const artifacts = [];
+if (artifactDirectory) {
+  for (const name of ["godot.wasm", "godot.pck", "godot.js"]) {
+    const bytes = await fs.readFile(path.join(artifactDirectory, name));
+    artifacts.push({ name, bytes: bytes.length, sha256: crypto.createHash("sha256").update(bytes).digest("hex") });
+  }
+}
+const target = await fetch(`${chromeEndpoint}/json/new?about:blank`, { method: "PUT" });
+if (!target.ok) throw new Error(`Chrome target creation failed with HTTP ${target.status}`);
+const page = await target.json();
+const socket = new WebSocket(page.webSocketDebuggerUrl);
+await new Promise((resolve, reject) => {
+  socket.addEventListener("open", resolve, { once: true });
+  socket.addEventListener("error", reject, { once: true });
+});
+
+const events = [];
+const memorySamples = [];
+const requests = [];
+const waiting = new Map();
+let nextId = 1;
+const requestsById = new Map();
+socket.addEventListener("message", event => {
+  const message = JSON.parse(event.data);
+  if (message.method === "Runtime.consoleAPICalled") {
+    events.push({
+      type: "console",
+      level: message.params.type,
+      values: message.params.args.map(argument => argument.value ?? argument.description ?? null),
+      timestamp: message.params.timestamp,
+    });
+  } else if (message.method === "Runtime.exceptionThrown") {
+    events.push({ type: "exception", details: message.params.exceptionDetails });
+  } else if (message.method === "Network.requestWillBeSent") {
+    const request = { requestId: message.params.requestId, url: message.params.request.url, status: null, error: null };
+    requests.push(request);
+    requestsById.set(request.requestId, request);
+  } else if (message.method === "Network.responseReceived") {
+    const request = requestsById.get(message.params.requestId);
+    if (request) request.status = message.params.response.status;
+  } else if (message.method === "Network.loadingFailed") {
+    const request = requestsById.get(message.params.requestId);
+    if (request) {
+      request.error = message.params.errorText;
+      request.blockedReason = message.params.blockedReason ?? null;
+    }
+  }
+  if (message.id && waiting.has(message.id)) {
+    const pending = waiting.get(message.id);
+    waiting.delete(message.id);
+    clearTimeout(pending.timer);
+    if (message.error) pending.reject(new Error(JSON.stringify(message.error)));
+    else pending.resolve(message.result);
+  }
+});
+
+function call(method, params = {}) {
+  const id = nextId++;
+  socket.send(JSON.stringify({ id, method, params }));
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      if (!waiting.has(id)) return;
+      waiting.delete(id);
+      reject(new Error(`Timed out while waiting for ${method}`));
+    }, timeoutMs);
+    waiting.set(id, { resolve, reject, timer });
+  });
+}
+
+try {
+  await call("Runtime.enable");
+  await call("Page.enable");
+  await call("Network.enable");
+  await call("Performance.enable");
+  await call("Network.setCacheDisabled", { cacheDisabled: true });
+  await call("Emulation.setDeviceMetricsOverride", { width: viewport[0], height: viewport[1], deviceScaleFactor: 1, mobile: false });
+  if (userAgent) await call("Emulation.setUserAgentOverride", { userAgent });
+  const requestId = `stage0-${crypto.randomUUID()}`;
+  const navigationUrl = new URL(testUrl);
+  navigationUrl.searchParams.set("run", requestId);
+  if (benchmark) navigationUrl.searchParams.set("benchmark", "1");
+  if (exceptionBenchmark) navigationUrl.searchParams.set("exception-benchmark", "1");
+  if (firstFrameOnly) navigationUrl.searchParams.set("first-frame-only", "1");
+  await call("Page.navigate", { url: navigationUrl.href });
+
+  const benchmarkMarkers = benchmark ? ["GODOTCSX_BENCHMARK="] : [];
+  const exceptionMarkers = exceptionBenchmark ? ["GODOTCSX_EH_BENCHMARK_CATCH=PASS", ...Array.from({ length: 6 }, (_, index) => `GODOTCSX_EH_BENCHMARK round=${index} `)] : [];
+  const allMarkers = firstFrameOnly
+    ? ["GODOTCSX_ENGINE=PASS", "GODOTCSX_FIRST_FRAME=PASS"]
+    : [...requiredMarkers.filter(marker => !benchmark || marker !== "GODOTCSX_CHECK_NODE2D_PROCESS=PASS"), ...benchmarkMarkers, ...(benchmark ? ["GODOTCSX_NODE_PROCESS=PASS"] : []), ...exceptionMarkers];
+  const deadline = Date.now() + timeoutMs;
+  const minimumRunTime = Date.now() + 5000;
+  let state;
+  let hasLeftInitialPage = false;
+  let evaluationFailuresDuringNavigation = 0;
+  while (Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 250));
+    const result = await call("Runtime.evaluate", {
+      expression: `JSON.stringify({ body: document.body.innerText, url: location.href, readyState: document.readyState,
+        timeOrigin: performance.timeOrigin, elapsedMs: performance.now(),
+        jsHeapTotalBytes: performance.memory?.totalJSHeapSize ?? null,
+        jsHeapUsedBytes: performance.memory?.usedJSHeapSize ?? null })`,
+      returnByValue: true,
+      awaitPromise: true,
+    });
+    if (result.exceptionDetails) {
+      if (!hasLeftInitialPage) {
+        evaluationFailuresDuringNavigation++;
+        continue;
+      }
+      events.push({ type: "evaluationException", details: result.exceptionDetails });
+      break;
+    }
+    if (typeof result.result?.value !== "string") {
+      if (!hasLeftInitialPage) {
+        evaluationFailuresDuringNavigation++;
+        continue;
+      }
+      events.push({ type: "evaluationException", details: result.result ?? null });
+      break;
+    }
+    state = JSON.parse(result.result.value);
+    if (state.url !== "about:blank") hasLeftInitialPage = true;
+    memorySamples.push({ elapsedMs: state.elapsedMs, jsHeapUsedBytes: state.jsHeapUsedBytes });
+    const currentTimes = os.cpus().map(cpu => ({ ...cpu.times }));
+    let totalCpuTicks = 0;
+    let idleCpuTicks = 0;
+    for (let index = 0; index < currentTimes.length; index++) {
+      for (const name of Object.keys(currentTimes[index])) {
+        totalCpuTicks += currentTimes[index][name] - lastCpuSample.times[index][name];
+      }
+      idleCpuTicks += currentTimes[index].idle - lastCpuSample.times[index].idle;
+    }
+    const hostElapsedMs = performance.now() - hostSampleStart;
+    hostSamples.push({ elapsedMs: hostElapsedMs, busyPercent: totalCpuTicks ? 100 * (1 - idleCpuTicks / totalCpuTicks) : null, freeMemoryBytes: os.freemem() });
+    lastCpuSample = { elapsedMs: hostElapsedMs, times: currentTimes };
+
+    const messages = events.filter(item => item.type === "console").flatMap(item => item.values.map(String));
+    if (state.readyState === "complete" && Date.now() >= minimumRunTime && allMarkers.every(marker => messages.some(message => message.includes(marker))) && !events.some(item => item.type === "console" && item.level === "error")) break;
+  }
+
+  const messages = events.filter(item => item.type === "console").flatMap(item => item.values.map(String));
+  const checks = Object.fromEntries(allMarkers.map(marker => [marker, messages.some(message => message.includes(marker))]));
+  checks["PAGE_READY=complete"] = state?.readyState === "complete";
+  const criticalRequests = requests.filter(item => ["godot.wasm", "godot.js", "godot.pck"].includes(path.basename(new URL(item.url).pathname)));
+  checks["CRITICAL_ASSETS_LOADED"] = criticalRequests.length === 3 && criticalRequests.every(item => item.status >= 200 && item.status < 400 && !item.error);
+  const requiredMarkerChecks = Object.fromEntries(requiredMarkers.map(marker => [marker, messages.some(message => message.includes(marker))]));
+  const browser = await (await fetch(`${chromeEndpoint}/json/version`)).json();
+  const firstFrame = events.find(item => item.type === "console" && item.values.some(value => String(value).includes("GODOTCSX_FIRST_FRAME=PASS")));
+  const benchmarkLog = events.filter(item => item.type === "console").flatMap(item => item.values.map(String)).find(value => value.includes("GODOTCSX_BENCHMARK="));
+  const hostCpuPeak = Math.max(0, ...hostSamples.map(sample => sample.busyPercent ?? 0));
+  const failedRequests = requests.filter(item => item.error || item.status >= 400);
+  const fatalEvents = events.filter(item => item.type === "exception" || item.type === "evaluationException" || (item.type === "console" && item.values.some(value => /GODOTCSX_\S*=FAIL|Unsupported Mono import|RuntimeError:|out of sync/.test(String(value)))));
+  const record = { route, testUrl, fatalEvents, startedAt, finishedAt: new Date().toISOString(),
+    browser, artifacts, failedRequests, evaluationFailuresDuringNavigation, host: { platform: os.platform(), release: os.release(), architecture: os.arch(), cpu: os.cpus()[0].model, logicalCpuCount: os.cpus().length, totalMemoryBytes: os.totalmem() }, hostSamples, state, checks, requiredMarkerChecks, firstFrameMs: firstFrame ? firstFrame.timestamp - state.timeOrigin : null,
+    benchmark: benchmarkLog ? JSON.parse(benchmarkLog.slice(benchmarkLog.indexOf("GODOTCSX_BENCHMARK=") + "GODOTCSX_BENCHMARK=".length)) : null,
+    ehBenchmark: events.filter(item => item.type === "console").flatMap(item => item.values.map(String)).filter(value => value.includes("GODOTCSX_EH_BENCHMARK")),
+    firstFrameMeasurement: firstFrame ? { eventTimestamp: firstFrame.timestamp, timeOrigin: state.timeOrigin, elapsedMs: firstFrame.timestamp - state.timeOrigin } : null,
+    hostCpuPeakPercent: hostCpuPeak,
+    wasmMemorySamples: events.filter(item => item.type === "console").flatMap(item => item.values)
+      .map(String).filter(value => value.includes("GODOTCSX_MEMORY_SAMPLE="))
+      .map(value => Number(value.split("GODOTCSX_MEMORY_SAMPLE=")[1])),
+    wasmMemoryCurrentBytes: events.filter(item => item.type === "console").flatMap(item => item.values).map(String)
+      .filter(value => value.includes("GODOTCSX_MEMORY_SAMPLE=") || value.includes("GODOTCSX_MEMORY_BASELINE=") || value.includes("GODOTCSX_MEMORY_BENCHMARK="))
+      .map(value => Number(value.slice(value.indexOf("=") + 1))),
+    peakWasmMemoryBytes: Math.max(0, ...events.filter(item => item.type === "console")
+      .flatMap(item => item.values).map(String)
+      .filter(value => value.includes("GODOTCSX_MEMORY_SAMPLE=") || value.includes("GODOTCSX_MEMORY_BASELINE=") || value.includes("GODOTCSX_MEMORY_BENCHMARK="))
+      .map(value => Number(value.slice(value.indexOf("=") + 1)))),
+    peakJsHeapUsedBytes: Math.max(0, ...memorySamples.map(sample => sample.jsHeapUsedBytes || 0)),
+    memorySampleIntervalMs: 250, memorySamples, events, requests };
+  await fs.mkdir(path.dirname(path.resolve(outputPath)), { recursive: true });
+  await fs.writeFile(outputPath, `${JSON.stringify(record, null, 2)}\n`, "utf8");
+  console.log(JSON.stringify({ route, outputPath, checks, requestCount: requests.length, consoleEventCount: events.length }));
+  if (fatalEvents.length || Object.values(checks).some(passed => !passed) || (!benchmark && !exceptionBenchmark && !firstFrameOnly && Object.values(requiredMarkerChecks).some(passed => !passed))) {
+    throw new Error(`Chrome checks did not pass. Raw events saved to ${outputPath}`);
+  }
+} finally {
+  await call("Page.close").catch(() => {});
+  socket.close();
+  for (const pending of waiting.values()) clearTimeout(pending.timer);
+}

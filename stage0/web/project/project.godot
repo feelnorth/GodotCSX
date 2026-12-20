@@ -1,0 +1,15 @@
+[application]
+config/name="GodotCSX Stage 0"
+run/main_scene="res://main.tscn"
+application/config/use_hidden_project_data_directory=true
+
+[display]
+window/size/viewport_width=320
+window/size/viewport_height=180
+
+[audio]
+driver/enable_input=false
+driver/enable_output=false
+
+[rendering]
+renderer/rendering_method="gl_compatibility"
