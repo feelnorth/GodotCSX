@@ -36,8 +36,18 @@ const requiredMarkers = [
   "GODOTCSX_CHECK_GET_NAME=PASS",
   "GODOTCSX_CHECK_IS_INSIDE_TREE=PASS",
   "GODOTCSX_CHECK_NODE2D_PROCESS=PASS",
+  "GODOTCSX_CHECK_SIGNAL_EMIT=PASS",
+  "GODOTCSX_CHECK_SIGNAL_CONNECT=PASS",
+  "GODOTCSX_CHECK_EXPORT_FIELD=PASS",
   "GODOTCSX_CHECK_TIMER_SIGNAL=PASS",
   "GODOTCSX_CHECK_HOT_RELOAD=PASS",
+];
+const runtimeVariant = /(?:^|-)aot(?:-|$)/.test(route) ? "AOT" : "INTERPRETER";
+const supplementalMarkers = [
+  "GODOTCSX_API_TABLE=PASS methods=34 ",
+  "GODOTCSX_CHECK_EXPORT_PROPERTY=PASS",
+  `GODOTCSX_CHECK_${runtimeVariant}_SIGNAL=PASS`,
+  `GODOTCSX_CHECK_${runtimeVariant}_EXPORT=PASS`,
 ];
 const startedAt = new Date().toISOString();
 const hostCpuStart = os.cpus().map(cpu => ({ ...cpu.times }));
@@ -134,7 +144,7 @@ try {
   const exceptionMarkers = exceptionBenchmark ? ["GODOTCSX_EH_BENCHMARK_CATCH=PASS", ...Array.from({ length: 6 }, (_, index) => `GODOTCSX_EH_BENCHMARK round=${index} `)] : [];
   const allMarkers = firstFrameOnly
     ? ["GODOTCSX_ENGINE=PASS", "GODOTCSX_FIRST_FRAME=PASS"]
-    : [...requiredMarkers.filter(marker => !benchmark || marker !== "GODOTCSX_CHECK_NODE2D_PROCESS=PASS"), ...benchmarkMarkers, ...(benchmark ? ["GODOTCSX_NODE_PROCESS=PASS"] : []), ...exceptionMarkers];
+    : [...supplementalMarkers, ...requiredMarkers.filter(marker => !benchmark || marker !== "GODOTCSX_CHECK_NODE2D_PROCESS=PASS"), ...benchmarkMarkers, ...(benchmark ? ["GODOTCSX_NODE_PROCESS=PASS"] : []), ...exceptionMarkers];
   const deadline = Date.now() + timeoutMs;
   const minimumRunTime = Date.now() + 5000;
   let state;
@@ -187,7 +197,10 @@ try {
   }
 
   const messages = events.filter(item => item.type === "console").flatMap(item => item.values.map(String));
+  const scenePass = messages.some(message => message.includes("GODOTCSX_CHECK_SCENE_INSTANTIATE=PASS"));
+  const sceneSkip = messages.some(message => message.includes("GODOTCSX_CHECK_SCENE_INSTANTIATE=SKIP"));
   const checks = Object.fromEntries(allMarkers.map(marker => [marker, messages.some(message => message.includes(marker))]));
+  if (!firstFrameOnly) checks["GODOTCSX_CHECK_SCENE_INSTANTIATE=PASS|SKIP"] = scenePass || sceneSkip;
   checks["PAGE_READY=complete"] = state?.readyState === "complete";
   const criticalRequests = requests.filter(item => ["godot.wasm", "godot.js", "godot.pck"].includes(path.basename(new URL(item.url).pathname)));
   checks["CRITICAL_ASSETS_LOADED"] = criticalRequests.length === 3 && criticalRequests.every(item => item.status >= 200 && item.status < 400 && !item.error);
@@ -199,7 +212,7 @@ try {
   const failedRequests = requests.filter(item => item.error || item.status >= 400);
   const fatalEvents = events.filter(item => item.type === "exception" || item.type === "evaluationException" || (item.type === "console" && item.values.some(value => /GODOTCSX_\S*=FAIL|Unsupported Mono import|RuntimeError:|out of sync/.test(String(value)))));
   const record = { route, testUrl, fatalEvents, startedAt, finishedAt: new Date().toISOString(),
-    browser, artifacts, failedRequests, evaluationFailuresDuringNavigation, host: { platform: os.platform(), release: os.release(), architecture: os.arch(), cpu: os.cpus()[0].model, logicalCpuCount: os.cpus().length, totalMemoryBytes: os.totalmem() }, hostSamples, state, checks, requiredMarkerChecks, firstFrameMs: firstFrame ? firstFrame.timestamp - state.timeOrigin : null,
+    browser, artifacts, failedRequests, evaluationFailuresDuringNavigation, host: { platform: os.platform(), release: os.release(), architecture: os.arch(), cpu: os.cpus()[0].model, logicalCpuCount: os.cpus().length, totalMemoryBytes: os.totalmem() }, hostSamples, state, checks, requiredMarkerChecks, requiredMarkerCount: requiredMarkers.length, sceneCheck: scenePass ? "PASS" : sceneSkip ? "SKIP" : "MISSING", firstFrameMs: firstFrame ? firstFrame.timestamp - state.timeOrigin : null,
     benchmark: benchmarkLog ? JSON.parse(benchmarkLog.slice(benchmarkLog.indexOf("GODOTCSX_BENCHMARK=") + "GODOTCSX_BENCHMARK=".length)) : null,
     ehBenchmark: events.filter(item => item.type === "console").flatMap(item => item.values.map(String)).filter(value => value.includes("GODOTCSX_EH_BENCHMARK")),
     firstFrameMeasurement: firstFrame ? { eventTimestamp: firstFrame.timestamp, timeOrigin: state.timeOrigin, elapsedMs: firstFrame.timestamp - state.timeOrigin } : null,

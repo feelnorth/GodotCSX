@@ -10,7 +10,7 @@ func _init():
     if packer.pck_start(args[2]) != OK:
         quit(2)
         return
-    for file in ["project.godot", "main.tscn", "main.gd"]:
+    for file in ["project.godot", "main.tscn", "main.gd", "scenes/probe.tscn"]:
         var source_path = args[0].path_join(file)
         if not FileAccess.file_exists(source_path):
             continue

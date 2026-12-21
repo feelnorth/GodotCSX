@@ -24,7 +24,19 @@ enum GodotCSXApiMethod {
     GODOTCSX_METHOD_OBJECT_SET_META = 19,
     GODOTCSX_METHOD_OBJECT_GET_META = 20,
     GODOTCSX_METHOD_OBJECT_HAS_META = 21,
-    GODOTCSX_METHOD_COUNT = 22
+    GODOTCSX_METHOD_NODE_SIGNAL_CONNECT = 22,
+    GODOTCSX_METHOD_NODE_SIGNAL_EMIT = 23,
+    GODOTCSX_METHOD_NODE_IS_CONNECTED = 24,
+    GODOTCSX_METHOD_NODE_DISCONNECT = 25,
+    GODOTCSX_METHOD_OBJECT_GET_SCRIPT = 26,
+    GODOTCSX_METHOD_OBJECT_SET_SCRIPT = 27,
+    GODOTCSX_METHOD_OBJECT_GET = 28,
+    GODOTCSX_METHOD_OBJECT_SET = 29,
+    GODOTCSX_METHOD_PACKEDSCENE_INSTANTIATE = 30,
+    GODOTCSX_METHOD_RESOURCELOADER_LOAD = 31,
+    GODOTCSX_METHOD_CLASSDB_INSTANTIATE = 32,
+    GODOTCSX_METHOD_OBJECT_ADD_USER_SIGNAL = 33,
+    GODOTCSX_METHOD_COUNT = 34
 };
 
 // Obtain these registration functions through GDExtension::get_interface_function:
@@ -86,6 +98,30 @@ static constexpr GodotCSXApiMethodDescription GODOTCSX_API_METHODS[] = {
     {"Object", "get_meta", 3990617847u, 20u, false},
     // Object.has_meta: object_method_bind_ptrcall
     {"Object", "has_meta", 2619796661u, 21u, false},
+    // Node.connect: object_method_bind_ptrcall
+    {"Object", "connect", 1518946055u, 22u, false},
+    // Node.emit_signal: object_method_bind_call
+    {"Object", "emit_signal", 4047867050u, 23u, true},
+    // Node.is_connected: object_method_bind_ptrcall
+    {"Object", "is_connected", 768136979u, 24u, false},
+    // Node.disconnect: object_method_bind_ptrcall
+    {"Object", "disconnect", 1874754934u, 25u, false},
+    // Object.get_script: object_method_bind_ptrcall
+    {"Object", "get_script", 1214101251u, 26u, false},
+    // Object.set_script: object_method_bind_ptrcall
+    {"Object", "set_script", 1114965689u, 27u, false},
+    // Object.get: object_method_bind_ptrcall
+    {"Object", "get", 2760726917u, 28u, false},
+    // Object.set: object_method_bind_ptrcall
+    {"Object", "set", 3776071444u, 29u, false},
+    // PackedScene.instantiate: object_method_bind_ptrcall
+    {"PackedScene", "instantiate", 2628778455u, 30u, false},
+    // ResourceLoader.load: object_method_bind_ptrcall
+    {"ResourceLoader", "load", 3358495409u, 31u, false},
+    // ClassDB.instantiate: object_method_bind_ptrcall
+    {"ClassDB", "instantiate", 2760726917u, 32u, false},
+    // Object.add_user_signal: object_method_bind_ptrcall
+    {"Object", "add_user_signal", 85656714u, 33u, false},
 };
 
 static_assert(sizeof(GODOTCSX_API_METHODS) / sizeof(GODOTCSX_API_METHODS[0]) == GODOTCSX_METHOD_COUNT,

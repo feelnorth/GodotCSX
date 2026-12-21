@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
+using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -22,6 +24,8 @@ namespace Godot
     public class Stage0Node2D
     {
         private readonly Node2D _node;
+
+        protected Node NativeNode => _node;
 
         protected Stage0Node2D(nint instance)
         {
@@ -53,6 +57,11 @@ namespace GodotCSX.Stage0
     {
         private static bool _reportedReady;
         private static bool _reportedProcess;
+        private int _signalReceiveCount;
+
+        [Godot.Export] public float Speed = 100f;
+        [Godot.Export] public string TagName = "player";
+        [Godot.Export] public float Acceleration { get; set; } = 4f;
 
         public Player(nint instance) : base(instance)
         {
@@ -72,10 +81,90 @@ namespace GodotCSX.Stage0
 
             if (!_reportedReady)
             {
+                VerifySignal();
+                VerifyExports();
+                VerifyPackedScene();
                 _reportedReady = true;
                 Console.WriteLine($"GODOTCSX_CHECK_NODE2D=PASS child_count={childCount}");
                 Console.WriteLine($"GODOTCSX_CHECK_GET_NAME=PASS name={nodeName}");
                 Console.WriteLine("GODOTCSX_CHECK_IS_INSIDE_TREE=PASS");
+            }
+        }
+
+        private void VerifySignal()
+        {
+            NativeNode.AddUserSignal("custom_event");
+            if (NativeNode.SignalEmit("custom_event") != Godot.Error.OK)
+                throw new InvalidOperationException("Emitting the user signal failed.");
+
+            using Godot.Callable callback = Godot.Callable.Create(OnSignalReceived);
+            if (NativeNode.SignalConnect("custom_event", callback) != Godot.Error.OK)
+                throw new InvalidOperationException("Connecting the C# callable failed.");
+            try
+            {
+                if (!NativeNode.IsConnected("custom_event", callback))
+                    throw new InvalidOperationException("The C# callable connection was not registered.");
+                if (NativeNode.SignalEmit("custom_event") != Godot.Error.OK || _signalReceiveCount != 1)
+                    throw new InvalidOperationException("The user signal did not reach its C# callback exactly once.");
+            }
+            finally
+            {
+                NativeNode.Disconnect("custom_event", callback);
+            }
+            if (NativeNode.IsConnected("custom_event", callback) ||
+                NativeNode.SignalEmit("custom_event") != Godot.Error.OK || _signalReceiveCount != 1)
+                throw new InvalidOperationException("The C# callable was still connected after disconnect.");
+
+            Console.WriteLine("GODOTCSX_CHECK_SIGNAL_EMIT=PASS callbacks=1");
+            Console.WriteLine("GODOTCSX_CHECK_SIGNAL_CONNECT=PASS connected=true disconnected=true");
+            Console.WriteLine($"GODOTCSX_CHECK_{(Godot.GodotNative.IsAot ? "AOT" : "INTERPRETER")}_SIGNAL=PASS");
+        }
+
+        private void OnSignalReceived() => _signalReceiveCount++;
+
+        [DynamicDependency(DynamicallyAccessedMemberTypes.PublicFields | DynamicallyAccessedMemberTypes.PublicProperties, typeof(Player))]
+        private void VerifyExports()
+        {
+            FieldInfo speed = typeof(Player).GetField(nameof(Speed))!;
+            FieldInfo tagName = typeof(Player).GetField(nameof(TagName))!;
+            PropertyInfo acceleration = typeof(Player).GetProperty(nameof(Acceleration))!;
+            if (!speed.IsDefined(typeof(Godot.ExportAttribute), false) ||
+                !tagName.IsDefined(typeof(Godot.ExportAttribute), false) ||
+                speed.GetValue(this) is not float speedValue || speedValue != 100f ||
+                tagName.GetValue(this) is not string tagValue || tagValue != "player")
+                throw new InvalidOperationException("Export field metadata or initialized values were not preserved.");
+            if (!acceleration.IsDefined(typeof(Godot.ExportAttribute), false) ||
+                acceleration.GetValue(this) is not float accelerationValue || accelerationValue != 4f)
+                throw new InvalidOperationException("Export property metadata or initialized value was not preserved.");
+
+            Console.WriteLine("GODOTCSX_CHECK_EXPORT_FIELD=PASS speed=100 tag=player");
+            Console.WriteLine("GODOTCSX_CHECK_EXPORT_PROPERTY=PASS acceleration=4");
+            Console.WriteLine($"GODOTCSX_CHECK_{(Godot.GodotNative.IsAot ? "AOT" : "INTERPRETER")}_EXPORT=PASS");
+        }
+
+        private void VerifyPackedScene()
+        {
+            using Godot.PackedScene? scene = Godot.PackedScene.Load("res://scenes/probe.tscn");
+            if (scene == null)
+            {
+                Console.WriteLine("GODOTCSX_CHECK_SCENE_INSTANTIATE=SKIP path=res://scenes/probe.tscn");
+                return;
+            }
+            int previousCount = GetChildCount();
+            Godot.Node child = scene.Instantiate();
+            NativeNode.AddChild(child);
+            try
+            {
+                if (GetChildCount() != previousCount + 1 || child.GetName() != "ProbeScene" ||
+                    child.GetChildCount() != 1 || !child.IsInsideTree())
+                    throw new InvalidOperationException("The packed scene instance did not enter the expected tree.");
+                Console.WriteLine("GODOTCSX_CHECK_SCENE_INSTANTIATE=PASS child=ProbeScene child_count=1");
+                if (Godot.GodotNative.IsAot) Console.WriteLine("GODOTCSX_CHECK_AOT_SCENE=PASS");
+            }
+            finally
+            {
+                NativeNode.RemoveChild(child);
+                child.QueueFree();
             }
         }
 

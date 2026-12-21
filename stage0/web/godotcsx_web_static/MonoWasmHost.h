@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/extension/gdextension_interface.gen.h"
+#include "core/io/resource.h"
 #include "godotcsx_api_bindings.h"
 #include "scene/2d/node_2d.h"
 #include "scene/main/node.h"
@@ -22,6 +23,24 @@ struct GodotCSXNativeApi {
     uint32_t method_count = GODOTCSX_METHOD_COUNT;
     uint32_t string_name_size = sizeof(StringName);
     uint32_t variant_size = sizeof(Variant);
+    GDExtensionInterfaceStringNewWithUtf8CharsAndLen string_new_with_utf8_chars_and_len = nullptr;
+    GDExtensionPtrDestructor string_destroy = nullptr;
+    GDExtensionPtrConstructor array_new = nullptr;
+    GDExtensionPtrDestructor array_destroy = nullptr;
+    GDExtensionPtrDestructor callable_destroy = nullptr;
+    GDExtensionInterfaceCallableCustomCreate2 callable_custom_create2 = nullptr;
+    GDExtensionObjectPtr resource_loader_instance = nullptr;
+    GDExtensionObjectPtr class_db_instance = nullptr;
+    void *callable_token = nullptr;
+    GDExtensionInterfaceRefGetObject ref_get_object = nullptr;
+    GDExtensionInterfaceRefSetObject ref_set_object = nullptr;
+    uint32_t ref_size = sizeof(Ref<Resource>);
+    uint32_t string_size = sizeof(String);
+    uint32_t callable_size = sizeof(Callable);
+    uint32_t array_size = sizeof(Array);
+    uint32_t runtime_variant = 0;
+    uint32_t callable_custom_info_size = 0;
+    uint32_t callable_custom_call_offset = 0;
 };
 
 class MonoWasmHost : public Node {

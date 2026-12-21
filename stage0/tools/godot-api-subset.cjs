@@ -2,7 +2,7 @@
 
 const fs = require('node:fs');
 
-// Keep the first three IDs stable for the Stage 0 binding probes.
+// Existing method IDs are ABI slots and must remain stable when extending the subset.
 const requestedMethods = [
   ['Node', 'get_child_count'],
   ['Node2D', 'get_position'],
@@ -26,6 +26,18 @@ const requestedMethods = [
   ['Object', 'set_meta'],
   ['Object', 'get_meta'],
   ['Object', 'has_meta'],
+  ['Node', 'connect', 'NodeSignalConnect'],
+  ['Node', 'emit_signal', 'NodeSignalEmit'],
+  ['Node', 'is_connected'],
+  ['Node', 'disconnect'],
+  ['Object', 'get_script'],
+  ['Object', 'set_script'],
+  ['Object', 'get'],
+  ['Object', 'set'],
+  ['PackedScene', 'instantiate'],
+  ['ResourceLoader', 'load'],
+  ['ClassDB', 'instantiate'],
+  ['Object', 'add_user_signal'],
 ];
 
 function readOption(name) {
@@ -40,7 +52,7 @@ function readOption(name) {
 function loadApiSubset(apiPath) {
   const api = JSON.parse(fs.readFileSync(apiPath, 'utf8'));
   const classes = new Map(api.classes.map(type => [type.name, type]));
-  const methods = requestedMethods.map(([className, methodName], id) => {
+  const methods = requestedMethods.map(([className, methodName, bindingName], id) => {
     let owner = classes.get(className);
     const visited = new Set();
     while (owner && !visited.has(owner.name)) {
@@ -59,7 +71,8 @@ function loadApiSubset(apiPath) {
           className,
           declaringClass: owner.name,
           methodName,
-          enumId: `GODOTCSX_METHOD_${className.toUpperCase()}_${methodName.toUpperCase()}`,
+          bindingName: bindingName ?? `${className}${methodName.split('_').map(part => part[0].toUpperCase() + part.slice(1).toLowerCase()).join('')}`,
+          enumId: `GODOTCSX_METHOD_${bindingName ? bindingName.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toUpperCase() : `${className.toUpperCase()}_${methodName.toUpperCase()}`}`,
           callKind: method.is_vararg ? 'object_method_bind_call' : 'object_method_bind_ptrcall',
         };
       }

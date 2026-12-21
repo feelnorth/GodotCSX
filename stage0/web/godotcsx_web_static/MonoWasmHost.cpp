@@ -106,6 +106,8 @@ bool MonoWasmHost::boot() {
             GDExtension::get_interface_function("string_name_new_with_utf8_chars_and_len"));
     auto get_variant_destructor = reinterpret_cast<GDExtensionInterfaceVariantGetPtrDestructor>(
             GDExtension::get_interface_function("variant_get_ptr_destructor"));
+    auto get_variant_ptr_constructor = reinterpret_cast<GDExtensionInterfaceVariantGetPtrConstructor>(
+            GDExtension::get_interface_function("variant_get_ptr_constructor"));
     auto get_variant_constructor = reinterpret_cast<GDExtensionInterfaceGetVariantFromTypeConstructor>(
             GDExtension::get_interface_function("get_variant_from_type_constructor"));
     auto get_variant_converter = reinterpret_cast<GDExtensionInterfaceGetVariantToTypeConstructor>(
@@ -118,12 +120,43 @@ bool MonoWasmHost::boot() {
     native_api.variant_destroy = reinterpret_cast<GDExtensionInterfaceVariantDestroy>(
             GDExtension::get_interface_function("variant_destroy"));
     native_api.string_name_to_utf8 = &godotcsx_string_name_to_utf8;
+    native_api.string_new_with_utf8_chars_and_len = reinterpret_cast<GDExtensionInterfaceStringNewWithUtf8CharsAndLen>(
+            GDExtension::get_interface_function("string_new_with_utf8_chars_and_len"));
+    native_api.string_destroy = get_variant_destructor ? get_variant_destructor(GDEXTENSION_VARIANT_TYPE_STRING) : nullptr;
+    native_api.array_new = get_variant_ptr_constructor ? get_variant_ptr_constructor(GDEXTENSION_VARIANT_TYPE_ARRAY, 0) : nullptr;
+    native_api.array_destroy = get_variant_destructor ? get_variant_destructor(GDEXTENSION_VARIANT_TYPE_ARRAY) : nullptr;
+    native_api.callable_destroy = get_variant_destructor ? get_variant_destructor(GDEXTENSION_VARIANT_TYPE_CALLABLE) : nullptr;
+    native_api.callable_custom_create2 = reinterpret_cast<GDExtensionInterfaceCallableCustomCreate2>(
+            GDExtension::get_interface_function("callable_custom_create2"));
+    auto global_get_singleton = reinterpret_cast<GDExtensionInterfaceGlobalGetSingleton>(
+            GDExtension::get_interface_function("global_get_singleton"));
+    StringName resource_loader_name("ResourceLoader");
+    StringName class_db_name("ClassDB");
+    native_api.resource_loader_instance = global_get_singleton ? global_get_singleton(&resource_loader_name) : nullptr;
+    native_api.class_db_instance = global_get_singleton ? global_get_singleton(&class_db_name) : nullptr;
+    native_api.callable_token = &native_api;
+    native_api.string_size = sizeof(String);
+    native_api.callable_size = sizeof(Callable);
+    native_api.array_size = sizeof(Array);
+    native_api.ref_get_object = reinterpret_cast<GDExtensionInterfaceRefGetObject>(
+            GDExtension::get_interface_function("ref_get_object"));
+    native_api.ref_set_object = reinterpret_cast<GDExtensionInterfaceRefSetObject>(
+            GDExtension::get_interface_function("ref_set_object"));
+    native_api.ref_size = sizeof(Ref<Resource>);
+    native_api.callable_custom_info_size = sizeof(GDExtensionCallableCustomInfo2);
+    native_api.callable_custom_call_offset = offsetof(GDExtensionCallableCustomInfo2, call_func);
+#ifdef ENABLE_AOT
+    native_api.runtime_variant = 1;
+#endif
     native_api.struct_size = sizeof(GodotCSXNativeApi);
     native_api.methods_offset = offsetof(GodotCSXNativeApi, methods);
     if (!classdb_get_method_bind || !native_api.object_method_bind_ptrcall || !native_api.object_method_bind_call ||
             !native_api.string_name_new_with_utf8_chars_and_len || !native_api.string_name_destroy ||
             !native_api.variant_new_nil || !native_api.variant_destroy ||
-            !native_api.variant_from_string_name || !native_api.variant_to_int) {
+            !native_api.variant_from_string_name || !native_api.variant_to_int ||
+            !native_api.string_new_with_utf8_chars_and_len || !native_api.string_destroy ||
+            !native_api.array_new || !native_api.array_destroy || !native_api.callable_destroy || !native_api.callable_custom_create2 ||
+            !native_api.resource_loader_instance || !native_api.class_db_instance || !native_api.ref_get_object || !native_api.ref_set_object) {
         print_line("GODOTCSX_GODOT_BINDINGS=FAIL_INTERFACE");
         return false;
     }
