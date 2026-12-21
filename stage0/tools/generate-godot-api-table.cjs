@@ -27,7 +27,7 @@ const source = [
   '    const char *class_name;',
   '    const char *method_name;',
   '    unsigned int hash;',
-  '    unsigned int method_id;',
+  '    unsigned int id;',
   '    bool is_vararg;',
   '};',
   '',

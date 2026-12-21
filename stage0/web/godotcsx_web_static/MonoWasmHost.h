@@ -1,16 +1,27 @@
 #pragma once
 
 #include "core/extension/gdextension_interface.gen.h"
+#include "godotcsx_api_bindings.h"
 #include "scene/2d/node_2d.h"
 #include "scene/main/node.h"
 #include "scene/main/timer.h"
 
 struct GodotCSXNativeApi {
     GDExtensionInterfaceObjectMethodBindPtrcall object_method_bind_ptrcall = nullptr;
-
-    GDExtensionMethodBindPtr node_get_child_count = nullptr;
-    GDExtensionMethodBindPtr node2d_get_position = nullptr;
-    GDExtensionMethodBindPtr node2d_set_position = nullptr;
+    GDExtensionInterfaceObjectMethodBindCall object_method_bind_call = nullptr;
+    GDExtensionMethodBindPtr methods[GODOTCSX_METHOD_COUNT] = {};
+    GDExtensionInterfaceStringNameNewWithUtf8CharsAndLen string_name_new_with_utf8_chars_and_len = nullptr;
+    GDExtensionPtrDestructor string_name_destroy = nullptr;
+    int32_t (*string_name_to_utf8)(GDExtensionConstStringNamePtr, char *, int32_t) = nullptr;
+    GDExtensionInterfaceVariantNewNil variant_new_nil = nullptr;
+    GDExtensionInterfaceVariantDestroy variant_destroy = nullptr;
+    GDExtensionVariantFromTypeConstructorFunc variant_from_string_name = nullptr;
+    GDExtensionTypeFromVariantConstructorFunc variant_to_int = nullptr;
+    uint32_t struct_size = 0;
+    uint32_t methods_offset = 0;
+    uint32_t method_count = GODOTCSX_METHOD_COUNT;
+    uint32_t string_name_size = sizeof(StringName);
+    uint32_t variant_size = sizeof(Variant);
 };
 
 class MonoWasmHost : public Node {

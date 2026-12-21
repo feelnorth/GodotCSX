@@ -16,16 +16,16 @@ public static class Program
     }
 }
 
-// Stage 0 keeps its pointer-based probe separate from the generated Godot.Node2D API.
+// Stage 0 uses the generated Godot API wrappers while keeping its probe class separate.
 namespace Godot
 {
-    public unsafe class Stage0Node2D
+    public class Stage0Node2D
     {
-        private readonly nint _handle;
+        private readonly Node2D _node;
 
-        protected Stage0Node2D(nint handle)
+        protected Stage0Node2D(nint instance)
         {
-            _handle = handle;
+            _node = new Node2D(new NodeHandle(instance));
         }
 
         public virtual void _Ready()
@@ -36,59 +36,13 @@ namespace Godot
         {
         }
 
-        public int GetChildCount()
-        {
-            byte includeInternal = 0;
-            void** arguments = stackalloc void*[1];
-            arguments[0] = &includeInternal;
-            long result = 0;
-            ((delegate* unmanaged[Cdecl]<nint, nint, void**, void*, void>)GodotApi.Ptrcall)(
-                GodotApi.NodeGetChildCount, _handle, arguments, &result);
-            return checked((int)result);
-        }
-
+        public int GetChildCount() => _node.GetChildCount();
+        public string GetName() => _node.GetName();
+        public bool IsInsideTree() => _node.IsInsideTree();
         public Vector2 Position
         {
-            get
-            {
-                Vector2 result = default;
-                ((delegate* unmanaged[Cdecl]<nint, nint, void**, void*, void>)GodotApi.Ptrcall)(
-                    GodotApi.Node2DGetPosition, _handle, null, &result);
-                return result;
-            }
-            set
-            {
-                Vector2 position = value;
-                void** arguments = stackalloc void*[1];
-                arguments[0] = &position;
-                ((delegate* unmanaged[Cdecl]<nint, nint, void**, void*, void>)GodotApi.Ptrcall)(
-                    GodotApi.Node2DSetPosition, _handle, arguments, null);
-            }
-        }
-    }
-
-    internal static unsafe class GodotApi
-    {
-        private struct NativeApi
-        {
-            public nint Ptrcall;
-            public nint NodeGetChildCount;
-            public nint Node2DGetPosition;
-            public nint Node2DSetPosition;
-        }
-
-        public static nint Ptrcall { get; private set; }
-        public static nint NodeGetChildCount { get; private set; }
-        public static nint Node2DGetPosition { get; private set; }
-        public static nint Node2DSetPosition { get; private set; }
-
-        public static void Initialize(nint apiPointer)
-        {
-            NativeApi api = *(NativeApi*)apiPointer;
-            Ptrcall = api.Ptrcall;
-            NodeGetChildCount = api.NodeGetChildCount;
-            Node2DGetPosition = api.Node2DGetPosition;
-            Node2DSetPosition = api.Node2DSetPosition;
+            get => _node.GetPosition();
+            set => _node.SetPosition(value);
         }
     }
 }
@@ -100,7 +54,7 @@ namespace GodotCSX.Stage0
         private static bool _reportedReady;
         private static bool _reportedProcess;
 
-        public Player(nint handle) : base(handle)
+        public Player(nint instance) : base(instance)
         {
         }
 
@@ -109,7 +63,9 @@ namespace GodotCSX.Stage0
             Position = new Godot.Vector2 { X = 16, Y = 24 };
             Godot.Vector2 actual = Position;
             int childCount = GetChildCount();
-            if (actual.X != 16 || actual.Y != 24 || childCount != 0)
+            string nodeName = GetName();
+            bool insideTree = IsInsideTree();
+            if (actual.X != 16 || actual.Y != 24 || childCount != 0 || string.IsNullOrEmpty(nodeName) || !insideTree)
             {
                 throw new InvalidOperationException("The Node2D binding check failed.");
             }
@@ -118,6 +74,8 @@ namespace GodotCSX.Stage0
             {
                 _reportedReady = true;
                 Console.WriteLine($"GODOTCSX_CHECK_NODE2D=PASS child_count={childCount}");
+                Console.WriteLine($"GODOTCSX_CHECK_GET_NAME=PASS name={nodeName}");
+                Console.WriteLine("GODOTCSX_CHECK_IS_INSIDE_TREE=PASS");
             }
         }
 
@@ -168,7 +126,7 @@ public static class Stage0Exports
         try
         {
             BenchmarkEnabled = Environment.GetEnvironmentVariable("GODOTCSX_STAGE0_BENCHMARK") == "1";
-            Godot.GodotApi.Initialize(apiPointer);
+            Godot.GodotNative.Initialize(apiPointer);
             Console.WriteLine("GODOTCSX_CHECK_MANAGED_CALL=PASS");
             try
             {

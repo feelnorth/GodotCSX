@@ -18,7 +18,10 @@
 #include <mono/metadata/image.h>
 #include <mono/metadata/object.h>
 
+#include <cstddef>
 #include <cstdint>
+#include <type_traits>
+#include <cstring>
 
 extern "C" {
 void mono_wasm_setenv(const char *name, const char *value);
@@ -35,6 +38,16 @@ void godotcsx_minigame_pump(void);
 }
 
 uint64_t MonoWasmHost::peak_heap_bytes = 0;
+
+static int32_t godotcsx_string_name_to_utf8(GDExtensionConstStringNamePtr p_name, char *p_buffer, int32_t p_capacity) {
+    const StringName &name = *static_cast<const StringName *>(p_name);
+    const CharString utf8 = static_cast<String>(name).utf8();
+    const int32_t length = utf8.length();
+    if (p_buffer && p_capacity >= length && length > 0) {
+        memcpy(p_buffer, utf8.get_data(), length);
+    }
+    return length;
+}
 
 namespace {
 
@@ -87,34 +100,60 @@ bool MonoWasmHost::boot() {
             GDExtension::get_interface_function("classdb_get_method_bind"));
     native_api.object_method_bind_ptrcall = reinterpret_cast<GDExtensionInterfaceObjectMethodBindPtrcall>(
             GDExtension::get_interface_function("object_method_bind_ptrcall"));
-    auto string_name_new = reinterpret_cast<GDExtensionInterfaceStringNameNewWithUtf8Chars>(
-            GDExtension::get_interface_function("string_name_new_with_utf8_chars"));
+    native_api.object_method_bind_call = reinterpret_cast<GDExtensionInterfaceObjectMethodBindCall>(
+            GDExtension::get_interface_function("object_method_bind_call"));
+    native_api.string_name_new_with_utf8_chars_and_len = reinterpret_cast<GDExtensionInterfaceStringNameNewWithUtf8CharsAndLen>(
+            GDExtension::get_interface_function("string_name_new_with_utf8_chars_and_len"));
     auto get_variant_destructor = reinterpret_cast<GDExtensionInterfaceVariantGetPtrDestructor>(
             GDExtension::get_interface_function("variant_get_ptr_destructor"));
-    auto string_name_destroy = get_variant_destructor ? get_variant_destructor(GDEXTENSION_VARIANT_TYPE_STRING_NAME) : nullptr;
-    if (!classdb_get_method_bind || !native_api.object_method_bind_ptrcall || !string_name_new || !string_name_destroy) {
+    auto get_variant_constructor = reinterpret_cast<GDExtensionInterfaceGetVariantFromTypeConstructor>(
+            GDExtension::get_interface_function("get_variant_from_type_constructor"));
+    auto get_variant_converter = reinterpret_cast<GDExtensionInterfaceGetVariantToTypeConstructor>(
+            GDExtension::get_interface_function("get_variant_to_type_constructor"));
+    native_api.string_name_destroy = get_variant_destructor ? get_variant_destructor(GDEXTENSION_VARIANT_TYPE_STRING_NAME) : nullptr;
+    native_api.variant_from_string_name = get_variant_constructor ? get_variant_constructor(GDEXTENSION_VARIANT_TYPE_STRING_NAME) : nullptr;
+    native_api.variant_to_int = get_variant_converter ? get_variant_converter(GDEXTENSION_VARIANT_TYPE_INT) : nullptr;
+    native_api.variant_new_nil = reinterpret_cast<GDExtensionInterfaceVariantNewNil>(
+            GDExtension::get_interface_function("variant_new_nil"));
+    native_api.variant_destroy = reinterpret_cast<GDExtensionInterfaceVariantDestroy>(
+            GDExtension::get_interface_function("variant_destroy"));
+    native_api.string_name_to_utf8 = &godotcsx_string_name_to_utf8;
+    native_api.struct_size = sizeof(GodotCSXNativeApi);
+    native_api.methods_offset = offsetof(GodotCSXNativeApi, methods);
+    if (!classdb_get_method_bind || !native_api.object_method_bind_ptrcall || !native_api.object_method_bind_call ||
+            !native_api.string_name_new_with_utf8_chars_and_len || !native_api.string_name_destroy ||
+            !native_api.variant_new_nil || !native_api.variant_destroy ||
+            !native_api.variant_from_string_name || !native_api.variant_to_int) {
         print_line("GODOTCSX_GODOT_BINDINGS=FAIL_INTERFACE");
         return false;
     }
+    static_assert(std::is_standard_layout_v<GodotCSXNativeApi>);
+    static_assert(offsetof(GodotCSXNativeApi, methods) == 2 * sizeof(void *));
+    static_assert(sizeof(native_api.methods) / sizeof(native_api.methods[0]) == GODOTCSX_METHOD_COUNT,
+            "The native and generated Godot API method counts must match.");
 
     for (const GodotCSXApiMethodDescription &description : GODOTCSX_API_METHODS) {
         GDExtensionUninitializedStringNamePtr class_name = alloca(sizeof(StringName));
         GDExtensionUninitializedStringNamePtr method_name = alloca(sizeof(StringName));
-        string_name_new(class_name, description.class_name);
-        string_name_new(method_name, description.method_name);
+        native_api.string_name_new_with_utf8_chars_and_len(class_name, description.class_name, (int64_t)strlen(description.class_name));
+        native_api.string_name_new_with_utf8_chars_and_len(method_name, description.method_name, (int64_t)strlen(description.method_name));
         GDExtensionMethodBindPtr method_bind = classdb_get_method_bind(class_name, method_name, description.hash);
         if (!method_bind) {
-            string_name_destroy(class_name);
-            string_name_destroy(method_name);
+            native_api.string_name_destroy(class_name);
+            native_api.string_name_destroy(method_name);
             print_line(String("GODOTCSX_GODOT_BINDINGS=FAIL_METHOD_") + String(description.class_name) + "." + description.method_name);
             return false;
         }
 
-        if (String(description.method_name) == "get_child_count") native_api.node_get_child_count = method_bind;
-        else if (String(description.method_name) == "get_position") native_api.node2d_get_position = method_bind;
-        else if (String(description.method_name) == "set_position") native_api.node2d_set_position = method_bind;
-        string_name_destroy(class_name);
-        string_name_destroy(method_name);
+        if (description.id >= GODOTCSX_METHOD_COUNT) {
+            native_api.string_name_destroy(class_name);
+            native_api.string_name_destroy(method_name);
+            print_line("GODOTCSX_GODOT_BINDINGS=FAIL_METHOD_ID");
+            return false;
+        }
+        native_api.methods[description.id] = method_bind;
+        native_api.string_name_destroy(class_name);
+        native_api.string_name_destroy(method_name);
     }
     print_line("GODOTCSX_GODOT_BINDINGS=PASS");
 
