@@ -1,0 +1,8 @@
+[gd_scene format=3]
+
+[sub_resource type="GodotCSXScript" id="Script_player"]
+
+[node name="CSharpScriptPlayer" type="Node2D"]
+script = SubResource("Script_player")
+TravelRate = 333.25
+Tag = "plugin-中文-🎮"

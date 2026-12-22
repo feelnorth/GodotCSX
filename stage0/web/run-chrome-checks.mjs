@@ -25,6 +25,22 @@ if (!testUrl || !outputPath) {
   throw new Error("Usage: node run-chrome-checks.mjs --route <name> --url <url> --output <file>");
 }
 
+// MonoWasmHost omits the script fixture from timing runs.
+const checkScript = !benchmark && !exceptionBenchmark && !firstFrameOnly;
+const scriptMarkers = [
+  "GODOTCSX_CHECK_SCRIPT_SCENE=PASS",
+  "GODOTCSX_CHECK_SCRIPT_INSTANCE=PASS",
+  "GODOTCSX_CHECK_SCRIPT_INIT=PASS",
+  "GODOTCSX_CHECK_SCRIPT_GET=PASS",
+  "GODOTCSX_CHECK_SCRIPT_SET=PASS",
+  "GODOTCSX_CHECK_SCRIPT_NOTIFICATION=PASS",
+  "GODOTCSX_CHECK_SCRIPT_PROCESS=PASS",
+  "GODOTCSX_CHECK_SCRIPT_PROPERTIES=PASS",
+  "GODOTCSX_CHECK_CSHARP_NODE_INSTANTIATE=PASS",
+  "GODOTCSX_CHECK_CSHARP_NODE_SCRIPT=PASS",
+  "GODOTCSX_CHECK_SCRIPT_FREE=PASS",
+  "GODOTCSX_CHECK_SCRIPT_LIFETIME=PASS",
+];
 const requiredMarkers = [
   "GODOTCSX_CHECK_MANAGED_CALL=PASS",
   "GODOTCSX_CHECK_EXCEPTION=PASS",
@@ -35,17 +51,19 @@ const requiredMarkers = [
   "GODOTCSX_CHECK_NODE2D=PASS",
   "GODOTCSX_CHECK_GET_NAME=PASS",
   "GODOTCSX_CHECK_IS_INSIDE_TREE=PASS",
-  "GODOTCSX_CHECK_NODE2D_PROCESS=PASS",
+  benchmark ? "GODOTCSX_NODE_PROCESS=PASS" : "GODOTCSX_CHECK_NODE2D_PROCESS=PASS",
   "GODOTCSX_CHECK_SIGNAL_EMIT=PASS",
   "GODOTCSX_CHECK_SIGNAL_CONNECT=PASS",
   "GODOTCSX_CHECK_EXPORT_FIELD=PASS",
   "GODOTCSX_CHECK_TIMER_SIGNAL=PASS",
   "GODOTCSX_CHECK_HOT_RELOAD=PASS",
+  ...(checkScript ? scriptMarkers : []),
 ];
 const runtimeVariant = /(?:^|-)aot(?:-|$)/.test(route) ? "AOT" : "INTERPRETER";
 const supplementalMarkers = [
   "GODOTCSX_API_TABLE=PASS methods=34 ",
   "GODOTCSX_CHECK_EXPORT_PROPERTY=PASS",
+  ...(checkScript ? ["GODOTCSX_CHECK_SCRIPT_REVERT=PASS", "GODOTCSX_CHECK_SCRIPT_CALL=PASS"] : []),
   `GODOTCSX_CHECK_${runtimeVariant}_SIGNAL=PASS`,
   `GODOTCSX_CHECK_${runtimeVariant}_EXPORT=PASS`,
 ];
@@ -144,7 +162,7 @@ try {
   const exceptionMarkers = exceptionBenchmark ? ["GODOTCSX_EH_BENCHMARK_CATCH=PASS", ...Array.from({ length: 6 }, (_, index) => `GODOTCSX_EH_BENCHMARK round=${index} `)] : [];
   const allMarkers = firstFrameOnly
     ? ["GODOTCSX_ENGINE=PASS", "GODOTCSX_FIRST_FRAME=PASS"]
-    : [...supplementalMarkers, ...requiredMarkers.filter(marker => !benchmark || marker !== "GODOTCSX_CHECK_NODE2D_PROCESS=PASS"), ...benchmarkMarkers, ...(benchmark ? ["GODOTCSX_NODE_PROCESS=PASS"] : []), ...exceptionMarkers];
+    : [...supplementalMarkers, ...requiredMarkers, ...benchmarkMarkers, ...exceptionMarkers];
   const deadline = Date.now() + timeoutMs;
   const minimumRunTime = Date.now() + 5000;
   let state;

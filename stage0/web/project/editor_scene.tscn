@@ -1,0 +1,8 @@
+[gd_scene format=3 uid="uid://v2nvhd8dh41i"]
+
+[ext_resource type="Script" path="res://managed/MyCSharpNode.cs" id="1_phhgx"]
+
+[node name="CSharpScriptPlayer" type="Node2D" unique_id=968024629]
+script = ExtResource("1_phhgx")
+TravelRate = 333.25
+Tag = "plugin-中文-🎮"

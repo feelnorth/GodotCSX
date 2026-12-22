@@ -33,7 +33,7 @@ else:
 env_module = env_modules.Clone()
 env_module.AppendUnique(CPPPATH=[include_root, include_mono, include_wasm, generated_root])
 api_method_object = env_module.Object("MonoWasmHost.cpp")
-env.Depends(api_method_object, api_bindings)
+env.Depends(api_method_object, [api_bindings, os.path.join(generated_root, "script_exports.generated.h")])
 env_module.AppendUnique(CPPDEFINES=["GEN_PINVOKE", "LINK_ICALLS", "INVARIANT_GLOBALIZATION"])
 minigame_host_js = os.environ.get("GODOTCSX_MINIGAME_HOST_JS", "")
 if minigame_host_js:
@@ -51,6 +51,8 @@ if os.environ.get("GODOTCSX_MONO_AOT_ENABLED") == "1":
         raise RuntimeError("driver-gen.c is required for a Mono AOT template")
     env_module.AppendUnique(CPPDEFINES=["EE_MODE_LLVMONLY_INTERP", "ENABLE_AOT", "DRIVER_GEN"])
 env_module.add_source_files(env.modules_sources, "register_types.cpp")
+env_module.add_source_files(env.modules_sources, "GodotCSXScript.cpp")
+env.Depends(env_module.Object("GodotCSXScript.cpp"), os.path.join(generated_root, "script_exports.generated.h"))
 env_module.add_source_files(env.modules_sources, os.environ.get("GODOTCSX_MONO_HOST_CPP", "MonoWasmHost.cpp"))
 for source in ["runtime.c", "corebindings.c", "driver.c", "pinvoke.c"]:
     source_path = os.path.join(runtime_root, "src", source)

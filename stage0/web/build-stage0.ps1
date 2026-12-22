@@ -11,6 +11,7 @@ param(
     [string]$GodotEditor,
     [string]$ExtensionApi,
     [string]$ProjectRoot,
+    [string]$BusinessSource,
     [string]$OutputRoot,
     [string]$ResumeBuild,
     [string]$IntermediateDirectory,
@@ -41,7 +42,21 @@ if ($ExceptionMode -eq "wasm") { $baseOutputRoot = Join-Path $baseOutputRoot "eh
 if ($ResumeBuild) {
     $OutputRoot = (Resolve-Path -LiteralPath $ResumeBuild).Path
     $savedManifest = Get-Content -LiteralPath (Join-Path $OutputRoot "build-manifest.json") -Raw | ConvertFrom-Json
-    if (-not $ProjectRoot -and $savedManifest.projectRoot) { $ProjectRoot = $savedManifest.projectRoot }
+    if ($OutputRoot -ne $savedManifest.outputRoot) { throw "The build manifest belongs to another run directory." }
+    if ($ProjectRoot -and (Resolve-Path -LiteralPath $ProjectRoot).Path -ne $savedManifest.projectRoot) {
+        throw "The resumed project root must match the build manifest."
+    }
+    $ProjectRoot = $savedManifest.projectRoot
+    if ($BusinessSource -and (Resolve-Path -LiteralPath $BusinessSource).Path -ne $savedManifest.businessSource) {
+        throw "The resumed business source must match the build manifest."
+    }
+    if (-not $savedManifest.businessSource -or -not $savedManifest.businessSourceSha256) { throw "The build manifest has no business source identity." }
+    if ((Get-FileHash -LiteralPath $savedManifest.businessSource -Algorithm SHA256).Hash -ne $savedManifest.businessSourceSha256) { throw "Business source changed since this build: $($savedManifest.businessSource)" }
+    $BusinessSource = $savedManifest.businessSource
+    $sourceHash = $savedManifest.businessSourceSha256
+    if (-not (Test-Path -LiteralPath $savedManifest.generatedScriptExports) -or -not (Test-Path -LiteralPath $savedManifest.generatedMetadata)) { throw "Generated script export files are missing from the build." }
+    $sourceSchema = Get-Content -LiteralPath $savedManifest.generatedMetadata -Raw | ConvertFrom-Json
+    if ($sourceSchema.sourceSha256 -ne $sourceHash) { throw "Generated export metadata does not match the recorded source." }
     if ([bool]$savedManifest.miniGameHost -ne [bool]$MiniGameHost) {
         throw "The resumed build host must match its manifest. Pass -MiniGameHost for a mini-game build."
     }
@@ -56,6 +71,18 @@ if ($ResumeBuild) {
 if (-not $ProjectRoot) { $ProjectRoot = Join-Path $PSScriptRoot "project" }
 $projectRoot = (Resolve-Path -LiteralPath $ProjectRoot).Path
 if (-not (Test-Path -LiteralPath (Join-Path $projectRoot "project.godot"))) { throw "The selected Godot project root has no project.godot." }
+$candidate = Join-Path $projectRoot "managed/MyCSharpNode.cs"
+if (-not (Test-Path -LiteralPath $candidate) -and $projectRoot -eq (Join-Path $PSScriptRoot "project")) {
+    $candidate = Join-Path $PSScriptRoot "managed/MyCSharpNode.cs"
+}
+if (-not (Test-Path -LiteralPath $candidate -PathType Leaf)) { throw "Missing project business source: $candidate" }
+if ($BusinessSource) {
+    $BusinessSource = (Resolve-Path -LiteralPath $BusinessSource).Path
+} else {
+    $BusinessSource = $candidate
+}
+if ([IO.Path]::GetFileName($BusinessSource) -ne "MyCSharpNode.cs") { throw "Business source must be MyCSharpNode.cs: $BusinessSource" }
+$sourceHash = (Get-FileHash -LiteralPath $BusinessSource -Algorithm SHA256).Hash
 $outputPath = [IO.Path]::GetFullPath($OutputRoot)
 New-Item -ItemType Directory -Force -Path $outputPath | Out-Null
 if (-not $DotnetRoot) { $DotnetRoot = Join-Path $repoRoot (".tools\dotnet-" + $Route.Substring(3)) }
@@ -96,8 +123,43 @@ function Invoke-Logged([string]$Executable, [string[]]$Arguments, [string]$Log, 
     if ($exitCode -ne $ExpectedExitCode) { throw "$Executable returned exit code $exitCode, expected $ExpectedExitCode. See $Log" }
 }
 
+# The packer enumerates all managed assemblies. Pin the file set as well as
+# the bytes, including the native export table that controls the field IDs.
+function Get-Stage0InputHashes {
+    $files = @(
+        $BusinessSource
+        foreach ($name in @("project.godot", "main.tscn", "main.gd", "scenes/probe.tscn", "editor_scene.tscn", "global_script_class_cache.cfg")) {
+            Join-Path $projectRoot $name
+        }
+        Join-Path $outputPath "hot-reload-build/GodotCSX.Stage0.HotReload.dll"
+        Get-ChildItem -LiteralPath $managedPath -File | Select-Object -ExpandProperty FullName
+        Get-ChildItem -LiteralPath $generatedPath -File | Where-Object { $_.Extension -in ".h", ".cs", ".c", ".json" } | Select-Object -ExpandProperty FullName
+        Get-ChildItem -LiteralPath $modulePath -File | Where-Object { $_.Extension -in ".cpp", ".h" -or $_.Name -eq "SCsub" } | Select-Object -ExpandProperty FullName
+        if ($Variant -ne "interpreter") {
+            $objectList = Join-Path $outputPath "mono-aot-objects.txt"
+            $objectList
+            Get-Content -LiteralPath $objectList
+        }
+    )
+    foreach ($file in ($files | Sort-Object -Unique)) {
+        @{ path = $file; sha256 = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash }
+    }
+}
+
+function Assert-Stage0Inputs($Manifest) {
+    $expected = @{}
+    foreach ($entry in $Manifest.inputHashes) { $expected[$entry.path] = $entry.sha256 }
+    $actual = @(Get-Stage0InputHashes)
+    foreach ($entry in $actual) {
+        if ($expected[$entry.path] -ne $entry.sha256) { throw "Build input changed or missing from manifest: $($entry.path)" }
+    }
+    if ($expected.Count -ne $actual.Count) { throw "Build input set changed. Rebuild managed inputs." }
+}
+
+if ($ResumeBuild) { Assert-Stage0Inputs $savedManifest }
+
 if ($Step -in @("All", "Managed", "Template") -and -not $ResumeBuild) {
-    New-Item -ItemType Directory -Force -Path $generatedPath | Out-Null
+    New-Item -ItemType Directory -Force -Path $generatedPath, $managedPath | Out-Null
     if (-not $GodotEditor) { $GodotEditor = $env:GODOT_EDITOR }
     if (-not $ExtensionApi) {
         if (-not $GodotEditor) { throw "Pass -GodotEditor or -ExtensionApi from the official Godot 4.6.2 editor." }
@@ -108,7 +170,13 @@ if ($Step -in @("All", "Managed", "Template") -and -not $ResumeBuild) {
     }
     Invoke-Logged $node @((Join-Path $repoRoot "stage0\tools\generate-godot-api-table.cjs"), "--api", $ExtensionApi, "--output", (Join-Path $generatedPath "godotcsx_api_bindings.h")) "godot-api-bindings.log"
     Invoke-Logged $node @((Join-Path $repoRoot "stage0\tools\generate-csharp-api-stubs.cjs"), "--api", $ExtensionApi, "--output", (Join-Path $generatedPath "GodotApi.g.cs")) "godot-csharp-stubs.log"
-    Copy-Item -LiteralPath (Join-Path $generatedPath "GodotApi.g.cs") -Destination (Join-Path $PSScriptRoot "managed\GodotApi.g.cs") -Force
+    Copy-Item -LiteralPath (Join-Path $generatedPath "GodotApi.g.cs") -Destination (Join-Path $outputPath "managed\GodotApi.g.cs") -Force
+    Invoke-Logged $dotnet @("run", "--project", (Join-Path $PSScriptRoot "editor/addons/godotcsx/export-generator/ExportGenerator.csproj"), "-p:BaseIntermediateOutputPath=$generatedPath\generator-obj\", "--", $BusinessSource, $generatedPath) "script-exports.log"
+    Copy-Item -LiteralPath (Join-Path $generatedPath "ScriptExports.g.cs") -Destination (Join-Path $managedPath "ScriptExports.g.cs") -Force
+    Copy-Item -LiteralPath $BusinessSource -Destination (Join-Path $managedPath "MyCSharpNode.cs") -Force
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot "managed\Program.cs") -Destination $managedPath -Force
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot "managed\ScriptInstance.cs") -Destination $managedPath -Force
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot "managed\HotReloadBridge.cs") -Destination $managedPath -Force
 }
 
 if ($Step -in @("All", "Managed") -and -not $ResumeBuild) {
@@ -148,6 +216,12 @@ if ($Step -in @("All", "Managed") -and -not $ResumeBuild) {
         "--configuration", "Release", "--runtime", "browser-wasm",
         "--output", (Join-Path $outputPath "official-publish"),
         "-p:Stage0TargetFramework=$($config.Tfm)",
+        "-p:Stage0GeneratedScriptExports=$(Join-Path $managedPath 'ScriptExports.g.cs')",
+        "-p:Stage0BusinessSource=$(Join-Path $managedPath 'MyCSharpNode.cs')",
+        "-p:Stage0ProgramSource=$(Join-Path $managedPath 'Program.cs')",
+        "-p:Stage0ScriptInstanceSource=$(Join-Path $managedPath 'ScriptInstance.cs')",
+        "-p:Stage0HotReloadBridgeSource=$(Join-Path $managedPath 'HotReloadBridge.cs')",
+        "-p:Stage0GodotApiSource=$(Join-Path $managedPath 'GodotApi.g.cs')",
         "-p:Stage0RuntimeFrameworkVersion=$($config.Runtime)",
         "-p:BaseIntermediateOutputPath=$buildPath\",
         "-p:MSBuildProjectExtensionsPath=$buildPath\",
@@ -164,6 +238,7 @@ if ($Step -in @("All", "Managed") -and -not $ResumeBuild) {
     @{ executable = $dotnet; arguments = $publishArgs } | ConvertTo-Json -Depth 4 |
         Set-Content -LiteralPath (Join-Path $outputPath "managed-command.json") -Encoding UTF8
     Invoke-Logged $dotnet $publishArgs "managed-publish.log"
+    Copy-Item -LiteralPath (Join-Path $generatedPath "script-exports.json") -Destination $managedPath -Force
     if ($LASTEXITCODE -ne 0) { throw "The official managed publish failed. Stale outputs will not be packaged." }
     if ($Variant -ne "interpreter") {
         $driverGenOutput = Join-Path $buildPath "Release\$($config.Tfm)\wasm\for-publish\driver-gen.c"
@@ -182,6 +257,12 @@ if ($Step -in @("All", "Managed") -and -not $ResumeBuild) {
         $aotSpecificObjects.FullName | Set-Content -LiteralPath (Join-Path $outputPath "mono-aot-objects.txt") -Encoding UTF8
         $driverGenSource = (Get-Content -LiteralPath $driverGenOutput -Raw).Replace('#include <mono/jit/jit.h>"', '#include <mono/jit/jit.h>')
         if ($driverGenSource -notmatch '^#include <mono/jit/jit.h>\r?\n') { throw "The official AOT module table has an unexpected include directive." }
+        $driverGenSource = "extern void godotcsx_aot_module_registered (const char *name);`n" +
+            [regex]::Replace($driverGenSource, '^[ \t]*mono_aot_register_module \((mono_aot_module_[A-Za-z0-9_]+_info)\);', {
+                param($match)
+                $name = $match.Groups[1].Value
+                '    mono_aot_register_module (' + $name + ');' + "`n" + '    godotcsx_aot_module_registered (' + [char]34 + $name + [char]34 + ');'
+            }, [Text.RegularExpressions.RegexOptions]::Multiline)
     }
     $linkedPath = Join-Path $buildPath "Release\$($config.Tfm)\linked"
     $gluePath = Join-Path $buildPath "Release\$($config.Tfm)\wasm\for-publish"
@@ -201,7 +282,7 @@ if ($Step -in @("All", "Managed") -and -not $ResumeBuild) {
     $runtimeConfig = Join-Path $outputPath "official-publish\GodotCSX.Stage0.Managed.runtimeconfig.json"
     if (-not (Test-Path -LiteralPath $runtimeConfig)) { throw "The official publish did not produce the runtime configuration." }
     Copy-Item -LiteralPath $runtimeConfig -Destination $managedPath -Force
-    foreach ($entryName in @("Initialize", "CreatePlayer", "ProcessPlayer", "OnTimerTimeout", "RunHotReload", "RunEhBenchmark")) {
+    foreach ($entryName in @("Initialize", "CreatePlayer", "ProcessPlayer", "OnTimerTimeout", "RunHotReload", "RunEhBenchmark", "CreateScriptInstance", "SetScriptProperty", "GetScriptProperty", "NotifyScriptInstance", "FreeScriptInstance", "CallScriptInstance")) {
         if (-not (Select-String -LiteralPath (Join-Path $gluePath "pinvoke-table.h") -SimpleMatch "Stage0Exports_$entryName" -Quiet)) {
             throw "The official publish did not generate the UnmanagedCallersOnly entry $entryName."
         }
@@ -240,6 +321,13 @@ if ($Step -in @("All", "Managed") -and -not $ResumeBuild) {
         variant = $Variant
         miniGameHost = [bool]$MiniGameHost
         projectRoot = $projectRoot
+        businessSource = $BusinessSource
+        businessSourceSha256 = $sourceHash
+        editorScene = (Join-Path $projectRoot "editor_scene.tscn")
+        editorSceneSha256 = (Get-FileHash -LiteralPath (Join-Path $projectRoot "editor_scene.tscn") -Algorithm SHA256).Hash
+        generatedScriptExports = (Join-Path $managedPath "ScriptExports.g.cs")
+        generatedMetadata = (Join-Path $generatedPath "script-exports.json")
+        inputHashes = @(Get-Stage0InputHashes)
         exceptionMode = $ExceptionMode
         targetFramework = $config.Tfm
         runtimeFrameworkVersion = $config.Runtime
@@ -431,8 +519,22 @@ if ($Step -in @("All", "Template")) {
     Copy-Item -LiteralPath (Join-Path $GodotRoot "bin\.web_zip\godot.audio.worklet.js") -Destination (Join-Path $webPath "godot.audio.worklet.js") -Force
     Copy-Item -LiteralPath (Join-Path $GodotRoot "bin\.web_zip\godot.audio.position.worklet.js") -Destination (Join-Path $webPath "godot.audio.position.worklet.js") -Force
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot "project\index.html") -Destination $webPath -Force
+    @("godot.js", "godot.wasm") | ForEach-Object {
+        @{ path = (Join-Path $webPath $_); sha256 = (Get-FileHash -LiteralPath (Join-Path $webPath $_) -Algorithm SHA256).Hash }
+    } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $outputPath "template-hashes.json") -Encoding UTF8
 }
 if ($Step -in @("All", "Template", "Package")) {
+    if ($ResumeBuild) { Assert-Stage0Inputs $savedManifest } else { Assert-Stage0Inputs $manifest }
+    if ((Get-FileHash -LiteralPath $BusinessSource -Algorithm SHA256).Hash -ne $sourceHash) { throw "Business source changed before packaging." }
+    if ((Get-Content -LiteralPath (Join-Path $generatedPath "script-exports.json") -Raw | ConvertFrom-Json).sourceSha256 -ne $sourceHash) { throw "Packaged export metadata differs from business source." }
+    $templateFiles = Get-Content -LiteralPath (Join-Path $outputPath "template-hashes.json") -Raw | ConvertFrom-Json
+    foreach ($name in @("godot.js", "godot.wasm")) {
+        $path = Join-Path $webPath $name
+        $records = @($templateFiles | Where-Object { $_.path -eq $path })
+        if ($records.Count -ne 1 -or (Get-FileHash -LiteralPath $path).Hash -ne $records[0].sha256) {
+            throw "Missing or mismatched template entry: $path"
+        }
+    }
     if (-not (Test-Path -LiteralPath $wasmPath)) { throw "The current run has no Godot WASM template to package." }
     if (-not $GodotEditor) { $GodotEditor = $env:GODOT_EDITOR }
     if (-not $GodotEditor) { throw "Pass -GodotEditor or set GODOT_EDITOR to the official standard Godot 4.6.2 executable" }

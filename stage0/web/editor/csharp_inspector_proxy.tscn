@@ -1,0 +1,9 @@
+[gd_scene load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://editor/GodotCSXInspectorProxy.gd" id="1_proxy"]
+
+[node name="CSharpInspectorProxy" type="Node2D"]
+script = ExtResource("1_proxy")
+csharp_source = "res://managed/MyCSharpNode.cs"
+speed = 125.5
+tag = "scene-中文-🎮"

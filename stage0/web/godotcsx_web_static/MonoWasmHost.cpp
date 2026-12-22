@@ -1,9 +1,12 @@
 #include "MonoWasmHost.h"
+#include "GodotCSXScript.h"
+#include "script_exports.generated.h"
 
 #include "core/extension/gdextension.h"
 #include "core/io/dir_access.h"
 #include "core/io/file_access.h"
 #include "core/io/json.h"
+#include "core/io/resource_loader.h"
 #include "core/object/class_db.h"
 #include "core/os/os.h"
 #include "core/config/project_settings.h"
@@ -12,6 +15,7 @@
 #include "core/string/string_name.h"
 #include "core/string/ustring.h"
 #include "godotcsx_api_bindings.h"
+#include "scene/resources/packed_scene.h"
 
 #include <mono/metadata/assembly.h>
 #include <mono/metadata/class.h>
@@ -38,6 +42,31 @@ void godotcsx_minigame_pump(void);
 }
 
 uint64_t MonoWasmHost::peak_heap_bytes = 0;
+
+static int godotcsx_aot_registered_count = 0;
+static bool godotcsx_aot_managed_registered = false;
+
+extern "C" void godotcsx_aot_module_registered(const char *p_name) {
+    if (!p_name || !*p_name) {
+        return;
+    }
+    godotcsx_aot_registered_count++;
+    if (strcmp(p_name, "mono_aot_module_GodotCSX_Stage0_Managed_info") == 0) {
+        godotcsx_aot_managed_registered = true;
+    }
+}
+
+static bool script_property_matches(Object *p_owner, const ScriptExport &p_field, const Variant &p_expected) {
+    bool valid = false;
+    const Variant actual = p_owner->get(p_field.name, &valid);
+    if (!valid || actual.get_type() != p_field.type) return false;
+    if (p_field.type == Variant::FLOAT) {
+        // PackedScene keeps doubles (or integer literals), C# stores a Single.
+        if (p_expected.get_type() != Variant::FLOAT && p_expected.get_type() != Variant::INT) return false;
+        return double(actual) == double(float(p_expected));
+    }
+    return actual == p_expected;
+}
 
 static int32_t godotcsx_string_name_to_utf8(GDExtensionConstStringNamePtr p_name, char *p_buffer, int32_t p_capacity) {
     const StringName &name = *static_cast<const StringName *>(p_name);
@@ -254,6 +283,8 @@ bool MonoWasmHost::boot() {
     mono_jiterp_parse_option("--no-jiterpreter-interp-entry-enabled");
     mono_jiterp_parse_option("--no-jiterpreter-jit-call-enabled");
     mono_wasm_load_runtime(0, key_pointers.size(), key_pointers.ptrw(), value_pointers.ptrw());
+    print_line(String("GODOTCSX_AOT_REGISTERED_COUNT=") + itos(godotcsx_aot_registered_count) +
+            " managed=" + (godotcsx_aot_managed_registered ? "1" : "0"));
     print_line(String("GODOTCSX_MEMORY_BASELINE=") + itos(emscripten_get_heap_size()));
 
     CharString assembly_name("GodotCSX.Stage0.Managed");
@@ -267,7 +298,7 @@ bool MonoWasmHost::boot() {
         print_line("GODOTCSX_MONO_BOOT=FAIL_ENTRY_FACTORY");
         return false;
     }
-    void *entry_points[6] = {};
+    void *entry_points[12] = {};
     void *table_pointer = entry_points;
     void *entry_arguments[] = { &table_pointer };
     MonoObject *entry_exception = nullptr;
@@ -287,6 +318,13 @@ bool MonoWasmHost::boot() {
     managed_process_player = reinterpret_cast<ProcessPlayerCallback>(entry_points[2]);
     managed_timer_timeout = reinterpret_cast<TimerTimeoutCallback>(entry_points[3]);
     managed_eh_benchmark = reinterpret_cast<TimerTimeoutCallback>(entry_points[5]);
+    GodotCSXScript::configure(
+            reinterpret_cast<GodotCSXScript::ManagedCreate>(entry_points[6]),
+            reinterpret_cast<GodotCSXScript::ManagedSet>(entry_points[7]),
+            reinterpret_cast<GodotCSXScript::ManagedGet>(entry_points[8]),
+            reinterpret_cast<GodotCSXScript::ManagedCall>(entry_points[11]),
+            reinterpret_cast<GodotCSXScript::ManagedNotification>(entry_points[9]),
+            reinterpret_cast<GodotCSXScript::ManagedFree>(entry_points[10]));
     auto managed_hot_reload = reinterpret_cast<void (*)(void *, int32_t)>(entry_points[4]);
 
     const List<String> &arguments = OS::get_singleton()->get_cmdline_user_args();
@@ -309,9 +347,6 @@ bool MonoWasmHost::boot() {
     }
     managed_hot_reload(patch_bytes.ptrw(), patch_bytes.size());
     exception_benchmark_enabled = benchmark_exceptions;
-    booted = true;
-    main_invoked = true;
-
     const int player_count = benchmark_enabled ? 1000 : (first_frame_only ? 0 : 1);
     for (int index = 0; index < player_count; index++) {
         Node2D *player = memnew(Node2D);
@@ -320,6 +355,117 @@ bool MonoWasmHost::boot() {
         players.push_back(player);
         managed_create_player(player);
     }
+
+    if (!benchmark_enabled && !first_frame_only && !benchmark_exceptions) {
+        Ref<PackedScene> scene = ResourceLoader::load("res://editor_scene.tscn", "PackedScene");
+        Node *scripted_player = scene.is_valid() ? scene->instantiate() : nullptr;
+        if (!scripted_player || !scripted_player->is_class("Node2D")) {
+            if (scripted_player) memdelete(scripted_player);
+            print_line("GODOTCSX_CHECK_SCRIPT_SCENE=FAIL_RESTORE");
+            return false;
+        }
+        // Read the serialized overrides independently of the live ScriptInstance.
+        const Ref<SceneState> state = scene->get_state();
+        Variant restored[script_export_count];
+        for (int index = 0; index < script_export_count; index++) {
+            const auto &field = script_exports[index];
+            restored[index] = field.value;
+            for (int prop = 0; prop < state->get_node_property_count(0); prop++) {
+                if (state->get_node_property_name(0, prop) == StringName(field.name)) {
+                    restored[index] = state->get_node_property_value(0, prop);
+                    break;
+                }
+            }
+            if (!script_property_matches(scripted_player, field, restored[index])) {
+                print_line(String("GODOTCSX_CHECK_SCRIPT_SCENE=FAIL_RESTORE field=") + field.name);
+                memdelete(scripted_player);
+                return false;
+            }
+        }
+        print_line("GODOTCSX_CHECK_SCRIPT_SCENE=PASS");
+        Ref<GodotCSXScript> csharp_script = scripted_player->get_script();
+        ScriptInstance *instance = scripted_player->get_script_instance();
+        if (!instance || csharp_script.is_null() || instance->get_owner() != scripted_player || !csharp_script->instance_has(scripted_player) ||
+                instance->get_script().ptr() != csharp_script.ptr()) {
+            memdelete(scripted_player);
+            print_line("GODOTCSX_CHECK_SCRIPT_INSTANCE=FAIL_ATTACH");
+            return false;
+        }
+        print_line("GODOTCSX_CHECK_SCRIPT_INSTANCE=PASS");
+        print_line("GODOTCSX_CHECK_CSHARP_NODE_SCRIPT=PASS");
+        List<PropertyInfo> properties;
+        instance->get_property_list(&properties);
+        List<MethodInfo> methods;
+        instance->get_method_list(&methods);
+        bool metadata_valid = properties.size() == script_export_count && methods.size() == 4 &&
+                instance->get_method_argument_count("_process") == 1 && instance->has_method("_ready");
+        for (int index = 0; index < script_export_count; index++) {
+            bool field_valid = false;
+            metadata_valid = metadata_valid && instance->get_property_type(script_exports[index].name, &field_valid) == static_cast<Variant::Type>(script_exports[index].type) && field_valid;
+        }
+        print_line(metadata_valid ? "GODOTCSX_CHECK_SCRIPT_PROPERTIES=PASS" : "GODOTCSX_CHECK_SCRIPT_PROPERTIES=FAIL_METADATA");
+        if (!metadata_valid) { memdelete(scripted_player); return false; }
+        bool invalid_valid = true;
+        instance->get_property_type("Unknown", &invalid_valid);
+        bool revert_valid = !invalid_valid;
+        for (int index = 0; index < script_export_count; index++) {
+            Variant reverted;
+            Variant wrong_type = script_exports[index].type == Variant::FLOAT ? Variant(String("wrong-type")) : Variant(1);
+            revert_valid = revert_valid && !instance->set(script_exports[index].name, wrong_type) &&
+                    instance->property_can_revert(script_exports[index].name) &&
+                    instance->property_get_revert(script_exports[index].name, reverted) && reverted == script_exports[index].value;
+        }
+        print_line(revert_valid ? "GODOTCSX_CHECK_SCRIPT_REVERT=PASS" : "GODOTCSX_CHECK_SCRIPT_REVERT=FAIL_VALUE");
+        if (!revert_valid) { memdelete(scripted_player); return false; }
+        Callable::CallError error;
+        instance->callp("missing_method", nullptr, 0, error);
+        bool call_valid = error.error == Callable::CallError::CALL_ERROR_INVALID_METHOD;
+        instance->callp("_process", nullptr, 0, error);
+        call_valid = call_valid && error.error == Callable::CallError::CALL_ERROR_TOO_FEW_ARGUMENTS;
+        print_line(call_valid ? "GODOTCSX_CHECK_SCRIPT_CALL=PASS" : "GODOTCSX_CHECK_SCRIPT_CALL=FAIL_ERROR");
+        if (!call_valid) { memdelete(scripted_player); return false; }
+        Node2D *second_owner = memnew(Node2D);
+        second_owner->set_script(csharp_script);
+        bool defaults_valid = csharp_script->instance_has(second_owner);
+        for (const auto &field : script_exports) {
+            defaults_valid = defaults_valid && script_property_matches(second_owner, field, field.value);
+        }
+        print_line(defaults_valid ? "GODOTCSX_CHECK_SCRIPT_GET=PASS" : "GODOTCSX_CHECK_SCRIPT_GET=FAIL_DEFAULT");
+        bool independent = defaults_valid;
+        Variant altered[script_export_count];
+        for (int index = 0; index < script_export_count; index++) {
+            const auto &field = script_exports[index];
+            bool second_set_valid = false;
+            if (field.type == Variant::FLOAT) {
+                const double probe = 721.5 + index;
+                altered[index] = double(field.value) == probe ? -probe : probe;
+            } else {
+                altered[index] = String(field.value) + "-second-owner-" + itos(index);
+            }
+            second_owner->set(field.name, altered[index], &second_set_valid);
+            independent = independent && second_set_valid && script_property_matches(second_owner, field, altered[index]) &&
+                    script_property_matches(scripted_player, field, restored[index]);
+        }
+        for (int index = 0; index < script_export_count; index++) {
+            independent = independent && script_property_matches(second_owner, script_exports[index], altered[index]);
+        }
+        print_line(independent ? "GODOTCSX_CHECK_SCRIPT_SET=PASS" : "GODOTCSX_CHECK_SCRIPT_SET=FAIL_WRITE_OR_ISOLATION");
+        second_owner->set_script(Variant());
+        independent = independent && !second_owner->get_script_instance();
+        memdelete(second_owner);
+        for (int index = 0; index < script_export_count; index++) {
+            independent = independent && script_property_matches(scripted_player, script_exports[index], restored[index]);
+        }
+        if (!independent) {
+            memdelete(scripted_player);
+            print_line("GODOTCSX_CHECK_SCRIPT_LIFETIME=FAIL_STATE");
+            return false;
+        }
+        print_line("GODOTCSX_CHECK_SCRIPT_LIFETIME=PASS");
+        add_child(scripted_player);
+    }
+    booted = true;
+    main_invoked = true;
     set_process(true);
 
     timer = memnew(Timer);
