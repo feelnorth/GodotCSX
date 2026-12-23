@@ -14,6 +14,14 @@ public abstract class NodeScript
     protected bool IsInsideTree() => _node.IsInsideTree();
     protected int GetChildCount() => _node.GetChildCount();
     protected Node? GetParent() => _node.GetParent();
+    protected void AddChild(Node child) => _node.AddChild(child);
+    protected void RemoveChild(Node child) => _node.RemoveChild(child);
+    protected void QueueFree() => _node.QueueFree();
+    protected void AddUserSignal(string signal) => _node.AddUserSignal(signal);
+    protected Error ConnectSignal(string signal, Callable callable) => _node.SignalConnect(signal, callable);
+    protected bool IsSignalConnected(string signal, Callable callable) => _node.IsConnected(signal, callable);
+    protected void DisconnectSignal(string signal, Callable callable) => _node.Disconnect(signal, callable);
+    protected Error EmitSignal(string signal) => _node.SignalEmit(signal);
 
     public virtual void _Init() { }
     public virtual void _Ready() { }

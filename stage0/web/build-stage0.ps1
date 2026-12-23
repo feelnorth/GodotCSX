@@ -19,6 +19,7 @@ param(
     [string]$WebBaseUrl,
     [switch]$MiniGameHost,
     [switch]$RunBenchmark,
+    [switch]$RunScriptBenchmark,
     [switch]$RunExceptionBenchmark,
     [int]$Jobs = 6,
     [switch]$SkipRestore
@@ -95,7 +96,7 @@ if ($BusinessSource) {
 if ([IO.Path]::GetFileName($BusinessSource) -ne "MyCSharpNode.cs") { throw "Business source must be MyCSharpNode.cs: $BusinessSource" }
 $sourceHash = (Get-FileHash -LiteralPath $BusinessSource -Algorithm SHA256).Hash
 $scriptSourceFiles = if ($usingDefaultProjectFallback) {
-    @("GameStateNode.cs", "HudPanelNode.cs", "MyCSharpNode.cs") | ForEach-Object {
+    @("CollectibleNode.cs", "GameStateNode.cs", "HudPanelNode.cs", "MyCSharpNode.cs") | ForEach-Object {
         if ($_ -eq "MyCSharpNode.cs") { $BusinessSource } else { (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "managed/$_")).Path }
     }
 } else {
@@ -155,12 +156,19 @@ function Invoke-Logged([string]$Executable, [string[]]$Arguments, [string]$Log, 
 # The packer enumerates all managed assemblies. Pin the file set as well as
 # the bytes, including the native export table that controls the field IDs.
 function Get-Stage0InputHashes {
+    $sceneFiles = @(
+        Get-ChildItem -LiteralPath $projectRoot -Filter "*.tscn" -File | Select-Object -ExpandProperty FullName
+        if (Test-Path -LiteralPath (Join-Path $projectRoot "scenes") -PathType Container) {
+            Get-ChildItem -LiteralPath (Join-Path $projectRoot "scenes") -Filter "*.tscn" -Recurse -File | Select-Object -ExpandProperty FullName
+        }
+    )
     $files = @(
         $BusinessSource
         foreach ($scriptEntry in $businessScripts) { $scriptEntry.path }
-        foreach ($name in @("project.godot", "main.tscn", "main.gd", "scenes/probe.tscn", "editor_scene.tscn", "global_script_class_cache.cfg")) {
+        foreach ($name in @("project.godot", "main.gd", "global_script_class_cache.cfg")) {
             Join-Path $projectRoot $name
         }
+        foreach ($sceneFile in $sceneFiles) { $sceneFile }
         if ($Variant -ne "aot-strip") { Join-Path $outputPath "hot-reload-build/GodotCSX.Stage0.HotReload.dll" }
         Get-ChildItem -LiteralPath $managedPath -File | Select-Object -ExpandProperty FullName
         Get-ChildItem -LiteralPath $generatedPath -File | Where-Object { $_.Extension -in ".h", ".cs", ".c", ".json" } | Select-Object -ExpandProperty FullName
@@ -616,13 +624,15 @@ $artifactHashes = @(Get-ChildItem -LiteralPath $webPath -File | ForEach-Object {
 })
 $artifactHashes | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $outputPath "artifact-hashes.json") -Encoding UTF8
 if ($ChromeEndpoint) {
-    if ($RunBenchmark -and $RunExceptionBenchmark) { throw "Run the node benchmark and EH benchmark in separate Chrome launches." }
+    $benchModeCount = @($RunBenchmark, $RunScriptBenchmark, $RunExceptionBenchmark) | Where-Object { $_ } | Measure-Object | Select-Object -ExpandProperty Count
+    if ($benchModeCount -gt 1) { throw "Run benchmark, script-benchmark, and EH benchmark in separate Chrome launches." }
     if (-not $WebBaseUrl) { throw "Pass -WebBaseUrl for the HTTP server serving this build's web directory." }
-    $chromeOutputName = if ($RunBenchmark) { "chrome-benchmark.raw.json" } elseif ($RunExceptionBenchmark) { "chrome-eh.raw.json" } else { "chrome-checks.raw.json" }
-    $chromeLogName = if ($RunBenchmark) { "chrome-benchmark.log" } elseif ($RunExceptionBenchmark) { "chrome-eh.log" } else { "chrome-checks.log" }
-    $chromeArguments = @((Join-Path $PSScriptRoot "run-chrome-checks.mjs"), "--route", "$Route-$Variant-eh-$ExceptionMode", "--url", ($WebBaseUrl.TrimEnd('/') + "/index.html"), "--output", (Join-Path $outputPath $chromeOutputName), "--artifact-directory", $webPath, "--chrome-endpoint", $ChromeEndpoint, "--timeout-ms", "90000")
+    $chromeOutputName = if ($RunBenchmark) { "chrome-benchmark.raw.json" } elseif ($RunScriptBenchmark) { "chrome-script-benchmark.json" } elseif ($RunExceptionBenchmark) { "chrome-eh.raw.json" } else { "chrome-checks.raw.json" }
+    $chromeLogName = if ($RunBenchmark) { "chrome-benchmark.log" } elseif ($RunScriptBenchmark) { "chrome-script-benchmark.log" } elseif ($RunExceptionBenchmark) { "chrome-eh.log" } else { "chrome-checks.log" }
+    $chromeArguments = @((Join-Path $PSScriptRoot "run-chrome-checks.mjs"), "--route", "$Route-$Variant-eh-$ExceptionMode", "--url", ($WebBaseUrl.TrimEnd('/') + "/index.html"), "--output", (Join-Path $outputPath $chromeOutputName), "--artifact-directory", $webPath, "--chrome-endpoint", $ChromeEndpoint, "--timeout-ms", "120000")
     if ($Variant -eq "aot-strip") { $chromeArguments += "--aot-strip" }
     if ($RunBenchmark) { $chromeArguments += "--benchmark" }
+    if ($RunScriptBenchmark) { $chromeArguments += "--script-benchmark" }
     if ($RunExceptionBenchmark) { $chromeArguments += "--exception-benchmark" }
     Invoke-Logged $node $chromeArguments $chromeLogName
 }

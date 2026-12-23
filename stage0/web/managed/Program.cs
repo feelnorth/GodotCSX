@@ -198,6 +198,8 @@ public static class Stage0Exports
     private static ulong _benchmarkChecksum;
     private static long _interpreterChecksum;
     public static bool BenchmarkEnabled { get; private set; }
+    public static bool ScriptBenchmarkEnabled { get; private set; }
+    public static int ActiveScriptInstanceCount => ScriptInstances.Count;
     private readonly struct ManagedScriptEntry
     {
         public readonly int ScriptId;
@@ -235,6 +237,7 @@ public static class Stage0Exports
         try
         {
             BenchmarkEnabled = Environment.GetEnvironmentVariable("GODOTCSX_STAGE0_BENCHMARK") == "1";
+            ScriptBenchmarkEnabled = Environment.GetEnvironmentVariable("GODOTCSX_STAGE1_SCRIPT_BENCHMARK") == "1";
             Godot.GodotNative.Initialize(apiPointer);
             Console.WriteLine("GODOTCSX_CHECK_MANAGED_CALL=PASS");
             try
@@ -246,7 +249,10 @@ public static class Stage0Exports
                 Console.WriteLine("GODOTCSX_CHECK_EXCEPTION=PASS");
             }
 
-            _ = VerifyDelayAsync();
+            if (!ScriptBenchmarkEnabled)
+            {
+                _ = VerifyDelayAsync();
+            }
         }
         catch (Exception error)
         {
@@ -369,7 +375,8 @@ public static class Stage0Exports
             if (data == 0 || !ScriptInstances.Remove(data))
                 throw new InvalidOperationException("Missing or already released script instance.");
             ((GCHandle)data).Free();
-            Console.WriteLine("GODOTCSX_CHECK_SCRIPT_FREE=PASS");
+            if (!ScriptBenchmarkEnabled)
+                Console.WriteLine("GODOTCSX_CHECK_SCRIPT_FREE=PASS");
         }
         catch (Exception error) { Console.Error.WriteLine($"GODOTCSX_CHECK_SCRIPT_FREE=FAIL {error}"); }
     }

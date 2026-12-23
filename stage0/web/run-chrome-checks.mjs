@@ -14,6 +14,7 @@ const outputPath = readArgument("--output");
 const chromeEndpoint = readArgument("--chrome-endpoint", "http://127.0.0.1:9223");
 const timeoutMs = Number(readArgument("--timeout-ms", "60000"));
 const benchmark = process.argv.includes("--benchmark");
+const scriptBenchmark = process.argv.includes("--script-benchmark");
 const exceptionBenchmark = process.argv.includes("--exception-benchmark");
 const firstFrameOnly = process.argv.includes("--first-frame-only");
 const aotStrip = process.argv.includes("--aot-strip");
@@ -27,7 +28,7 @@ if (!testUrl || !outputPath) {
 }
 
 // MonoWasmHost omits the script fixture from timing runs.
-const checkScript = !benchmark && !exceptionBenchmark && !firstFrameOnly;
+const checkScript = !benchmark && !scriptBenchmark && !exceptionBenchmark && !firstFrameOnly;
 const scriptMarkers = [
   "GODOTCSX_CHECK_SCRIPT_SCENE=PASS",
   "GODOTCSX_CHECK_SCRIPT_INSTANCE=PASS",
@@ -53,6 +54,12 @@ const scriptMarkers = [
   "GODOTCSX_CHECK_BASE_TYPE_MISMATCH=PASS",
   "GODOTCSX_CHECK_INT_BOUNDARY=PASS",
   "GODOTCSX_CHECK_MULTI_SCRIPT_ISOLATION=PASS",
+  "GODOTCSX_CHECK_COLLECTIBLE_INIT=PASS",
+  "GODOTCSX_CHECK_COLLECTIBLE_READY=PASS",
+  "GODOTCSX_CHECK_COLLECTIBLE_NOTIFICATION=PASS",
+  "GODOTCSX_CHECK_COLLECTIBLE_PROCESS=PASS",
+  "GODOTCSX_CHECK_SUBSCENE_SIGNAL=PASS",
+  "GODOTCSX_CHECK_SUBSCENE_QUEUE_FREE=PASS",
 ];
 const requiredMarkers = [
   "GODOTCSX_CHECK_MANAGED_CALL=PASS",
@@ -167,6 +174,7 @@ try {
   const navigationUrl = new URL(testUrl);
   navigationUrl.searchParams.set("run", requestId);
   if (benchmark) navigationUrl.searchParams.set("benchmark", "1");
+  if (scriptBenchmark) navigationUrl.searchParams.set("script-benchmark", "1");
   if (exceptionBenchmark) navigationUrl.searchParams.set("exception-benchmark", "1");
   if (firstFrameOnly) navigationUrl.searchParams.set("first-frame-only", "1");
   await call("Page.navigate", { url: navigationUrl.href });
@@ -175,7 +183,9 @@ try {
   const exceptionMarkers = exceptionBenchmark ? ["GODOTCSX_EH_BENCHMARK_CATCH=PASS", ...Array.from({ length: 6 }, (_, index) => `GODOTCSX_EH_BENCHMARK round=${index} `)] : [];
   const allMarkers = firstFrameOnly
     ? ["GODOTCSX_ENGINE=PASS", "GODOTCSX_FIRST_FRAME=PASS"]
-    : [...supplementalMarkers, ...requiredMarkers, ...benchmarkMarkers, ...exceptionMarkers];
+    : scriptBenchmark
+      ? ["GODOTCSX_ENGINE=PASS", "GODOTCSX_FIRST_FRAME=PASS", "GODOTCSX_GODOT_HOST_BOOT=PASS", "GODOTCSX_AOT_REGISTERED_COUNT=", "GODOTCSX_CHECK_SCRIPT_BENCHMARK=PASS", "GODOTCSX_SCRIPT_BENCHMARK="]
+      : [...supplementalMarkers, ...requiredMarkers, ...benchmarkMarkers, ...exceptionMarkers];
   const deadline = Date.now() + timeoutMs;
   const minimumRunTime = Date.now() + 5000;
   let state;
@@ -231,7 +241,7 @@ try {
   const scenePass = messages.some(message => message.includes("GODOTCSX_CHECK_SCENE_INSTANTIATE=PASS"));
   const sceneSkip = messages.some(message => message.includes("GODOTCSX_CHECK_SCENE_INSTANTIATE=SKIP"));
   const checks = Object.fromEntries(allMarkers.map(marker => [marker, messages.some(message => message.includes(marker))]));
-  if (!firstFrameOnly) checks["GODOTCSX_CHECK_SCENE_INSTANTIATE=PASS|SKIP"] = scenePass || sceneSkip;
+  if (!firstFrameOnly && !scriptBenchmark) checks["GODOTCSX_CHECK_SCENE_INSTANTIATE=PASS|SKIP"] = scenePass || sceneSkip;
   checks["PAGE_READY=complete"] = state?.readyState === "complete";
   const criticalRequests = requests.filter(item => ["godot.wasm", "godot.js", "godot.pck"].includes(path.basename(new URL(item.url).pathname)));
   checks["CRITICAL_ASSETS_LOADED"] = criticalRequests.length === 3 && criticalRequests.every(item => item.status >= 200 && item.status < 400 && !item.error);
@@ -239,12 +249,20 @@ try {
   const browser = await (await fetch(`${chromeEndpoint}/json/version`)).json();
   const firstFrame = events.find(item => item.type === "console" && item.values.some(value => String(value).includes("GODOTCSX_FIRST_FRAME=PASS")));
   const benchmarkLog = events.filter(item => item.type === "console").flatMap(item => item.values.map(String)).find(value => value.includes("GODOTCSX_BENCHMARK="));
+  const scriptBenchmarkLog = events.filter(item => item.type === "console").flatMap(item => item.values.map(String)).find(value => value.includes("GODOTCSX_SCRIPT_BENCHMARK="));
   const hostCpuPeak = Math.max(0, ...hostSamples.map(sample => sample.busyPercent ?? 0));
   const failedRequests = requests.filter(item => item.error || item.status >= 400);
   const fatalEvents = events.filter(item => item.type === "exception" || item.type === "evaluationException" || (item.type === "console" && item.values.some(value => /GODOTCSX_\S*=FAIL|Unsupported Mono import|RuntimeError:|out of sync/.test(String(value)))));
+  const peakWasmMemoryBytes = Math.max(0, ...events.filter(item => item.type === "console")
+    .flatMap(item => item.values).map(String)
+    .filter(value => value.includes("GODOTCSX_MEMORY_SAMPLE=") || value.includes("GODOTCSX_MEMORY_BASELINE=") || value.includes("GODOTCSX_MEMORY_BENCHMARK="))
+    .map(value => Number(value.slice(value.indexOf("=") + 1))));
+  const peakJsHeapUsedBytes = Math.max(0, ...memorySamples.map(sample => sample.jsHeapUsedBytes || 0));
+  const toMB = bytes => Number((bytes / 1048576).toFixed(3));
   const record = { route, testUrl, fatalEvents, startedAt, finishedAt: new Date().toISOString(),
     browser, artifacts, failedRequests, evaluationFailuresDuringNavigation, host: { platform: os.platform(), release: os.release(), architecture: os.arch(), cpu: os.cpus()[0].model, logicalCpuCount: os.cpus().length, totalMemoryBytes: os.totalmem() }, hostSamples, state, checks, requiredMarkerChecks, requiredMarkerCount: requiredMarkers.length, sceneCheck: scenePass ? "PASS" : sceneSkip ? "SKIP" : "MISSING", firstFrameMs: firstFrame ? firstFrame.timestamp - state.timeOrigin : null,
     benchmark: benchmarkLog ? JSON.parse(benchmarkLog.slice(benchmarkLog.indexOf("GODOTCSX_BENCHMARK=") + "GODOTCSX_BENCHMARK=".length)) : null,
+    scriptBenchmark: scriptBenchmarkLog ? JSON.parse(scriptBenchmarkLog.slice(scriptBenchmarkLog.indexOf("GODOTCSX_SCRIPT_BENCHMARK=") + "GODOTCSX_SCRIPT_BENCHMARK=".length)) : null,
     ehBenchmark: events.filter(item => item.type === "console").flatMap(item => item.values.map(String)).filter(value => value.includes("GODOTCSX_EH_BENCHMARK")),
     firstFrameMeasurement: firstFrame ? { eventTimestamp: firstFrame.timestamp, timeOrigin: state.timeOrigin, elapsedMs: firstFrame.timestamp - state.timeOrigin } : null,
     hostCpuPeakPercent: hostCpuPeak,
@@ -254,16 +272,15 @@ try {
     wasmMemoryCurrentBytes: events.filter(item => item.type === "console").flatMap(item => item.values).map(String)
       .filter(value => value.includes("GODOTCSX_MEMORY_SAMPLE=") || value.includes("GODOTCSX_MEMORY_BASELINE=") || value.includes("GODOTCSX_MEMORY_BENCHMARK="))
       .map(value => Number(value.slice(value.indexOf("=") + 1))),
-    peakWasmMemoryBytes: Math.max(0, ...events.filter(item => item.type === "console")
-      .flatMap(item => item.values).map(String)
-      .filter(value => value.includes("GODOTCSX_MEMORY_SAMPLE=") || value.includes("GODOTCSX_MEMORY_BASELINE=") || value.includes("GODOTCSX_MEMORY_BENCHMARK="))
-      .map(value => Number(value.slice(value.indexOf("=") + 1)))),
-    peakJsHeapUsedBytes: Math.max(0, ...memorySamples.map(sample => sample.jsHeapUsedBytes || 0)),
+    peakWasmMemoryBytes,
+    peakWasmMemoryMB: toMB(peakWasmMemoryBytes),
+    peakJsHeapUsedBytes,
+    peakJsHeapUsedMB: toMB(peakJsHeapUsedBytes),
     memorySampleIntervalMs: 250, memorySamples, events, requests };
   await fs.mkdir(path.dirname(path.resolve(outputPath)), { recursive: true });
   await fs.writeFile(outputPath, `${JSON.stringify(record, null, 2)}\n`, "utf8");
   console.log(JSON.stringify({ route, outputPath, checks, requestCount: requests.length, consoleEventCount: events.length }));
-  if (fatalEvents.length || Object.values(checks).some(passed => !passed) || (!benchmark && !exceptionBenchmark && !firstFrameOnly && Object.values(requiredMarkerChecks).some(passed => !passed))) {
+  if (fatalEvents.length || Object.values(checks).some(passed => !passed) || (!benchmark && !scriptBenchmark && !exceptionBenchmark && !firstFrameOnly && Object.values(requiredMarkerChecks).some(passed => !passed))) {
     throw new Error(`Chrome checks did not pass. Raw events saved to ${outputPath}`);
   }
 } finally {

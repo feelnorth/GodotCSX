@@ -70,6 +70,7 @@
     const parameters = new URLSearchParams(location.search);
     const stage0Args = [];
     if (parameters.has("benchmark")) stage0Args.push("--stage0-benchmark");
+    if (parameters.has("script-benchmark")) stage0Args.push("--stage1-script-benchmark");
     if (parameters.has("first-frame-only")) stage0Args.push("--stage0-first-frame-only");
     if (parameters.has("exception-benchmark")) stage0Args.push("--stage0-eh-benchmark");
     const engineArguments = stage0Args.length === 0 ? [] : ["--", ...stage0Args];

@@ -1,0 +1,8 @@
+[gd_scene format=3 uid="uid://dcol1ect1ble1"]
+
+[ext_resource type="Script" path="res://managed/CollectibleNode.cs" id="1_col01"]
+
+[node name="CollectibleItem" type="Node2D" unique_id=123456789]
+script = ExtResource("1_col01")
+BonusPoints = 150
+ItemCode = "gem-💎"

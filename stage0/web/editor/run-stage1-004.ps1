@@ -28,7 +28,8 @@ New-Item -ItemType Directory -Force -Path $EvidenceRoot | Out-Null
 $editorInputs = @(
     Get-Item -LiteralPath "$PSScriptRoot/verify-inspector.ps1","$PSScriptRoot/verify_plugin.gd",
         "$PSScriptRoot/../managed/MyCSharpNode.cs","$PSScriptRoot/../managed/HudPanelNode.cs",
-        "$PSScriptRoot/../managed/GameStateNode.cs","$PSScriptRoot/../managed/ScriptInstance.cs",
+        "$PSScriptRoot/../managed/GameStateNode.cs","$PSScriptRoot/../managed/CollectibleNode.cs",
+        "$PSScriptRoot/../managed/ScriptInstance.cs",
         "$PSScriptRoot/../project/project.godot",
         "$PSScriptRoot/../project/main.tscn","$PSScriptRoot/../project/main.gd",
         "$PSScriptRoot/../project/global_script_class_cache.cfg","$PSScriptRoot/../project/scenes/probe.tscn"

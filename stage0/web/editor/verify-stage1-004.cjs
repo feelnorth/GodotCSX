@@ -7,6 +7,7 @@ const assert = require('node:assert/strict');
 const { verifyAotRuntime } = require('./verify-aot-runtime.cjs');
 const { verifyOfficialAotStrip, verifyAotObjectSymbols } = require('./verify-cli-il.cjs');
 const { unpackPck, assertPckStripPolicy } = require('./pck-tools.cjs');
+const { bytesToMB } = require('./verify-script-benchmark.cjs');
 
 const [run, project, rate, variant] = process.argv.slice(2);
 const read = file => fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '');
@@ -33,8 +34,8 @@ assert.equal(sourceHash, manifest.businessSourceSha256.toLowerCase());
 const original = read(path.join(__dirname, '../managed/MyCSharpNode.cs'));
 assert.equal(read(source), original.replaceAll('TravelRate', rate).replaceAll('100f', expected + 'f'));
 
-const expectedScriptFiles = ['GameStateNode.cs', 'HudPanelNode.cs', 'MyCSharpNode.cs'];
-assert(Array.isArray(manifest.businessScripts) && manifest.businessScripts.length === 3, 'Expected 3 business scripts in build-manifest.json');
+const expectedScriptFiles = ['CollectibleNode.cs', 'GameStateNode.cs', 'HudPanelNode.cs', 'MyCSharpNode.cs'];
+assert(Array.isArray(manifest.businessScripts) && manifest.businessScripts.length === 4, 'Expected 4 business scripts in build-manifest.json');
 const scriptHashes = {};
 for (const fileName of expectedScriptFiles) {
     const resPath = 'res://managed/' + fileName;
@@ -66,7 +67,7 @@ const passedBusinessSources = businessSourcesArgs[0]
 assert.deepEqual(
     passedBusinessSources,
     expectedScriptFiles.map(file => path.resolve(run, 'managed', file)),
-    'Stage0BusinessSources must match the 3 run-local scripts'
+    'Stage0BusinessSources must match the 4 run-local scripts'
 );
 
 const singleInputs = {
@@ -91,13 +92,22 @@ for (const [key, file] of Object.entries(singleInputs)) {
 
 const schema = json(run + '/generated/script-exports.json');
 assert.equal(schema.schema, 2);
-assert(Array.isArray(schema.scripts) && schema.scripts.length === 3);
+assert(Array.isArray(schema.scripts) && schema.scripts.length === 4);
 assert.deepEqual(json(project + '/script-exports.json'), schema);
 assert.deepEqual(json(run + '/managed/script-exports.json'), schema);
 
 const expectedSchemaSummary = [
     {
         scriptId: 0,
+        resPath: 'res://managed/CollectibleNode.cs',
+        className: 'CollectibleNode',
+        fullTypeName: 'GodotCSX.Stage0.CollectibleNode',
+        baseType: 'Node2D',
+        sourceSha256: scriptHashes['res://managed/CollectibleNode.cs'],
+        fields: [['BonusPoints', 'int', 25], ['ItemCode', 'string', 'coin']],
+    },
+    {
+        scriptId: 1,
         resPath: 'res://managed/GameStateNode.cs',
         className: 'GameStateNode',
         fullTypeName: 'GodotCSX.Stage0.GameStateNode',
@@ -106,7 +116,7 @@ const expectedSchemaSummary = [
         fields: [['MaxLives', 'int', 3], ['HardMode', 'bool', true], ['TimeScale', 'float', 1]],
     },
     {
-        scriptId: 1,
+        scriptId: 2,
         resPath: 'res://managed/HudPanelNode.cs',
         className: 'HudPanelNode',
         fullTypeName: 'GodotCSX.Stage0.HudPanelNode',
@@ -115,7 +125,7 @@ const expectedSchemaSummary = [
         fields: [['ScoreLimit', 'int', 1000], ['ShowBanner', 'bool', false], ['Title', 'string', 'hud']],
     },
     {
-        scriptId: 2,
+        scriptId: 3,
         resPath: 'res://managed/MyCSharpNode.cs',
         className: 'MyCSharpNode',
         fullTypeName: 'GodotCSX.Stage0.MyCSharpNode',
@@ -141,10 +151,12 @@ for (const file of ['ScriptExports.g.cs', 'GodotApi.g.cs']) {
     assert.equal(digest(run + '/managed/' + file), digest(run + '/generated/' + file));
 }
 const generatedExportsCs = read(run + '/managed/ScriptExports.g.cs');
+assert(generatedExportsCs.includes('new global::GodotCSX.Stage0.CollectibleNode(owner)'));
 assert(generatedExportsCs.includes('new global::GodotCSX.Stage0.GameStateNode(owner)'));
 assert(generatedExportsCs.includes('new global::GodotCSX.Stage0.HudPanelNode(owner)'));
 assert(generatedExportsCs.includes('new global::GodotCSX.Stage0.MyCSharpNode(owner)'));
 assert(generatedExportsCs.includes('target.@' + rate + ' = (float)floatValue'));
+assert(generatedExportsCs.includes('target.@BonusPoints = (int)intValue'));
 assert(generatedExportsCs.includes('target.@ScoreLimit = (int)intValue'));
 assert(generatedExportsCs.includes('target.@ShowBanner = intValue != 0'));
 assert(generatedExportsCs.includes('target.@MaxLives = (int)intValue'));
@@ -152,6 +164,7 @@ assert(generatedExportsCs.includes('target.@HardMode = intValue != 0'));
 
 const generatedExportsH = read(run + '/generated/script_exports.generated.h');
 assert(generatedExportsH.includes('"' + rate + '", Variant::FLOAT, double(' + expected + ')'));
+assert(generatedExportsH.includes('"BonusPoints", Variant::INT, int64_t(25LL)'));
 assert(generatedExportsH.includes('"ScoreLimit", Variant::INT, int64_t(1000LL)'));
 assert(generatedExportsH.includes('"ShowBanner", Variant::BOOL, false'));
 assert(generatedExportsH.includes('"MaxLives", Variant::INT, int64_t(3LL)'));
@@ -160,12 +173,19 @@ assert(read(source).includes(rate + ' != 333.25f'));
 
 const fmtGdFloat = n => (Number.isInteger(n) ? `${n}.0` : String(n));
 for (const mode of ['save', 'reopen']) {
+    const subLog = read(path.join(project, '..', 'subscene-' + mode + '.log'));
+    assert.doesNotMatch(subLog, /ERROR:|=FAIL/);
+    assert(subLog.includes('GODOTCSX_INSPECTOR_SCRIPT=CollectibleItem res://managed/CollectibleNode.cs type=GDScript base=Node2D'));
+    assert(subLog.includes('GODOTCSX_INSPECTOR_' + mode.toUpperCase() + '=PASS scene=res://scenes/collectible_item.tscn scripts=1 fields=2'));
+    assert(subLog.includes('CONTROL=CollectibleItem.BonusPoints EditorPropertyInteger value=' + (mode === 'save' ? 25 : 150)));
+    assert(subLog.includes('CONTROL=CollectibleItem.ItemCode EditorPropertyText value=' + (mode === 'save' ? 'coin' : 'gem-💎')));
+
     const log = read(path.join(project, '..', mode + '.log'));
     assert.doesNotMatch(log, /ERROR:|=FAIL/);
     assert(log.includes('GODOTCSX_INSPECTOR_SCRIPT=CSharpScriptPlayer res://managed/MyCSharpNode.cs type=GDScript base=Node2D'));
     assert(log.includes('GODOTCSX_INSPECTOR_SCRIPT=HudPanel res://managed/HudPanelNode.cs type=GDScript base=Control'));
     assert(log.includes('GODOTCSX_INSPECTOR_SCRIPT=GameState res://managed/GameStateNode.cs type=GDScript base=Node'));
-    assert(log.includes('GODOTCSX_INSPECTOR_' + mode.toUpperCase() + '=PASS scripts=3 fields=8'));
+    assert(log.includes('GODOTCSX_INSPECTOR_' + mode.toUpperCase() + '=PASS scene=res://editor_scene.tscn scripts=3 fields=8'));
     assert(log.includes('CONTROL=CSharpScriptPlayer.' + rate + ' EditorPropertyFloat value=' + (mode === 'save' ? fmtGdFloat(expected) : '333.25')));
     assert(log.includes('CONTROL=CSharpScriptPlayer.Tag EditorPropertyText value=' + (mode === 'save' ? 'player' : 'plugin-中文-🎮')));
     assert(log.includes('CONTROL=HudPanel.ScoreLimit EditorPropertyInteger value=' + (mode === 'save' ? 1000 : 2048)));
@@ -199,10 +219,18 @@ if (variant === 'aot-strip') {
     assert.equal(trimWarnings.length, 0, 'aot-strip must produce 0 trim warnings, got: ' + trimWarnings.join('; '));
 }
 
+const packedScenesManifest = json(run + '/web/godot.pck.packed-scenes.json');
+assert(Array.isArray(packedScenesManifest.scenes) && packedScenesManifest.scenes.length >= 4);
+const packLog = read(run + '/pack.log');
+const mainSceneRecord = packedScenesManifest.scenes.find(s => s.path === 'editor_scene.tscn');
+const subSceneRecord = packedScenesManifest.scenes.find(s => s.path === 'scenes/collectible_item.tscn');
+assert(mainSceneRecord && mainSceneRecord.converted === true);
+assert(subSceneRecord && subSceneRecord.converted === true);
+
 const pckScene = files.get('editor_scene.tscn').toString('utf8');
 assert.equal(read(run + '/web/godot.pck.editor_scene.tscn'), pckScene);
 assert(!/\[ext_resource[^\n]*\.cs"/.test(pckScene), 'Converted editor_scene.tscn must not retain .cs ext_resource entries');
-for (const s of schema.scripts) {
+for (const s of schema.scripts.filter(item => item.resPath !== 'res://managed/CollectibleNode.cs')) {
     const subHeader = `[sub_resource type="GodotCSXScript" id="GodotCSXScript_${s.scriptId}"]`;
     assert(pckScene.includes(subHeader), 'Missing sub_resource header: ' + subHeader);
     assert(pckScene.includes(`script_path = "${s.resPath}"`), 'Missing script_path: ' + s.resPath);
@@ -221,11 +249,28 @@ for (const snippet of [
     assert(pckScene.includes(snippet), 'Missing expected serialized override in converted editor_scene.tscn: ' + snippet);
 }
 
+const pckSubScene = files.get('scenes/collectible_item.tscn').toString('utf8');
+assert.equal(read(run + '/web/godot.pck.scenes__collectible_item.tscn'), pckSubScene);
+assert(!/\[ext_resource[^\n]*\.cs"/.test(pckSubScene), 'Converted scenes/collectible_item.tscn must not retain .cs ext_resource entries');
+assert(pckSubScene.includes('[sub_resource type="GodotCSXScript" id="GodotCSXScript_0"]'));
+assert(pckSubScene.includes('script_path = "res://managed/CollectibleNode.cs"'));
+assert(pckSubScene.includes('script = SubResource("GodotCSXScript_0")'));
+assert(pckSubScene.includes('BonusPoints = 150'));
+assert(pckSubScene.includes('ItemCode = "gem-💎"'));
+
 const input = digest(project + '/editor_scene.tscn');
 const output = hash(files.get('editor_scene.tscn'));
+const subInput = digest(project + '/scenes/collectible_item.tscn');
+const subOutput = hash(files.get('scenes/collectible_item.tscn'));
 assert.equal(input, manifest.editorSceneSha256.toLowerCase());
-assert(read(run + '/pack.log').includes('INPUT_SHA256=' + input));
-assert(read(run + '/pack.log').includes('OUTPUT_SHA256=' + output));
+assert.equal(input, mainSceneRecord.inputSha256);
+assert.equal(output, mainSceneRecord.outputSha256);
+assert.equal(subInput, subSceneRecord.inputSha256);
+assert.equal(subOutput, subSceneRecord.outputSha256);
+assert(packLog.includes('INPUT_SHA256=' + input));
+assert(packLog.includes('OUTPUT_SHA256=' + output));
+assert(packLog.includes(`GODOTCSX_SCENE_CONVERTED=editor_scene.tscn input_sha256=${input} output_sha256=${output}`));
+assert(packLog.includes(`GODOTCSX_SCENE_CONVERTED=scenes/collectible_item.tscn input_sha256=${subInput} output_sha256=${subOutput}`));
 
 const templates = json(run + '/template-hashes.json');
 for (const name of ['godot.js', 'godot.wasm']) {
@@ -241,9 +286,9 @@ for (const file of json(run + '/artifact-hashes.json')) {
 const rec = json(run + '/chrome-smoke.json');
 assert.equal(rec.route, 'net10-' + variant + '-eh-js');
 assert.equal(rec.fatalEvents.length, 0);
-assert.equal(rec.requiredMarkerCount, 39);
-assert.equal(Object.keys(rec.checks).length, 48);
-assert.equal(Object.keys(rec.requiredMarkerChecks).length, 39);
+assert.equal(rec.requiredMarkerCount, 45);
+assert.equal(Object.keys(rec.checks).length, 54);
+assert.equal(Object.keys(rec.requiredMarkerChecks).length, 45);
 assert([...Object.values(rec.checks), ...Object.values(rec.requiredMarkerChecks)].every(value => value === true));
 assert.equal(rec.sceneCheck, 'PASS');
 
@@ -278,15 +323,17 @@ else assert(events.some(message => message === 'GODOTCSX_CHECK_HOT_RELOAD=PASS r
 assert.equal(events.filter(s => s === 'GODOTCSX_CHECK_SCRIPT_INIT=PASS').length, 2);
 assert.equal(events.filter(s => s === 'GODOTCSX_CHECK_HUD_INIT=PASS').length, 2);
 assert.equal(events.filter(s => s === 'GODOTCSX_CHECK_GAMESTATE_INIT=PASS').length, 2);
-assert.equal(events.filter(s => s === 'GODOTCSX_CHECK_SCRIPT_FREE=PASS').length, 3);
+assert.equal(events.filter(s => s === 'GODOTCSX_CHECK_COLLECTIBLE_INIT=PASS').length, 1);
+assert.equal(events.filter(s => s === 'GODOTCSX_CHECK_SCRIPT_FREE=PASS').length, 4);
 assert(events.some(s => s.startsWith('GODOTCSX_CHECK_CONTROL_API=PASS size=320x96 visible=')));
+assert(events.includes('GODOTCSX_CHECK_SUBSCENE_SIGNAL=PASS bonus=150 item=gem-💎'));
+assert(events.includes('GODOTCSX_CHECK_SUBSCENE_QUEUE_FREE=PASS'));
 
 const idx = label => {
     const pos = events.findIndex(s => s === label || s.startsWith(label + ' '));
     assert(pos >= 0, 'Missing event: ' + label);
     return pos;
 };
-// Verify runtime ordering across boot validation and Godot scene tree lifecycle (children ready before parent).
 const orderedChains = [
     [
         'GODOTCSX_CHECK_SCRIPT_SCENE=PASS',
@@ -297,9 +344,18 @@ const orderedChains = [
         'GODOTCSX_CHECK_MULTI_SCRIPT_ISOLATION=PASS',
         'GODOTCSX_CHECK_SCRIPT_LIFETIME=PASS',
         'GODOTCSX_CHECK_HUD_READY=PASS',
+        'GODOTCSX_CHECK_COLLECTIBLE_INIT=PASS',
+        'GODOTCSX_CHECK_SUBSCENE_SIGNAL=PASS',
+        'GODOTCSX_CHECK_COLLECTIBLE_READY=PASS',
+        'GODOTCSX_CHECK_COLLECTIBLE_NOTIFICATION=PASS',
         'GODOTCSX_CHECK_CSHARP_NODE_INSTANTIATE=PASS',
         'GODOTCSX_CHECK_SCRIPT_NOTIFICATION=PASS',
         'GODOTCSX_CHECK_SCRIPT_PROCESS=PASS',
+    ],
+    [
+        'GODOTCSX_CHECK_COLLECTIBLE_NOTIFICATION=PASS',
+        'GODOTCSX_CHECK_COLLECTIBLE_PROCESS=PASS',
+        'GODOTCSX_CHECK_SUBSCENE_QUEUE_FREE=PASS',
     ],
     [
         'GODOTCSX_CHECK_SCRIPT_LIFETIME=PASS',
@@ -379,11 +435,12 @@ if (variant === 'aot' || variant === 'aot-strip') {
                 tokenText,
                 requireNoNonEhRetained: isManaged,
                 zeroIlTypes: isManaged ? [
-                    { fullTypeName: 'GodotCSX.Stage0.MyCSharpNode', minMethods: 5, requiredMethods: ['.ctor', '_Init', '_Ready', '_Process', '_Notification'] },
+                    { fullTypeName: 'GodotCSX.Stage0.MyCSharpNode', minMethods: 6, requiredMethods: ['.ctor', '_Init', '_Ready', 'OnCollectiblePicked', '_Process', '_Notification'] },
                     { fullTypeName: 'GodotCSX.Stage0.HudPanelNode', minMethods: 5, requiredMethods: ['.ctor', '_Init', '_Ready', '_Process', '_Notification'] },
                     { fullTypeName: 'GodotCSX.Stage0.GameStateNode', minMethods: 5, requiredMethods: ['.ctor', '_Init', '_Ready', '_Process', '_Notification'] },
+                    { fullTypeName: 'GodotCSX.Stage0.CollectibleNode', minMethods: 5, requiredMethods: ['.ctor', '_Init', '_Ready', '_Process', '_Notification'] },
                     { fullTypeName: 'GodotCSX.Stage0.ScriptExports', minMethods: 3, requiredMethods: ['Create', 'Set', 'Get'] },
-                    { fullTypeName: 'Godot.NodeScript', minMethods: 5, requiredMethods: ['.ctor', 'GetName', 'IsInsideTree', 'GetChildCount', 'GetParent'] },
+                    { fullTypeName: 'Godot.NodeScript', minMethods: 10, requiredMethods: ['.ctor', 'GetName', 'IsInsideTree', 'GetChildCount', 'GetParent', 'AddChild', 'QueueFree', 'AddUserSignal', 'ConnectSignal', 'IsSignalConnected', 'DisconnectSignal'] },
                     { fullTypeName: 'Godot.Node2DScript', minMethods: 3, requiredMethods: ['.ctor', 'GetPosition', 'SetPosition'] },
                     { fullTypeName: 'Godot.ControlScript', minMethods: 5, requiredMethods: ['.ctor', 'GetSize', 'SetSize', 'IsVisibleInTree', 'SetVisible'] },
                     { fullTypeName: 'Godot.ScriptInstance', minMethods: 1, requiredMethods: ['.ctor'] },
@@ -424,15 +481,21 @@ for (const name of ['strict', 'strict-full']) {
     assert.equal(wasm.overlongCallIndirectCount, 0);
 }
 
-const sizes = json(run + '/artifact-sizes.json').files;
-assert.deepEqual(sizes.map(s => s.name).sort(), ['godot.pck', 'godot.wasm']);
-for (const item of sizes) {
+const sizes = json(run + '/artifact-sizes.json').files.map(item => {
     const file = run + '/web/' + item.name;
     const compressed = fs.readFileSync(file + '.br');
     assert.equal(fs.statSync(file).size, item.rawBytes);
     assert.equal(compressed.length, item.brotliBytes);
     assert(zlib.brotliDecompressSync(compressed).equals(fs.readFileSync(file)));
-}
+    return {
+        name: item.name,
+        rawBytes: item.rawBytes,
+        rawMB: bytesToMB(item.rawBytes, 3),
+        brotliBytes: item.brotliBytes,
+        brotliMB: bytesToMB(item.brotliBytes, 3),
+    };
+});
+assert.deepEqual(sizes.map(s => s.name).sort(), ['godot.pck', 'godot.wasm']);
 
 const out = {
     variant,
@@ -449,9 +512,18 @@ const out = {
         sourceSha256: s.sourceSha256,
         fieldCount: s.fields.length,
     })),
+    packedScenes: packedScenesManifest.scenes.map(s => ({
+        path: s.path,
+        converted: s.converted,
+        inputSha256: s.inputSha256,
+        outputSha256: s.outputSha256,
+        scripts: s.scripts,
+    })),
     sourceHash,
     input,
     output,
+    subSceneInput: subInput,
+    subSceneOutput: subOutput,
     files: [...files.keys()],
     artifacts: rec.artifacts,
     aotModules: manifest.aotModules,
@@ -461,6 +533,10 @@ const out = {
     checks: Object.keys(rec.checks).length,
     required: rec.requiredMarkerCount,
     fatal: rec.fatalEvents.length,
+    peakWasmMemoryBytes: rec.peakWasmMemoryBytes || 0,
+    peakWasmMemoryMB: bytesToMB(rec.peakWasmMemoryBytes || 0, 3),
+    peakJsHeapUsedBytes: rec.peakJsHeapUsedBytes || 0,
+    peakJsHeapUsedMB: bytesToMB(rec.peakJsHeapUsedBytes || 0, 3),
     strict: 'passed',
     strictFull: 'passed',
     sizes,

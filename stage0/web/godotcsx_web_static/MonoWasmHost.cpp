@@ -23,11 +23,14 @@
 #include <mono/metadata/image.h>
 #include <mono/metadata/object.h>
 
+#include <algorithm>
 #include <climits>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <type_traits>
 #include <cstring>
+#include <vector>
 
 extern "C" {
 void mono_wasm_setenv(const char *name, const char *value);
@@ -117,6 +120,46 @@ uint32_t stage0_callable_hash(void *p_userdata) {
     return static_cast<uint32_t>(reinterpret_cast<uintptr_t>(p_userdata));
 }
 
+}
+
+void GodotCSXBenchSentinel::_notification(int p_what) {
+    if (p_what != NOTIFICATION_PROCESS || !host) return;
+    if (is_end) {
+        host->on_script_benchmark_frame_end(get_process_delta_time());
+    } else {
+        host->on_script_benchmark_frame_begin();
+    }
+}
+
+static Dictionary summarize_benchmark_series(const Vector<double> &p_values) {
+    Dictionary result;
+    if (p_values.is_empty()) {
+        return result;
+    }
+    std::vector<double> sorted;
+    sorted.reserve(p_values.size());
+    double sum = 0.0;
+    for (int i = 0; i < p_values.size(); i++) {
+        sorted.push_back(p_values[i]);
+        sum += p_values[i];
+    }
+    std::sort(sorted.begin(), sorted.end());
+    auto percentile = [&](double p) -> double {
+        const size_t n = sorted.size();
+        if (n == 1) return sorted[0];
+        const double rank = (p / 100.0) * double(n - 1);
+        const size_t lo = static_cast<size_t>(std::floor(rank));
+        const size_t hi = static_cast<size_t>(std::ceil(rank));
+        const double frac = rank - double(lo);
+        return sorted[lo] * (1.0 - frac) + sorted[hi] * frac;
+    };
+    result["min"] = sorted.front();
+    result["p50"] = percentile(50.0);
+    result["p95"] = percentile(95.0);
+    result["p99"] = percentile(99.0);
+    result["max"] = sorted.back();
+    result["mean"] = sum / double(sorted.size());
+    return result;
 }
 
 void MonoWasmHost::register_script_class_cache() {
@@ -347,27 +390,31 @@ bool MonoWasmHost::boot() {
     benchmark_enabled = arguments.find("--stage0-benchmark") != nullptr;
     const bool first_frame_only = arguments.find("--stage0-first-frame-only") != nullptr;
     const bool benchmark_exceptions = arguments.find("--stage0-eh-benchmark") != nullptr;
+    script_benchmark_enabled = arguments.find("--stage1-script-benchmark") != nullptr;
     if (benchmark_exceptions && !managed_eh_benchmark) {
         print_line("GODOTCSX_EH_BENCHMARK=FAIL_NO_ENTRY");
         return false;
     }
-    benchmark_enabled = benchmark_enabled && !first_frame_only;
+    benchmark_enabled = benchmark_enabled && !first_frame_only && !script_benchmark_enabled;
     mono_wasm_setenv("GODOTCSX_STAGE0_BENCHMARK", benchmark_enabled ? "1" : "0");
+    mono_wasm_setenv("GODOTCSX_STAGE1_SCRIPT_BENCHMARK", script_benchmark_enabled ? "1" : "0");
     peak_heap_bytes = emscripten_get_heap_size();
     print_line(String("GODOTCSX_MEMORY_BENCHMARK=") + itos(emscripten_get_heap_size()));
     managed_initialize(&native_api);
+    if (!script_benchmark_enabled) {
 #ifndef GODOTCSX_AOT_STRIP
-    PackedByteArray patch_bytes = FileAccess::get_file_as_bytes("res://hot-reload/patch.dll");
-    if (patch_bytes.is_empty()) {
-        print_line("GODOTCSX_HOT_RELOAD=FAIL_NO_ASSEMBLY");
-        return false;
-    }
-    managed_hot_reload(patch_bytes.ptrw(), patch_bytes.size());
+        PackedByteArray patch_bytes = FileAccess::get_file_as_bytes("res://hot-reload/patch.dll");
+        if (patch_bytes.is_empty()) {
+            print_line("GODOTCSX_HOT_RELOAD=FAIL_NO_ASSEMBLY");
+            return false;
+        }
+        managed_hot_reload(patch_bytes.ptrw(), patch_bytes.size());
 #else
-    print_line("GODOTCSX_HOT_RELOAD=DISABLED_AOT_STRIP");
+        print_line("GODOTCSX_HOT_RELOAD=DISABLED_AOT_STRIP");
 #endif
+    }
     exception_benchmark_enabled = benchmark_exceptions;
-    const int player_count = benchmark_enabled ? 1000 : (first_frame_only ? 0 : 1);
+    const int player_count = benchmark_enabled ? 1000 : ((first_frame_only || script_benchmark_enabled) ? 0 : 1);
     for (int index = 0; index < player_count; index++) {
         Node2D *player = memnew(Node2D);
         player->set_name(String("Player") + itos(index));
@@ -376,7 +423,54 @@ bool MonoWasmHost::boot() {
         managed_create_player(player);
     }
 
-    if (!benchmark_enabled && !first_frame_only && !benchmark_exceptions) {
+    if (script_benchmark_enabled) {
+        set_process_priority(-2);
+        Ref<PackedScene> item_scene = ResourceLoader::load("res://scenes/collectible_item.tscn", "PackedScene");
+        if (item_scene.is_null()) {
+            print_line("GODOTCSX_SCRIPT_BENCHMARK=FAIL_LOAD_SCENE");
+            return false;
+        }
+        script_benchmark_start_sentinel = memnew(GodotCSXBenchSentinel);
+        script_benchmark_start_sentinel->set_name("ScriptBenchmarkStartSentinel");
+        script_benchmark_start_sentinel->configure(this, false);
+        script_benchmark_start_sentinel->set_process_priority(-1);
+        script_benchmark_start_sentinel->set_process(true);
+        add_child(script_benchmark_start_sentinel);
+
+        script_benchmark_container = memnew(Node);
+        script_benchmark_container->set_name("ScriptBenchmarkContainer");
+        add_child(script_benchmark_container);
+
+        const int creates_before = GodotCSXScript::create_call_count;
+        for (int i = 0; i < 1000; i++) {
+            Node *item = item_scene->instantiate();
+            if (!item || !item->is_class("Node2D") || !item->get_script_instance()) {
+                if (item) memdelete(item);
+                print_line("GODOTCSX_SCRIPT_BENCHMARK=FAIL_INSTANTIATE");
+                return false;
+            }
+            item->set_name(String("BenchItem") + itos(i));
+            script_benchmark_container->add_child(item);
+        }
+        if (GodotCSXScript::create_call_count - creates_before != 1000) {
+            print_line("GODOTCSX_SCRIPT_BENCHMARK=FAIL_CREATE_COUNT");
+            return false;
+        }
+
+        script_benchmark_end_sentinel = memnew(GodotCSXBenchSentinel);
+        script_benchmark_end_sentinel->set_name("ScriptBenchmarkEndSentinel");
+        script_benchmark_end_sentinel->configure(this, true);
+        script_benchmark_end_sentinel->set_process_priority(1);
+        script_benchmark_end_sentinel->set_process(true);
+        add_child(script_benchmark_end_sentinel);
+
+        script_benchmark_frame = 0;
+        script_benchmark_calls_start = GodotCSXScript::call_call_count;
+        script_benchmark_notifs_start = GodotCSXScript::notification_call_count;
+        peak_heap_bytes = MAX(peak_heap_bytes, emscripten_get_heap_size());
+    }
+
+    if (!benchmark_enabled && !first_frame_only && !benchmark_exceptions && !script_benchmark_enabled) {
         Ref<PackedScene> scene = ResourceLoader::load("res://editor_scene.tscn", "PackedScene");
         Node *scripted_player = scene.is_valid() ? scene->instantiate() : nullptr;
         if (!scripted_player || !scripted_player->is_class("Node2D")) {
@@ -410,20 +504,20 @@ bool MonoWasmHost::boot() {
         };
 
         const Ref<SceneState> state = scene->get_state();
-        if (state->get_node_count() != 3 || script_descriptor_count != 3) {
+        if (state->get_node_count() != 3 || script_descriptor_count != 4) {
             memdelete(scripted_player);
             print_line("GODOTCSX_CHECK_SCRIPT_SCENE=FAIL_COUNT");
             return false;
         }
 
-        bool seen_script_ids[3] = { false, false, false };
+        bool seen_script_ids[4] = { false, false, false, false };
         for (int c = 0; c < 3; c++) {
             auto &entry = checks[c];
             entry.script = entry.node->get_script();
             entry.instance = entry.node->get_script_instance();
             entry.desc = entry.script.is_valid() ? entry.script->get_descriptor() : nullptr;
             if (!entry.instance || entry.script.is_null() || !entry.desc ||
-                    entry.desc->script_id < 0 || entry.desc->script_id >= 3 || seen_script_ids[entry.desc->script_id] ||
+                    entry.desc->script_id < 0 || entry.desc->script_id >= 4 || seen_script_ids[entry.desc->script_id] ||
                     String(entry.desc->base_type) != String(entry.expected_base) ||
                     entry.script->get_global_name() != StringName(entry.desc->class_name) ||
                     entry.script->get_instance_base_type() != StringName(entry.desc->base_type) ||
@@ -678,22 +772,24 @@ bool MonoWasmHost::boot() {
     main_invoked = true;
     set_process(true);
 
-    timer = memnew(Timer);
-    timer->set_name("Stage0Timer");
-    timer->set_one_shot(true);
-    add_child(timer);
-    GDExtensionCallableCustomInfo2 callable_info = {};
-    callable_info.callable_userdata = this;
-    callable_info.token = this;
-    callable_info.object_id = get_instance_id();
-    callable_info.call_func = stage0_callable_call;
-    callable_info.is_valid_func = stage0_callable_valid;
-    callable_info.free_func = stage0_callable_free;
-    callable_info.hash_func = stage0_callable_hash;
-    Callable timeout_callable;
-    reinterpret_cast<GDExtensionInterfaceCallableCustomCreate2>(GDExtension::get_interface_function("callable_custom_create2"))(&timeout_callable, &callable_info);
-    timer->connect("timeout", timeout_callable);
-    timer->start(0.1);
+    if (!script_benchmark_enabled) {
+        timer = memnew(Timer);
+        timer->set_name("Stage0Timer");
+        timer->set_one_shot(true);
+        add_child(timer);
+        GDExtensionCallableCustomInfo2 callable_info = {};
+        callable_info.callable_userdata = this;
+        callable_info.token = this;
+        callable_info.object_id = get_instance_id();
+        callable_info.call_func = stage0_callable_call;
+        callable_info.is_valid_func = stage0_callable_valid;
+        callable_info.free_func = stage0_callable_free;
+        callable_info.hash_func = stage0_callable_hash;
+        Callable timeout_callable;
+        reinterpret_cast<GDExtensionInterfaceCallableCustomCreate2>(GDExtension::get_interface_function("callable_custom_create2"))(&timeout_callable, &callable_info);
+        timer->connect("timeout", timeout_callable);
+        timer->start(0.1);
+    }
 
     print_line("GODOTCSX_MONO_UNMANAGED_ENTRY=PASS");
     print_line("GODOTCSX_GODOT_HOST_BOOT=PASS");
@@ -745,6 +841,88 @@ void MonoWasmHost::pump() {
             benchmark_enabled = false;
             set_process(false);
         }
+    }
+}
+
+void MonoWasmHost::on_script_benchmark_frame_begin() {
+    if (!script_benchmark_enabled) return;
+    script_benchmark_frame_calls_before = GodotCSXScript::call_call_count;
+    script_benchmark_frame_notifs_before = GodotCSXScript::notification_call_count;
+    script_benchmark_frame_start_usec = OS::get_singleton()->get_ticks_usec();
+}
+
+void MonoWasmHost::on_script_benchmark_frame_end(double p_delta) {
+    if (!script_benchmark_enabled) return;
+    const uint64_t elapsed_usec = OS::get_singleton()->get_ticks_usec() - script_benchmark_frame_start_usec;
+    const int frame_calls = GodotCSXScript::call_call_count - script_benchmark_frame_calls_before;
+    const int frame_notifs = GodotCSXScript::notification_call_count - script_benchmark_frame_notifs_before;
+    if (frame_calls != 1000 || frame_notifs < 1000) {
+        script_benchmark_enabled = false;
+        if (script_benchmark_start_sentinel) script_benchmark_start_sentinel->set_process(false);
+        if (script_benchmark_end_sentinel) script_benchmark_end_sentinel->set_process(false);
+        print_line(String("GODOTCSX_SCRIPT_BENCHMARK=FAIL_FRAME_DISPATCH calls=") + itos(frame_calls) + " notifs=" + itos(frame_notifs));
+        return;
+    }
+
+    const uint64_t current_heap_bytes = emscripten_get_heap_size();
+    peak_heap_bytes = MAX(peak_heap_bytes, current_heap_bytes);
+    script_benchmark_frame++;
+
+    if (script_benchmark_frame > 60 && script_benchmark_frame <= 240) {
+        const double tree_ms = double(elapsed_usec) / 1000.0;
+        const double delta_ms = p_delta * 1000.0;
+        script_benchmark_tree_ms.push_back(tree_ms);
+        script_benchmark_delta_ms.push_back(delta_ms);
+
+        Dictionary sample;
+        sample["frame"] = script_benchmark_frame - 60;
+        sample["script_tree_usec"] = (double)elapsed_usec;
+        sample["script_tree_ms"] = tree_ms;
+        sample["frame_delta_ms"] = delta_ms;
+        sample["wasm_heap_bytes"] = (double)current_heap_bytes;
+        sample["frame_script_calls"] = frame_calls;
+        sample["frame_script_notifications"] = frame_notifs;
+        script_benchmark_samples.push_back(sample);
+    }
+
+    if (script_benchmark_frame == 240) {
+        script_benchmark_enabled = false;
+        if (script_benchmark_start_sentinel) script_benchmark_start_sentinel->set_process(false);
+        if (script_benchmark_end_sentinel) script_benchmark_end_sentinel->set_process(false);
+
+        const int total_calls = GodotCSXScript::call_call_count - script_benchmark_calls_start;
+        const int total_notifs = GodotCSXScript::notification_call_count - script_benchmark_notifs_start;
+        const int frees_before = GodotCSXScript::free_call_count;
+        if (script_benchmark_container) {
+            remove_child(script_benchmark_container);
+            memdelete(script_benchmark_container);
+            script_benchmark_container = nullptr;
+        }
+        const int total_frees = GodotCSXScript::free_call_count - frees_before;
+        if (total_calls < 240000 || total_notifs < 240000 || total_frees != 1000) {
+            print_line(String("GODOTCSX_SCRIPT_BENCHMARK=FAIL_TOTALS calls=") + itos(total_calls) +
+                    " notifs=" + itos(total_notifs) + " frees=" + itos(total_frees));
+            return;
+        }
+
+        Dictionary summary;
+        summary["script_tree_ms"] = summarize_benchmark_series(script_benchmark_tree_ms);
+        summary["frame_delta_ms"] = summarize_benchmark_series(script_benchmark_delta_ms);
+
+        Dictionary result;
+        result["node_count"] = 1000;
+        result["warmup_frames"] = 60;
+        result["measurement_frames"] = 180;
+        result["total_script_calls"] = total_calls;
+        result["total_script_notifications"] = total_notifs;
+        result["total_script_frees"] = total_frees;
+        result["peak_wasm_heap_bytes"] = (double)peak_heap_bytes;
+        result["peak_wasm_heap_mb"] = double(peak_heap_bytes) / 1048576.0;
+        result["summary"] = summary;
+        result["samples"] = script_benchmark_samples;
+        print_line(String("GODOTCSX_SCRIPT_BENCHMARK=") + JSON::stringify(result));
+        print_line("GODOTCSX_CHECK_SCRIPT_BENCHMARK=PASS");
+        set_process(false);
     }
 }
 

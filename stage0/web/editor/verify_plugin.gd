@@ -1,14 +1,15 @@
 @tool
 extends EditorPlugin
 
-const SCENE := "res://editor_scene.tscn"
+const MAIN_SCENE := "res://editor_scene.tscn"
+const SUB_SCENE := "res://scenes/collectible_item.tscn"
 var metadata: Dictionary
 
 func _enter_tree() -> void:
     scene_changed.connect(_scene_changed)
 
 func _scene_changed(root: Node) -> void:
-    if root and root.scene_file_path == SCENE:
+    if root and root.scene_file_path in [MAIN_SCENE, SUB_SCENE]:
         scene_changed.disconnect(_scene_changed)
         _verify.call_deferred(root)
 
@@ -70,9 +71,26 @@ func _target_override(res_path: String, field: Dictionary) -> Variant:
             return false
         if fname == "TimeScale":
             return 1.75
+    elif res_path == "res://managed/CollectibleNode.cs":
+        if fname == "BonusPoints":
+            return 150
+        if fname == "ItemCode":
+            return "gem-💎"
     return null
 
+func _targets_for_scene(root: Node) -> Array:
+    if root.scene_file_path == SUB_SCENE:
+        return [
+            { "node": root, "name": "CollectibleItem", "base": "Node2D", "source": "res://managed/CollectibleNode.cs" },
+        ]
+    return [
+        { "node": root, "name": "CSharpScriptPlayer", "base": "Node2D", "source": "res://managed/MyCSharpNode.cs" },
+        { "node": root.get_node_or_null(NodePath("HudPanel")), "name": "HudPanel", "base": "Control", "source": "res://managed/HudPanelNode.cs" },
+        { "node": root.get_node_or_null(NodePath("GameState")), "name": "GameState", "base": "Node", "source": "res://managed/GameStateNode.cs" },
+    ]
+
 func _verify(root: Node) -> void:
+    var scene_path := root.scene_file_path
     metadata = JSON.parse_string(FileAccess.get_file_as_string("res://script-exports.json"))
     if not metadata is Dictionary or int(metadata.get("schema", 0)) != 2 or not metadata.get("scripts") is Array:
         return _fail("Missing or invalid schema=2 C# export metadata")
@@ -80,12 +98,7 @@ func _verify(root: Node) -> void:
     for entry in metadata.scripts:
         scripts_by_path[String(entry.resPath)] = entry
 
-    var targets := [
-        { "node": root, "name": "CSharpScriptPlayer", "base": "Node2D", "source": "res://managed/MyCSharpNode.cs" },
-        { "node": root.get_node_or_null(NodePath("HudPanel")), "name": "HudPanel", "base": "Control", "source": "res://managed/HudPanelNode.cs" },
-        { "node": root.get_node_or_null(NodePath("GameState")), "name": "GameState", "base": "Node", "source": "res://managed/GameStateNode.cs" },
-    ]
-
+    var targets := _targets_for_scene(root)
     var save := "save" in OS.get_cmdline_user_args()
     var inspector := EditorInterface.get_inspector()
     var total_fields := 0
@@ -169,11 +182,11 @@ func _verify(root: Node) -> void:
 
     if save:
         await get_tree().process_frame
-        EditorInterface.save_scene_as(SCENE, false)
-        var saved_text := FileAccess.get_file_as_string(SCENE)
+        EditorInterface.save_scene_as(scene_path, false)
+        var saved_text := FileAccess.get_file_as_string(scene_path)
         for target in targets:
             if not saved_text.contains(target.source):
-                return _fail("Saved scene is missing script reference: " + target.source)
+                return _fail("Saved scene %s is missing script reference: %s" % [scene_path, target.source])
 
-    print("GODOTCSX_INSPECTOR_", "SAVE" if save else "REOPEN", "=PASS scripts=", targets.size(), " fields=", total_fields)
+    print("GODOTCSX_INSPECTOR_", "SAVE" if save else "REOPEN", "=PASS scene=", scene_path, " scripts=", targets.size(), " fields=", total_fields)
     get_tree().quit(0)

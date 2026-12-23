@@ -9,7 +9,7 @@ param(
 $ErrorActionPreference = "Stop"
 if (-not $GodotEditor) { throw "Pass -GodotEditor with standard Godot 4.6.2." }
 $web = Split-Path $PSScriptRoot
-if (-not $OutputRoot) { $OutputRoot = Join-Path $web "../../.generated-checks/work-orders/stage1/stage1-006/inspector" }
+if (-not $OutputRoot) { $OutputRoot = Join-Path $web "../../.generated-checks/work-orders/stage1/stage1-007/inspector" }
 $run = Join-Path ([IO.Path]::GetFullPath($OutputRoot)) ("editor-" + [guid]::NewGuid().ToString("N"))
 $project = (New-Item -ItemType Directory -Path "$run/editor" -Force).FullName
 New-Item -ItemType Directory -Path "$project/addons/verification","$project/managed","$project/scenes" -Force | Out-Null
@@ -30,7 +30,7 @@ if ($RateDefault -ne 100.0) { $sourceText = $sourceText.Replace("100f", ($RateDe
 $isolatedSource = "$project/managed/MyCSharpNode.cs"
 [IO.File]::WriteAllText($isolatedSource, $sourceText, (New-Object Text.UTF8Encoding($false)))
 
-foreach ($extraScript in @("HudPanelNode.cs", "GameStateNode.cs")) {
+foreach ($extraScript in @("HudPanelNode.cs", "GameStateNode.cs", "CollectibleNode.cs")) {
     Copy-Item -LiteralPath (Join-Path $web "managed/$extraScript") -Destination (Join-Path $project "managed/$extraScript") -Force
 }
 
@@ -47,6 +47,14 @@ $projectSettings = [IO.File]::ReadAllText("$project/project.godot")
 $projectSettings = $projectSettings -replace 'run/main_scene="[^"]+"','run/main_scene="res://main.tscn"'
 $projectSettings += "`n[editor_plugins]`nenabled=PackedStringArray(`"res://addons/godotcsx/plugin.cfg`", `"res://addons/verification/plugin.cfg`")`n"
 [IO.File]::WriteAllText("$project/project.godot",$projectSettings,(New-Object Text.UTF8Encoding($false)))
+
+$initialSubScene = @"
+[gd_scene format=3]
+
+[node name="CollectibleItem" type="Node2D"]
+"@
+[IO.File]::WriteAllText("$project/scenes/collectible_item.tscn", $initialSubScene.Replace("`r`n", "`n") + "`n", [Text.Encoding]::ASCII)
+
 $initialScene = @"
 [gd_scene format=3]
 
@@ -57,17 +65,30 @@ $initialScene = @"
 [node name="GameState" type="Node" parent="."]
 "@
 [IO.File]::WriteAllText("$project/editor_scene.tscn", $initialScene.Replace("`r`n", "`n") + "`n", [Text.Encoding]::ASCII)
+
 $env:UseSharedCompilation = "false"
 $env:MSBUILDDISABLENODEREUSE = "1"
 $env:DOTNET_CLI_USE_MSBUILD_SERVER = "0"
-foreach ($mode in @("save", "reopen")) {
-    $log = Join-Path $run "$mode.log"
-    & $GodotEditor --headless --editor --path $project --quit-after 240 res://editor_scene.tscn -- $mode *> $log
-    if ($LASTEXITCODE -ne 0 -or (Select-String -LiteralPath $log -Pattern "ERROR:|=FAIL" -Quiet) -or -not (Select-String -LiteralPath $log -SimpleMatch "GODOTCSX_INSPECTOR_$($mode.ToUpperInvariant())=PASS" -Quiet)) { throw "Inspector $mode failed with exit $LASTEXITCODE. See $log" }
-    Get-Content $log -Encoding UTF8 | Where-Object { $_ -like "GODOTCSX_INSPECTOR_*" }
+
+$sceneRuns = @(
+    @{ scene = "res://scenes/collectible_item.tscn"; prefix = "subscene-" },
+    @{ scene = "res://editor_scene.tscn"; prefix = "" }
+)
+foreach ($sceneRun in $sceneRuns) {
+    foreach ($mode in @("save", "reopen")) {
+        $log = Join-Path $run "$($sceneRun.prefix)$mode.log"
+        & $GodotEditor --headless --editor --path $project --quit-after 240 $sceneRun.scene -- $mode *> $log
+        if ($LASTEXITCODE -ne 0 -or (Select-String -LiteralPath $log -Pattern "ERROR:|=FAIL" -Quiet) -or -not (Select-String -LiteralPath $log -SimpleMatch "GODOTCSX_INSPECTOR_$($mode.ToUpperInvariant())=PASS scene=$($sceneRun.scene)" -Quiet)) {
+            throw "Inspector $mode failed for $($sceneRun.scene) with exit $LASTEXITCODE. See $log"
+        }
+        Get-Content $log -Encoding UTF8 | Where-Object { $_ -like "GODOTCSX_INSPECTOR_*" }
+    }
 }
+
 $hash = (Get-FileHash "$project/editor_scene.tscn" -Algorithm SHA256).Hash
+$subHash = (Get-FileHash "$project/scenes/collectible_item.tscn" -Algorithm SHA256).Hash
 Write-Output "GODOTCSX_EDITOR_SCENE_INPUT_SHA256=$hash"
+Write-Output "GODOTCSX_SUBSCENE_INPUT_SHA256=$subHash"
 Write-Output "GODOTCSX_PROJECT_ROOT=$project"
 Write-Output "GODOTCSX_BUSINESS_SOURCE=$isolatedSource"
 Write-Output "GODOTCSX_BUSINESS_SOURCE_SHA256=$((Get-FileHash $isolatedSource -Algorithm SHA256).Hash)"

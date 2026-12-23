@@ -12,6 +12,9 @@ internal sealed class MyCSharpNode : ScriptInstance
     private bool _reportedProcess;
     private bool _reportedNotification;
     private bool _processPending;
+    private int _collectibleSignalCount;
+    private bool _waitingForSubsceneFree;
+    private bool _reportedSubsceneFree;
 
     public MyCSharpNode(nint owner) : base(owner) { }
 
@@ -28,8 +31,41 @@ internal sealed class MyCSharpNode : ScriptInstance
         if (!_initialized || _ready || !IsInsideTree() || GetName() != "CSharpScriptPlayer" ||
             GetChildCount() != 2 || TravelRate != 333.25f || Tag != "plugin-中文-🎮")
             throw new InvalidOperationException($"Script lifecycle state is invalid. initialized={_initialized}, ready={_ready}, insideTree={IsInsideTree()}, name={GetName()}, childCount={GetChildCount()}, speed={TravelRate}, tag={Tag}");
+
+        // Dynamically load and instantiate the collectible prefab subscene, wire a C# Callable
+        // for cross-script signal delivery, and dispose native handles explicitly (no using/try-finally
+        // so this business class remains 100% 0-IL stripped under aot-strip).
+        AddUserSignal("collectible_picked");
+        Callable callback = Callable.Create(OnCollectiblePicked);
+        if (ConnectSignal("collectible_picked", callback) != Error.OK || !IsSignalConnected("collectible_picked", callback))
+            throw new InvalidOperationException("Failed to connect collectible_picked C# signal callback.");
+
+        PackedScene? itemScene = PackedScene.Load("res://scenes/collectible_item.tscn");
+        if (itemScene == null)
+            throw new InvalidOperationException("Failed to load res://scenes/collectible_item.tscn.");
+        Node itemNode = itemScene.Instantiate();
+        itemScene.Dispose();
+
+        AddChild(itemNode);
+        if (_collectibleSignalCount != 1 || GetChildCount() != 3)
+            throw new InvalidOperationException($"Expected collectible subscene signal and child attach. signals={_collectibleSignalCount}, childCount={GetChildCount()}");
+
+        DisconnectSignal("collectible_picked", callback);
+        if (IsSignalConnected("collectible_picked", callback))
+            throw new InvalidOperationException("Failed to disconnect collectible_picked C# signal callback.");
+        callback.Dispose();
+
+        _waitingForSubsceneFree = true;
         _ready = true;
         Console.WriteLine("GODOTCSX_CHECK_CSHARP_NODE_INSTANTIATE=PASS");
+    }
+
+    private void OnCollectiblePicked()
+    {
+        _collectibleSignalCount++;
+        if (CollectibleNode.LastPickedBonus != 150 || CollectibleNode.LastPickedItem != "gem-💎")
+            throw new InvalidOperationException($"Unexpected collectible signal payload: bonus={CollectibleNode.LastPickedBonus}, item={CollectibleNode.LastPickedItem}");
+        Console.WriteLine($"GODOTCSX_CHECK_SUBSCENE_SIGNAL=PASS bonus={CollectibleNode.LastPickedBonus} item={CollectibleNode.LastPickedItem}");
     }
 
     public override void _Process(double delta)
@@ -40,6 +76,13 @@ internal sealed class MyCSharpNode : ScriptInstance
         Vector2 position = GetPosition();
         position.X += TravelRate * (float)delta;
         SetPosition(position);
+
+        if (_waitingForSubsceneFree && !_reportedSubsceneFree &&
+            GetChildCount() == 2 && Stage0Exports.ActiveScriptInstanceCount == 3)
+        {
+            _reportedSubsceneFree = true;
+            Console.WriteLine("GODOTCSX_CHECK_SUBSCENE_QUEUE_FREE=PASS");
+        }
     }
 
     public override void _Notification(int what)

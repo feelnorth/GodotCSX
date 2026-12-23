@@ -43,6 +43,25 @@ struct GodotCSXNativeApi {
     uint32_t callable_custom_call_offset = 0;
 };
 
+class MonoWasmHost;
+
+class GodotCSXBenchSentinel : public Node {
+    GDCLASS(GodotCSXBenchSentinel, Node);
+
+    MonoWasmHost *host = nullptr;
+    bool is_end = false;
+
+protected:
+    static void _bind_methods() {}
+    void _notification(int p_what);
+
+public:
+    void configure(MonoWasmHost *p_host, bool p_is_end) {
+        host = p_host;
+        is_end = p_is_end;
+    }
+};
+
 class MonoWasmHost : public Node {
     GDCLASS(MonoWasmHost, Node);
 
@@ -57,9 +76,22 @@ class MonoWasmHost : public Node {
     Vector<Node2D *> players;
     bool benchmark_enabled = false;
     bool exception_benchmark_enabled = false;
+    bool script_benchmark_enabled = false;
     int benchmark_frame = 0;
+    int script_benchmark_frame = 0;
+    uint64_t script_benchmark_frame_start_usec = 0;
+    int script_benchmark_calls_start = 0;
+    int script_benchmark_notifs_start = 0;
+    int script_benchmark_frame_calls_before = 0;
+    int script_benchmark_frame_notifs_before = 0;
+    Node *script_benchmark_container = nullptr;
+    GodotCSXBenchSentinel *script_benchmark_start_sentinel = nullptr;
+    GodotCSXBenchSentinel *script_benchmark_end_sentinel = nullptr;
     int memory_sample_frame = 0;
     Array benchmark_samples;
+    Array script_benchmark_samples;
+    Vector<double> script_benchmark_tree_ms;
+    Vector<double> script_benchmark_delta_ms;
     Timer *timer = nullptr;
     GodotCSXNativeApi native_api;
 
@@ -81,6 +113,8 @@ protected:
 public:
     void on_first_frame();
     void on_timer_timeout();
+    void on_script_benchmark_frame_begin();
+    void on_script_benchmark_frame_end(double p_delta);
     bool boot();
     void pump();
     static uint64_t get_peak_heap_bytes() { return peak_heap_bytes; }
