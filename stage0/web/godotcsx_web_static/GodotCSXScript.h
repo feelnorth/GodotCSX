@@ -3,13 +3,15 @@
 #include "core/extension/gdextension_interface.gen.h"
 #include "core/object/script_language.h"
 
+struct ScriptDescriptor;
+
 class GodotCSXScript : public Script {
     GDCLASS(GodotCSXScript, Script);
 
 public:
-    using ManagedCreate = void *(*)(void *);
-    using ManagedSet = uint8_t (*)(void *, int32_t, double, const char *, int32_t);
-    using ManagedGet = int32_t (*)(void *, int32_t, double *, char *, int32_t);
+    using ManagedCreate = void *(*)(int32_t, void *);
+    using ManagedSet = uint8_t (*)(void *, int32_t, int32_t, int64_t, double, const char *, int32_t);
+    using ManagedGet = int32_t (*)(void *, int32_t, int32_t *, int64_t *, double *, char *, int32_t);
     using ManagedCall = uint8_t (*)(void *, int32_t, double);
     using ManagedNotification = void (*)(void *, int32_t, uint8_t);
     using ManagedFree = void (*)(void *);
@@ -17,6 +19,7 @@ public:
     struct InstanceData {
         Object *owner = nullptr;
         Ref<GodotCSXScript> script;
+        const ScriptDescriptor *descriptor = nullptr;
         void *managed = nullptr;
     };
 
@@ -36,16 +39,22 @@ public:
 protected:
     static void _bind_methods();
     String source_code;
+    String script_path;
+    const ScriptDescriptor *descriptor = nullptr;
 
 public:
     static void configure(ManagedCreate p_create, ManagedSet p_set, ManagedGet p_get,
             ManagedCall p_call, ManagedNotification p_notification, ManagedFree p_free);
 
+    void set_script_path(const String &p_path);
+    String get_script_path() const { return script_path; }
+    const ScriptDescriptor *get_descriptor() const { return descriptor; }
+
     bool can_instantiate() const override;
     Ref<Script> get_base_script() const override { return Ref<Script>(); }
-    StringName get_global_name() const override { return "MyCSharpNode"; }
+    StringName get_global_name() const override;
     bool inherits_script(const Ref<Script> &p_script) const override { return p_script.ptr() == this; }
-    StringName get_instance_base_type() const override { return "Node2D"; }
+    StringName get_instance_base_type() const override;
     ScriptInstance *instance_create(Object *p_owner) override;
     bool instance_has(const Object *p_owner) const override;
     bool has_source_code() const override { return !source_code.is_empty(); }

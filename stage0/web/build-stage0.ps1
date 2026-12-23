@@ -56,7 +56,14 @@ if ($ResumeBuild) {
     $sourceHash = $savedManifest.businessSourceSha256
     if (-not (Test-Path -LiteralPath $savedManifest.generatedScriptExports) -or -not (Test-Path -LiteralPath $savedManifest.generatedMetadata)) { throw "Generated script export files are missing from the build." }
     $sourceSchema = Get-Content -LiteralPath $savedManifest.generatedMetadata -Raw | ConvertFrom-Json
-    if ($sourceSchema.sourceSha256 -ne $sourceHash) { throw "Generated export metadata does not match the recorded source." }
+    if ([int]$sourceSchema.schema -ne 2 -or -not $sourceSchema.scripts) { throw "Generated export metadata must use schema=2." }
+    $playerEntry = @($sourceSchema.scripts | Where-Object { $_.resPath -eq "res://managed/MyCSharpNode.cs" })
+    if ($playerEntry.Count -ne 1 -or $playerEntry[0].sourceSha256 -ne $sourceHash.ToLowerInvariant()) { throw "Generated export metadata does not match the recorded source." }
+    foreach ($scriptEntry in $savedManifest.businessScripts) {
+        if (-not (Test-Path -LiteralPath $scriptEntry.path -PathType Leaf) -or (Get-FileHash -LiteralPath $scriptEntry.path -Algorithm SHA256).Hash -ne $scriptEntry.sha256) {
+            throw "Business script changed since this build: $($scriptEntry.path)"
+        }
+    }
     if ([bool]$savedManifest.miniGameHost -ne [bool]$MiniGameHost) {
         throw "The resumed build host must match its manifest. Pass -MiniGameHost for a mini-game build."
     }
@@ -71,9 +78,13 @@ if ($ResumeBuild) {
 if (-not $ProjectRoot) { $ProjectRoot = Join-Path $PSScriptRoot "project" }
 $projectRoot = (Resolve-Path -LiteralPath $ProjectRoot).Path
 if (-not (Test-Path -LiteralPath (Join-Path $projectRoot "project.godot"))) { throw "The selected Godot project root has no project.godot." }
-$candidate = Join-Path $projectRoot "managed/MyCSharpNode.cs"
-if (-not (Test-Path -LiteralPath $candidate) -and $projectRoot -eq (Join-Path $PSScriptRoot "project")) {
+$projectManagedDir = Join-Path $projectRoot "managed"
+$usingDefaultProjectFallback = $false
+if (-not (Test-Path -LiteralPath (Join-Path $projectManagedDir "MyCSharpNode.cs") -PathType Leaf) -and $projectRoot -eq (Join-Path $PSScriptRoot "project")) {
+    $usingDefaultProjectFallback = $true
     $candidate = Join-Path $PSScriptRoot "managed/MyCSharpNode.cs"
+} else {
+    $candidate = Join-Path $projectManagedDir "MyCSharpNode.cs"
 }
 if (-not (Test-Path -LiteralPath $candidate -PathType Leaf)) { throw "Missing project business source: $candidate" }
 if ($BusinessSource) {
@@ -83,6 +94,24 @@ if ($BusinessSource) {
 }
 if ([IO.Path]::GetFileName($BusinessSource) -ne "MyCSharpNode.cs") { throw "Business source must be MyCSharpNode.cs: $BusinessSource" }
 $sourceHash = (Get-FileHash -LiteralPath $BusinessSource -Algorithm SHA256).Hash
+$scriptSourceFiles = if ($usingDefaultProjectFallback) {
+    @("GameStateNode.cs", "HudPanelNode.cs", "MyCSharpNode.cs") | ForEach-Object {
+        if ($_ -eq "MyCSharpNode.cs") { $BusinessSource } else { (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "managed/$_")).Path }
+    }
+} else {
+    @(Get-ChildItem -LiteralPath $projectManagedDir -Filter "*.cs" -File | Sort-Object Name | ForEach-Object {
+        if ($_.Name -eq "MyCSharpNode.cs") { $BusinessSource } else { $_.FullName }
+    })
+}
+if ($scriptSourceFiles.Count -eq 0) { throw "No C# scripts found in project." }
+$exportRoot = if ($usingDefaultProjectFallback) { $PSScriptRoot } else { $projectRoot }
+$businessScripts = @($scriptSourceFiles | Sort-Object { [IO.Path]::GetFileName($_) } | ForEach-Object {
+    @{
+        resPath = "res://managed/" + [IO.Path]::GetFileName($_)
+        path = $_
+        sha256 = (Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash
+    }
+})
 $outputPath = [IO.Path]::GetFullPath($OutputRoot)
 New-Item -ItemType Directory -Force -Path $outputPath | Out-Null
 if (-not $DotnetRoot) { $DotnetRoot = Join-Path $repoRoot (".tools\dotnet-" + $Route.Substring(3)) }
@@ -128,6 +157,7 @@ function Invoke-Logged([string]$Executable, [string[]]$Arguments, [string]$Log, 
 function Get-Stage0InputHashes {
     $files = @(
         $BusinessSource
+        foreach ($scriptEntry in $businessScripts) { $scriptEntry.path }
         foreach ($name in @("project.godot", "main.tscn", "main.gd", "scenes/probe.tscn", "editor_scene.tscn", "global_script_class_cache.cfg")) {
             Join-Path $projectRoot $name
         }
@@ -171,9 +201,12 @@ if ($Step -in @("All", "Managed", "Template") -and -not $ResumeBuild) {
     Invoke-Logged $node @((Join-Path $repoRoot "stage0\tools\generate-godot-api-table.cjs"), "--api", $ExtensionApi, "--output", (Join-Path $generatedPath "godotcsx_api_bindings.h")) "godot-api-bindings.log"
     Invoke-Logged $node @((Join-Path $repoRoot "stage0\tools\generate-csharp-api-stubs.cjs"), "--api", $ExtensionApi, "--output", (Join-Path $generatedPath "GodotApi.g.cs")) "godot-csharp-stubs.log"
     Copy-Item -LiteralPath (Join-Path $generatedPath "GodotApi.g.cs") -Destination (Join-Path $outputPath "managed\GodotApi.g.cs") -Force
-    Invoke-Logged $dotnet @("run", "--project", (Join-Path $PSScriptRoot "editor/addons/godotcsx/export-generator/ExportGenerator.csproj"), "-p:BaseIntermediateOutputPath=$generatedPath\generator-obj\", "--", $BusinessSource, $generatedPath) "script-exports.log"
+    $exportGenArgs = @("run", "--project", (Join-Path $PSScriptRoot "editor/addons/godotcsx/export-generator/ExportGenerator.csproj"), "-p:BaseIntermediateOutputPath=$generatedPath\generator-obj\", "--", "--root", $exportRoot, "--output", $generatedPath) + @($businessScripts | ForEach-Object { $_.path })
+    Invoke-Logged $dotnet $exportGenArgs "script-exports.log"
     Copy-Item -LiteralPath (Join-Path $generatedPath "ScriptExports.g.cs") -Destination (Join-Path $managedPath "ScriptExports.g.cs") -Force
-    Copy-Item -LiteralPath $BusinessSource -Destination (Join-Path $managedPath "MyCSharpNode.cs") -Force
+    foreach ($scriptEntry in $businessScripts) {
+        Copy-Item -LiteralPath $scriptEntry.path -Destination (Join-Path $managedPath ([IO.Path]::GetFileName($scriptEntry.path))) -Force
+    }
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot "managed\Program.cs") -Destination $managedPath -Force
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot "managed\ScriptInstance.cs") -Destination $managedPath -Force
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot "managed\HotReloadBridge.cs") -Destination $managedPath -Force
@@ -211,6 +244,7 @@ if ($Step -in @("All", "Managed") -and -not $ResumeBuild) {
     $hotReloadDll = Join-Path $hotReloadOutput "GodotCSX.Stage0.HotReload.dll"
     if (-not (Test-Path -LiteralPath $hotReloadDll)) { throw "The in-memory hot-reload assembly was not built." }
 
+    $copiedBusinessSources = @($businessScripts | ForEach-Object { Join-Path $managedPath ([IO.Path]::GetFileName($_.path)) })
     $env:Stage0CaptureDirectory = $outputPath
     $publishArgs = @(
         "publish", (Join-Path $PSScriptRoot "managed\GodotCSX.Stage0.Managed.csproj"),
@@ -218,7 +252,7 @@ if ($Step -in @("All", "Managed") -and -not $ResumeBuild) {
         "--output", (Join-Path $outputPath "official-publish"),
         "-p:Stage0TargetFramework=$($config.Tfm)",
         "-p:Stage0GeneratedScriptExports=$(Join-Path $managedPath 'ScriptExports.g.cs')",
-        "-p:Stage0BusinessSource=$(Join-Path $managedPath 'MyCSharpNode.cs')",
+        "-p:Stage0BusinessSources=$($copiedBusinessSources -join '%3B')",
         "-p:Stage0ProgramSource=$(Join-Path $managedPath 'Program.cs')",
         "-p:Stage0ScriptInstanceSource=$(Join-Path $managedPath 'ScriptInstance.cs')",
         "-p:Stage0GodotApiSource=$(Join-Path $managedPath 'GodotApi.g.cs')",
@@ -317,7 +351,7 @@ if ($Step -in @("All", "Managed") -and -not $ResumeBuild) {
     if ($Variant -ne "interpreter") {
         $aotModules = @(Select-String -LiteralPath (Join-Path $generatedPath "driver-gen.c") -Pattern 'mono_aot_module_[A-Za-z0-9_]+_info' | ForEach-Object { $_.Matches.Value } | Sort-Object -Unique)
     }
-    $sourceInputs = @(Get-ChildItem -LiteralPath $PSScriptRoot -Recurse -File |
+    $sourceInputs = @((Get-ChildItem -LiteralPath $PSScriptRoot -Recurse -File) + (Get-ChildItem -LiteralPath (Join-Path $repoRoot "stage0\tools") -File) |
         Where-Object { $_.FullName -notmatch '[\\/](bin|obj|\.tools|\.generated-checks|__pycache__|\.godot)[\\/]' } |
         Sort-Object FullName | ForEach-Object {
             @{ path = [IO.Path]::GetRelativePath($repoRoot, $_.FullName); sha256 = (Get-FileHash -LiteralPath $_.FullName).Hash }
@@ -334,6 +368,7 @@ if ($Step -in @("All", "Managed") -and -not $ResumeBuild) {
         projectRoot = $projectRoot
         businessSource = $BusinessSource
         businessSourceSha256 = $sourceHash
+        businessScripts = $businessScripts
         editorScene = (Join-Path $projectRoot "editor_scene.tscn")
         editorSceneSha256 = (Get-FileHash -LiteralPath (Join-Path $projectRoot "editor_scene.tscn") -Algorithm SHA256).Hash
         generatedScriptExports = (Join-Path $managedPath "ScriptExports.g.cs")
@@ -539,7 +574,14 @@ if ($Step -in @("All", "Template")) {
 if ($Step -in @("All", "Template", "Package")) {
     if ($ResumeBuild) { Assert-Stage0Inputs $savedManifest } else { Assert-Stage0Inputs $manifest }
     if ((Get-FileHash -LiteralPath $BusinessSource -Algorithm SHA256).Hash -ne $sourceHash) { throw "Business source changed before packaging." }
-    if ((Get-Content -LiteralPath (Join-Path $generatedPath "script-exports.json") -Raw | ConvertFrom-Json).sourceSha256 -ne $sourceHash) { throw "Packaged export metadata differs from business source." }
+    $packagedSchema = Get-Content -LiteralPath (Join-Path $generatedPath "script-exports.json") -Raw | ConvertFrom-Json
+    if ([int]$packagedSchema.schema -ne 2 -or -not $packagedSchema.scripts) { throw "Packaged export metadata must use schema=2." }
+    foreach ($scriptEntry in $businessScripts) {
+        $match = @($packagedSchema.scripts | Where-Object { $_.resPath -eq $scriptEntry.resPath })
+        if ($match.Count -ne 1 -or $match[0].sourceSha256 -ne $scriptEntry.sha256.ToLowerInvariant()) {
+            throw "Packaged export metadata differs from business script: $($scriptEntry.path)"
+        }
+    }
     $templateFiles = Get-Content -LiteralPath (Join-Path $outputPath "template-hashes.json") -Raw | ConvertFrom-Json
     foreach ($name in @("godot.js", "godot.wasm")) {
         $path = Join-Path $webPath $name

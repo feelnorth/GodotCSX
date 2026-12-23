@@ -2,8 +2,12 @@
 #include "script_exports.generated.h"
 
 #include "core/extension/gdextension.h"
+#include "core/object/class_db.h"
 #include "core/object/script_instance.h"
 #include "core/os/memory.h"
+
+#include <climits>
+#include <cstddef>
 
 GodotCSXScript::ManagedCreate GodotCSXScript::managed_create = nullptr;
 GodotCSXScript::ManagedSet GodotCSXScript::managed_set = nullptr;
@@ -34,10 +38,29 @@ void GodotCSXScript::configure(ManagedCreate p_create, ManagedSet p_set, Managed
     free_call_count = 0;
 }
 
-void GodotCSXScript::_bind_methods() {}
+void GodotCSXScript::_bind_methods() {
+    ClassDB::bind_method(D_METHOD("set_script_path", "path"), &GodotCSXScript::set_script_path);
+    ClassDB::bind_method(D_METHOD("get_script_path"), &GodotCSXScript::get_script_path);
+    ADD_PROPERTY(PropertyInfo(Variant::STRING, "script_path"), "set_script_path", "get_script_path");
+}
+
+void GodotCSXScript::set_script_path(const String &p_path) {
+    script_path = p_path;
+    CharString utf8 = p_path.utf8();
+    descriptor = find_script_descriptor_by_path(utf8.get_data());
+}
 
 bool GodotCSXScript::can_instantiate() const {
-    return managed_create && managed_set && managed_get && managed_call && managed_notification && managed_free;
+    return descriptor != nullptr && managed_create && managed_set && managed_get &&
+            managed_call && managed_notification && managed_free;
+}
+
+StringName GodotCSXScript::get_global_name() const {
+    return descriptor ? StringName(descriptor->class_name) : StringName();
+}
+
+StringName GodotCSXScript::get_instance_base_type() const {
+    return descriptor ? StringName(descriptor->base_type) : StringName();
 }
 
 bool GodotCSXScript::has_method(const StringName &p_method) const {
@@ -63,13 +86,18 @@ void GodotCSXScript::get_script_method_list(List<MethodInfo> *p_methods) const {
 }
 
 void GodotCSXScript::get_script_property_list(List<PropertyInfo> *p_properties) const {
-    for (const auto &field : script_exports) {
-        p_properties->push_back(PropertyInfo(field.type, field.name, PROPERTY_HINT_NONE, "", PROPERTY_USAGE_DEFAULT | PROPERTY_USAGE_SCRIPT_VARIABLE));
+    if (!descriptor) return;
+    for (int i = 0; i < descriptor->field_count; i++) {
+        const auto &field = script_exports[descriptor->field_offset + i];
+        p_properties->push_back(PropertyInfo(field.type, field.name, PROPERTY_HINT_NONE, "",
+                PROPERTY_USAGE_DEFAULT | PROPERTY_USAGE_SCRIPT_VARIABLE));
     }
 }
 
 bool GodotCSXScript::get_property_default_value(const StringName &p_property, Variant &r_value) const {
-    for (const auto &field : script_exports) {
+    if (!descriptor) return false;
+    for (int i = 0; i < descriptor->field_count; i++) {
+        const auto &field = script_exports[descriptor->field_offset + i];
         if (p_property == StringName(field.name)) {
             r_value = field.value;
             return true;
@@ -85,12 +113,22 @@ struct PropertyList {
     StringName names[script_export_count];
     StringName class_name;
     String hint;
+    uint32_t count = 0;
 
-    PropertyList() {
-        for (int index = 0; index < script_export_count; index++) {
-            names[index] = script_exports[index].name;
-            properties[index] = { static_cast<GDExtensionVariantType>(script_exports[index].type), &names[index], &class_name, PROPERTY_HINT_NONE, &hint,
-                PROPERTY_USAGE_DEFAULT | PROPERTY_USAGE_SCRIPT_VARIABLE };
+    explicit PropertyList(const ScriptDescriptor *p_descriptor) {
+        if (!p_descriptor) return;
+        count = static_cast<uint32_t>(p_descriptor->field_count);
+        for (int index = 0; index < p_descriptor->field_count; index++) {
+            const auto &field = script_exports[p_descriptor->field_offset + index];
+            names[index] = field.name;
+            properties[index] = {
+                static_cast<GDExtensionVariantType>(field.type),
+                &names[index],
+                &class_name,
+                PROPERTY_HINT_NONE,
+                &hint,
+                PROPERTY_USAGE_DEFAULT | PROPERTY_USAGE_SCRIPT_VARIABLE
+            };
         }
     }
 };
@@ -125,19 +163,42 @@ GodotCSXScript::InstanceData *script_data(void *p_data) {
 
 GDExtensionBool script_set(void *p_data, GDExtensionConstStringNamePtr p_name, GDExtensionConstVariantPtr p_value) {
     auto *data = script_data(p_data);
+    const ScriptDescriptor *desc = data->descriptor;
+    if (!desc) return false;
     const StringName &name = *static_cast<const StringName *>(p_name);
     const Variant &value = *static_cast<const Variant *>(p_value);
-    for (int index = 0; index < script_export_count; index++) {
-        const auto &field = script_exports[index];
+    for (int local_index = 0; local_index < desc->field_count; local_index++) {
+        const auto &field = script_exports[desc->field_offset + local_index];
         if (name != StringName(field.name)) continue;
-        if (field.type == Variant::FLOAT && (value.get_type() == Variant::FLOAT || value.get_type() == Variant::INT)) {
-            uint8_t ok = GodotCSXScript::managed_set(data->managed, index, (double)value, nullptr, 0);
+
+        if (field.type == Variant::BOOL) {
+            if (value.get_type() != Variant::BOOL) return false;
+            uint8_t ok = GodotCSXScript::managed_set(data->managed, local_index, GODOTCSX_VALUE_BOOL,
+                    bool(value) ? 1 : 0, 0.0, nullptr, 0);
             if (ok) GodotCSXScript::set_call_count++;
             return ok;
         }
-        if (field.type == Variant::STRING && value.get_type() == Variant::STRING) {
+        if (field.type == Variant::INT) {
+            if (value.get_type() != Variant::INT) return false;
+            const int64_t raw = value;
+            if (raw < INT32_MIN || raw > INT32_MAX) return false;
+            uint8_t ok = GodotCSXScript::managed_set(data->managed, local_index, GODOTCSX_VALUE_INT,
+                    raw, 0.0, nullptr, 0);
+            if (ok) GodotCSXScript::set_call_count++;
+            return ok;
+        }
+        if (field.type == Variant::FLOAT) {
+            if (value.get_type() != Variant::FLOAT && value.get_type() != Variant::INT) return false;
+            uint8_t ok = GodotCSXScript::managed_set(data->managed, local_index, GODOTCSX_VALUE_FLOAT,
+                    0, double(value), nullptr, 0);
+            if (ok) GodotCSXScript::set_call_count++;
+            return ok;
+        }
+        if (field.type == Variant::STRING) {
+            if (value.get_type() != Variant::STRING) return false;
             CharString text = String(value).utf8();
-            uint8_t ok = GodotCSXScript::managed_set(data->managed, index, 0, text.get_data(), text.length());
+            uint8_t ok = GodotCSXScript::managed_set(data->managed, local_index, GODOTCSX_VALUE_STRING,
+                    0, 0.0, text.get_data(), text.length());
             if (ok) GodotCSXScript::set_call_count++;
             return ok;
         }
@@ -148,33 +209,59 @@ GDExtensionBool script_set(void *p_data, GDExtensionConstStringNamePtr p_name, G
 
 GDExtensionBool script_get(void *p_data, GDExtensionConstStringNamePtr p_name, GDExtensionVariantPtr r_value) {
     auto *data = script_data(p_data);
+    const ScriptDescriptor *desc = data->descriptor;
+    if (!desc) return false;
     const StringName &name = *static_cast<const StringName *>(p_name);
-    for (int index = 0; index < script_export_count; index++) {
-        const auto &field = script_exports[index];
+    for (int local_index = 0; local_index < desc->field_count; local_index++) {
+        const auto &field = script_exports[desc->field_offset + local_index];
         if (name != StringName(field.name)) continue;
-        double number = 0;
-        int32_t length = GodotCSXScript::managed_get(data->managed, index, &number, nullptr, 0);
+
+        int32_t value_kind = 0;
+        int64_t int_value = 0;
+        double float_value = 0.0;
+        int32_t length = GodotCSXScript::managed_get(data->managed, local_index,
+                &value_kind, &int_value, &float_value, nullptr, 0);
         if (length < 0) return false;
-        if (field.type == Variant::FLOAT) {
-            *static_cast<Variant *>(r_value) = number;
+
+        if (field.type == Variant::BOOL) {
+            if (value_kind != GODOTCSX_VALUE_BOOL) return false;
+            *static_cast<Variant *>(r_value) = (int_value != 0);
             GodotCSXScript::get_call_count++;
             return true;
         }
-        PackedByteArray bytes;
-        bytes.resize(length + 1);
-        int32_t written = GodotCSXScript::managed_get(data->managed, index, &number, reinterpret_cast<char *>(bytes.ptrw()), length);
-        if (written != length) return false;
-        bytes.set(length, 0);
-        *static_cast<Variant *>(r_value) = String::utf8(reinterpret_cast<const char *>(bytes.ptr()), length);
-        GodotCSXScript::get_call_count++;
-        return true;
+        if (field.type == Variant::INT) {
+            if (value_kind != GODOTCSX_VALUE_INT) return false;
+            *static_cast<Variant *>(r_value) = int_value;
+            GodotCSXScript::get_call_count++;
+            return true;
+        }
+        if (field.type == Variant::FLOAT) {
+            if (value_kind != GODOTCSX_VALUE_FLOAT) return false;
+            *static_cast<Variant *>(r_value) = float_value;
+            GodotCSXScript::get_call_count++;
+            return true;
+        }
+        if (field.type == Variant::STRING) {
+            if (value_kind != GODOTCSX_VALUE_STRING) return false;
+            PackedByteArray bytes;
+            bytes.resize(length + 1);
+            int32_t second_kind = 0;
+            int32_t written = GodotCSXScript::managed_get(data->managed, local_index,
+                    &second_kind, &int_value, &float_value, reinterpret_cast<char *>(bytes.ptrw()), length);
+            if (written != length || second_kind != GODOTCSX_VALUE_STRING) return false;
+            bytes.set(length, 0);
+            *static_cast<Variant *>(r_value) = String::utf8(reinterpret_cast<const char *>(bytes.ptr()), length);
+            GodotCSXScript::get_call_count++;
+            return true;
+        }
+        return false;
     }
     return false;
 }
 
-const GDExtensionPropertyInfo *script_get_property_list(void *, uint32_t *r_count) {
-    auto *list = memnew(PropertyList);
-    *r_count = script_export_count;
+const GDExtensionPropertyInfo *script_get_property_list(void *p_data, uint32_t *r_count) {
+    auto *list = memnew(PropertyList(script_data(p_data)->descriptor));
+    *r_count = list->count;
     return list->properties;
 }
 
@@ -182,9 +269,15 @@ void script_free_property_list(void *, const GDExtensionPropertyInfo *p_list, ui
     memdelete(reinterpret_cast<PropertyList *>(const_cast<GDExtensionPropertyInfo *>(p_list)));
 }
 
-GDExtensionVariantType script_get_property_type(void *, GDExtensionConstStringNamePtr p_name, GDExtensionBool *r_valid) {
+GDExtensionVariantType script_get_property_type(void *p_data, GDExtensionConstStringNamePtr p_name, GDExtensionBool *r_valid) {
+    const ScriptDescriptor *desc = script_data(p_data)->descriptor;
+    if (!desc) {
+        *r_valid = false;
+        return GDEXTENSION_VARIANT_TYPE_NIL;
+    }
     const StringName &name = *static_cast<const StringName *>(p_name);
-    for (const auto &field : script_exports) {
+    for (int i = 0; i < desc->field_count; i++) {
+        const auto &field = script_exports[desc->field_offset + i];
         if (name != StringName(field.name)) continue;
         *r_valid = true;
         return static_cast<GDExtensionVariantType>(field.type);
@@ -266,9 +359,10 @@ void script_notification(void *p_data, int32_t p_what, GDExtensionBool p_reverse
     GodotCSXScript::managed_notification(script_data(p_data)->managed, p_what, p_reversed);
 }
 
-void script_to_string(void *, GDExtensionBool *r_valid, GDExtensionStringPtr r_value) {
-    *r_valid = true;
-    *static_cast<String *>(r_value) = "MyCSharpNode";
+void script_to_string(void *p_data, GDExtensionBool *r_valid, GDExtensionStringPtr r_value) {
+    const ScriptDescriptor *desc = script_data(p_data)->descriptor;
+    *r_valid = desc != nullptr;
+    *static_cast<String *>(r_value) = desc ? String(desc->class_name) : String("GodotCSXScript");
 }
 
 GDExtensionBool script_unref(void *) { return true; }
@@ -312,11 +406,14 @@ const GDExtensionScriptInstanceInfo3 *script_info() {
 } // namespace
 
 ScriptInstance *GodotCSXScript::instance_create(Object *p_owner) {
-    if (!can_instantiate() || !p_owner || !p_owner->is_class("Node2D")) return nullptr;
+    if (!can_instantiate() || !descriptor || !p_owner || !p_owner->is_class(descriptor->base_type)) {
+        return nullptr;
+    }
     auto *data = memnew(InstanceData);
     data->owner = p_owner;
     data->script = Ref<GodotCSXScript>(this);
-    data->managed = managed_create(p_owner);
+    data->descriptor = descriptor;
+    data->managed = managed_create(descriptor->script_id, p_owner);
     if (!data->managed) {
         memdelete(data);
         return nullptr;

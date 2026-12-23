@@ -15,6 +15,7 @@
 #include "core/string/string_name.h"
 #include "core/string/ustring.h"
 #include "godotcsx_api_bindings.h"
+#include "scene/gui/control.h"
 #include "scene/resources/packed_scene.h"
 
 #include <mono/metadata/assembly.h>
@@ -22,6 +23,7 @@
 #include <mono/metadata/image.h>
 #include <mono/metadata/object.h>
 
+#include <climits>
 #include <cstddef>
 #include <cstdint>
 #include <type_traits>
@@ -64,6 +66,18 @@ static bool script_property_matches(Object *p_owner, const ScriptExport &p_field
         // PackedScene keeps doubles (or integer literals), C# stores a Single.
         if (p_expected.get_type() != Variant::FLOAT && p_expected.get_type() != Variant::INT) return false;
         return double(actual) == double(float(p_expected));
+    }
+    if (p_field.type == Variant::INT) {
+        if (p_expected.get_type() != Variant::INT) return false;
+        return int64_t(actual) == int64_t(p_expected);
+    }
+    if (p_field.type == Variant::BOOL) {
+        if (p_expected.get_type() != Variant::BOOL) return false;
+        return bool(actual) == bool(p_expected);
+    }
+    if (p_field.type == Variant::STRING) {
+        if (p_expected.get_type() != Variant::STRING) return false;
+        return String(actual) == String(p_expected);
     }
     return actual == p_expected;
 }
@@ -370,100 +384,283 @@ bool MonoWasmHost::boot() {
             print_line("GODOTCSX_CHECK_SCRIPT_SCENE=FAIL_RESTORE");
             return false;
         }
-        // Read the serialized overrides independently of the live ScriptInstance.
+        Node *hud_panel = scripted_player->get_node_or_null(NodePath("HudPanel"));
+        Node *game_state = scripted_player->get_node_or_null(NodePath("GameState"));
+        if (!hud_panel || !hud_panel->is_class("Control") ||
+                !game_state || game_state->is_class("Node2D") || game_state->is_class("Control")) {
+            memdelete(scripted_player);
+            print_line("GODOTCSX_CHECK_SCRIPT_SCENE=FAIL_TREE");
+            return false;
+        }
+
+        struct ScriptNodeCheck {
+            Node *node = nullptr;
+            const char *expected_name = nullptr;
+            const char *expected_base = nullptr;
+            Ref<GodotCSXScript> script;
+            ScriptInstance *instance = nullptr;
+            const ScriptDescriptor *desc = nullptr;
+            Vector<Variant> restored;
+        };
+
+        ScriptNodeCheck checks[3] = {
+            { scripted_player, "CSharpScriptPlayer", "Node2D" },
+            { hud_panel, "HudPanel", "Control" },
+            { game_state, "GameState", "Node" },
+        };
+
         const Ref<SceneState> state = scene->get_state();
-        Variant restored[script_export_count];
-        for (int index = 0; index < script_export_count; index++) {
-            const auto &field = script_exports[index];
-            restored[index] = field.value;
-            for (int prop = 0; prop < state->get_node_property_count(0); prop++) {
-                if (state->get_node_property_name(0, prop) == StringName(field.name)) {
-                    restored[index] = state->get_node_property_value(0, prop);
+        if (state->get_node_count() != 3 || script_descriptor_count != 3) {
+            memdelete(scripted_player);
+            print_line("GODOTCSX_CHECK_SCRIPT_SCENE=FAIL_COUNT");
+            return false;
+        }
+
+        bool seen_script_ids[3] = { false, false, false };
+        for (int c = 0; c < 3; c++) {
+            auto &entry = checks[c];
+            entry.script = entry.node->get_script();
+            entry.instance = entry.node->get_script_instance();
+            entry.desc = entry.script.is_valid() ? entry.script->get_descriptor() : nullptr;
+            if (!entry.instance || entry.script.is_null() || !entry.desc ||
+                    entry.desc->script_id < 0 || entry.desc->script_id >= 3 || seen_script_ids[entry.desc->script_id] ||
+                    String(entry.desc->base_type) != String(entry.expected_base) ||
+                    entry.script->get_global_name() != StringName(entry.desc->class_name) ||
+                    entry.script->get_instance_base_type() != StringName(entry.desc->base_type) ||
+                    entry.instance->get_owner() != entry.node ||
+                    !entry.script->instance_has(entry.node) ||
+                    entry.instance->get_script().ptr() != entry.script.ptr()) {
+                memdelete(scripted_player);
+                print_line(String("GODOTCSX_CHECK_SCRIPT_INSTANCE=FAIL_ATTACH node=") + entry.expected_name);
+                return false;
+            }
+            seen_script_ids[entry.desc->script_id] = true;
+
+            int state_node_idx = -1;
+            for (int n = 0; n < state->get_node_count(); n++) {
+                if (state->get_node_name(n) == StringName(entry.expected_name)) {
+                    state_node_idx = n;
                     break;
                 }
             }
-            if (!script_property_matches(scripted_player, field, restored[index])) {
-                print_line(String("GODOTCSX_CHECK_SCRIPT_SCENE=FAIL_RESTORE field=") + field.name);
+            if (state_node_idx < 0) {
                 memdelete(scripted_player);
+                print_line(String("GODOTCSX_CHECK_SCRIPT_SCENE=FAIL_STATE_NODE node=") + entry.expected_name);
                 return false;
+            }
+            entry.restored.resize(entry.desc->field_count);
+            for (int f = 0; f < entry.desc->field_count; f++) {
+                const auto &field = script_exports[entry.desc->field_offset + f];
+                Variant expected_val = field.value;
+                for (int prop = 0; prop < state->get_node_property_count(state_node_idx); prop++) {
+                    if (state->get_node_property_name(state_node_idx, prop) == StringName(field.name)) {
+                        expected_val = state->get_node_property_value(state_node_idx, prop);
+                        break;
+                    }
+                }
+                entry.restored.write[f] = expected_val;
+                if (!script_property_matches(entry.node, field, expected_val)) {
+                    print_line(String("GODOTCSX_CHECK_SCRIPT_SCENE=FAIL_RESTORE node=") + entry.expected_name + " field=" + field.name);
+                    memdelete(scripted_player);
+                    return false;
+                }
             }
         }
         print_line("GODOTCSX_CHECK_SCRIPT_SCENE=PASS");
-        Ref<GodotCSXScript> csharp_script = scripted_player->get_script();
-        ScriptInstance *instance = scripted_player->get_script_instance();
-        if (!instance || csharp_script.is_null() || instance->get_owner() != scripted_player || !csharp_script->instance_has(scripted_player) ||
-                instance->get_script().ptr() != csharp_script.ptr()) {
-            memdelete(scripted_player);
-            print_line("GODOTCSX_CHECK_SCRIPT_INSTANCE=FAIL_ATTACH");
-            return false;
-        }
         print_line("GODOTCSX_CHECK_SCRIPT_INSTANCE=PASS");
         print_line("GODOTCSX_CHECK_CSHARP_NODE_SCRIPT=PASS");
-        List<PropertyInfo> properties;
-        instance->get_property_list(&properties);
-        List<MethodInfo> methods;
-        instance->get_method_list(&methods);
-        bool metadata_valid = properties.size() == script_export_count && methods.size() == 4 &&
-                instance->get_method_argument_count("_process") == 1 && instance->has_method("_ready");
-        for (int index = 0; index < script_export_count; index++) {
-            bool field_valid = false;
-            metadata_valid = metadata_valid && instance->get_property_type(script_exports[index].name, &field_valid) == static_cast<Variant::Type>(script_exports[index].type) && field_valid;
+
+        // Verify property metadata and strict cross-script isolation of property names.
+        bool metadata_valid = true;
+        for (int c = 0; c < 3; c++) {
+            auto &entry = checks[c];
+            List<PropertyInfo> properties;
+            entry.instance->get_property_list(&properties);
+            List<MethodInfo> methods;
+            entry.instance->get_method_list(&methods);
+            metadata_valid = metadata_valid &&
+                    properties.size() == entry.desc->field_count &&
+                    methods.size() == 4 &&
+                    entry.instance->get_method_argument_count("_process") == 1 &&
+                    entry.instance->has_method("_ready");
+            for (int f = 0; f < entry.desc->field_count; f++) {
+                const auto &field = script_exports[entry.desc->field_offset + f];
+                bool field_valid = false;
+                metadata_valid = metadata_valid &&
+                        entry.instance->get_property_type(field.name, &field_valid) == static_cast<Variant::Type>(field.type) &&
+                        field_valid;
+            }
+            bool unknown_valid = true;
+            entry.instance->get_property_type("Unknown", &unknown_valid);
+            metadata_valid = metadata_valid && !unknown_valid;
+            // Ensure another script's field name is not exposed on this script.
+            const auto &other = checks[(c + 1) % 3];
+            bool foreign_valid = true;
+            entry.instance->get_property_type(script_exports[other.desc->field_offset].name, &foreign_valid);
+            metadata_valid = metadata_valid && !foreign_valid;
         }
         print_line(metadata_valid ? "GODOTCSX_CHECK_SCRIPT_PROPERTIES=PASS" : "GODOTCSX_CHECK_SCRIPT_PROPERTIES=FAIL_METADATA");
         if (!metadata_valid) { memdelete(scripted_player); return false; }
-        bool invalid_valid = true;
-        instance->get_property_type("Unknown", &invalid_valid);
-        bool revert_valid = !invalid_valid;
-        for (int index = 0; index < script_export_count; index++) {
-            Variant reverted;
-            Variant wrong_type = script_exports[index].type == Variant::FLOAT ? Variant(String("wrong-type")) : Variant(1);
-            revert_valid = revert_valid && !instance->set(script_exports[index].name, wrong_type) &&
-                    instance->property_can_revert(script_exports[index].name) &&
-                    instance->property_get_revert(script_exports[index].name, reverted) && reverted == script_exports[index].value;
+
+        // Verify strict wrong-type rejection and default value revert across all 4 types.
+        bool revert_valid = true;
+        for (int c = 0; c < 3; c++) {
+            auto &entry = checks[c];
+            for (int f = 0; f < entry.desc->field_count; f++) {
+                const auto &field = script_exports[entry.desc->field_offset + f];
+                if (field.type == Variant::BOOL) {
+                    revert_valid = revert_valid &&
+                            !entry.instance->set(field.name, Variant(1)) &&
+                            !entry.instance->set(field.name, Variant(0)) &&
+                            !entry.instance->set(field.name, Variant(1.0)) &&
+                            !entry.instance->set(field.name, Variant(String("true")));
+                } else if (field.type == Variant::INT) {
+                    revert_valid = revert_valid &&
+                            !entry.instance->set(field.name, Variant(true)) &&
+                            !entry.instance->set(field.name, Variant(false)) &&
+                            !entry.instance->set(field.name, Variant(1.5)) &&
+                            !entry.instance->set(field.name, Variant(String("1"))) &&
+                            !entry.instance->set(field.name, Variant(int64_t(2147483648LL))) &&
+                            !entry.instance->set(field.name, Variant(int64_t(-2147483649LL)));
+                } else if (field.type == Variant::FLOAT) {
+                    revert_valid = revert_valid &&
+                            !entry.instance->set(field.name, Variant(true)) &&
+                            !entry.instance->set(field.name, Variant(String("wrong-type")));
+                } else if (field.type == Variant::STRING) {
+                    revert_valid = revert_valid &&
+                            !entry.instance->set(field.name, Variant(1)) &&
+                            !entry.instance->set(field.name, Variant(true)) &&
+                            !entry.instance->set(field.name, Variant(1.5));
+                }
+                Variant reverted;
+                revert_valid = revert_valid &&
+                        entry.instance->property_can_revert(field.name) &&
+                        entry.instance->property_get_revert(field.name, reverted) &&
+                        reverted.get_type() == field.type &&
+                        reverted == field.value &&
+                        script_property_matches(entry.node, field, entry.restored[f]);
+            }
         }
         print_line(revert_valid ? "GODOTCSX_CHECK_SCRIPT_REVERT=PASS" : "GODOTCSX_CHECK_SCRIPT_REVERT=FAIL_VALUE");
         if (!revert_valid) { memdelete(scripted_player); return false; }
-        Callable::CallError error;
-        instance->callp("missing_method", nullptr, 0, error);
-        bool call_valid = error.error == Callable::CallError::CALL_ERROR_INVALID_METHOD;
-        instance->callp("_process", nullptr, 0, error);
-        call_valid = call_valid && error.error == Callable::CallError::CALL_ERROR_TOO_FEW_ARGUMENTS;
+
+        bool call_valid = true;
+        for (int c = 0; c < 3; c++) {
+            Callable::CallError error;
+            checks[c].instance->callp("missing_method", nullptr, 0, error);
+            call_valid = call_valid && error.error == Callable::CallError::CALL_ERROR_INVALID_METHOD;
+            checks[c].instance->callp("_process", nullptr, 0, error);
+            call_valid = call_valid && error.error == Callable::CallError::CALL_ERROR_TOO_FEW_ARGUMENTS;
+        }
         print_line(call_valid ? "GODOTCSX_CHECK_SCRIPT_CALL=PASS" : "GODOTCSX_CHECK_SCRIPT_CALL=FAIL_ERROR");
         if (!call_valid) { memdelete(scripted_player); return false; }
-        Node2D *second_owner = memnew(Node2D);
-        second_owner->set_script(csharp_script);
-        bool defaults_valid = csharp_script->instance_has(second_owner);
-        for (const auto &field : script_exports) {
-            defaults_valid = defaults_valid && script_property_matches(second_owner, field, field.value);
+
+        // Cross-base mismatch attachment must be rejected before allocating any managed instance.
+        const int creates_before_mismatch = GodotCSXScript::create_call_count;
+        bool mismatch_rejected = true;
+        {
+            Node2D *wrong_for_hud = memnew(Node2D);
+            wrong_for_hud->set_script(checks[1].script);
+            mismatch_rejected = mismatch_rejected && !wrong_for_hud->get_script_instance() && !checks[1].script->instance_has(wrong_for_hud);
+            memdelete(wrong_for_hud);
+
+            Node *plain_for_hud = memnew(Node);
+            plain_for_hud->set_script(checks[1].script);
+            mismatch_rejected = mismatch_rejected && !plain_for_hud->get_script_instance() && !checks[1].script->instance_has(plain_for_hud);
+            memdelete(plain_for_hud);
+
+            Node *plain_for_player = memnew(Node);
+            plain_for_player->set_script(checks[0].script);
+            mismatch_rejected = mismatch_rejected && !plain_for_player->get_script_instance() && !checks[0].script->instance_has(plain_for_player);
+            memdelete(plain_for_player);
+
+            Control *control_for_player = memnew(Control);
+            control_for_player->set_script(checks[0].script);
+            mismatch_rejected = mismatch_rejected && !control_for_player->get_script_instance() && !checks[0].script->instance_has(control_for_player);
+            memdelete(control_for_player);
         }
-        print_line(defaults_valid ? "GODOTCSX_CHECK_SCRIPT_GET=PASS" : "GODOTCSX_CHECK_SCRIPT_GET=FAIL_DEFAULT");
-        bool independent = defaults_valid;
-        Variant altered[script_export_count];
-        for (int index = 0; index < script_export_count; index++) {
-            const auto &field = script_exports[index];
-            bool second_set_valid = false;
-            if (field.type == Variant::FLOAT) {
-                const double probe = 721.5 + index;
-                altered[index] = double(field.value) == probe ? -probe : probe;
-            } else {
-                altered[index] = String(field.value) + "-second-owner-" + itos(index);
+        mismatch_rejected = mismatch_rejected && (GodotCSXScript::create_call_count == creates_before_mismatch);
+        print_line(mismatch_rejected ? "GODOTCSX_CHECK_BASE_TYPE_MISMATCH=PASS" : "GODOTCSX_CHECK_BASE_TYPE_MISMATCH=FAIL");
+        if (!mismatch_rejected) { memdelete(scripted_player); return false; }
+
+        // Per-script second instance defaults, INT32_MIN/INT32_MAX bit-exact round-trip, isolation, and release.
+        bool defaults_valid = true;
+        bool int_boundary_valid = true;
+        int int_boundary_count = 0;
+        bool independent = true;
+        for (int c = 0; c < 3; c++) {
+            auto &entry = checks[c];
+            Node *second_owner = nullptr;
+            if (String(entry.expected_base) == "Node2D") second_owner = memnew(Node2D);
+            else if (String(entry.expected_base) == "Control") second_owner = memnew(Control);
+            else second_owner = memnew(Node);
+
+            second_owner->set_script(entry.script);
+            defaults_valid = defaults_valid && entry.script->instance_has(second_owner);
+            for (int f = 0; f < entry.desc->field_count; f++) {
+                const auto &field = script_exports[entry.desc->field_offset + f];
+                defaults_valid = defaults_valid && script_property_matches(second_owner, field, field.value);
             }
-            second_owner->set(field.name, altered[index], &second_set_valid);
-            independent = independent && second_set_valid && script_property_matches(second_owner, field, altered[index]) &&
-                    script_property_matches(scripted_player, field, restored[index]);
+
+            Vector<Variant> altered;
+            altered.resize(entry.desc->field_count);
+            for (int f = 0; f < entry.desc->field_count; f++) {
+                const auto &field = script_exports[entry.desc->field_offset + f];
+                bool set_ok = false;
+                if (field.type == Variant::INT) {
+                    const Variant min_val = Variant(int64_t(INT32_MIN));
+                    const Variant max_val = Variant(int64_t(INT32_MAX));
+                    bool min_ok = false;
+                    second_owner->set(field.name, min_val, &min_ok);
+                    int_boundary_valid = int_boundary_valid && min_ok &&
+                            script_property_matches(second_owner, field, min_val) &&
+                            script_property_matches(entry.node, field, entry.restored[f]);
+                    bool max_ok = false;
+                    second_owner->set(field.name, max_val, &max_ok);
+                    int_boundary_valid = int_boundary_valid && max_ok &&
+                            script_property_matches(second_owner, field, max_val) &&
+                            script_property_matches(entry.node, field, entry.restored[f]);
+                    int_boundary_count++;
+
+                    altered.write[f] = Variant(int64_t(9001 + c * 10 + f));
+                    second_owner->set(field.name, altered[f], &set_ok);
+                } else if (field.type == Variant::BOOL) {
+                    altered.write[f] = Variant(!bool(field.value));
+                    second_owner->set(field.name, altered[f], &set_ok);
+                } else if (field.type == Variant::FLOAT) {
+                    const double probe = 721.5 + c * 10 + f;
+                    altered.write[f] = double(field.value) == probe ? -probe : probe;
+                    second_owner->set(field.name, altered[f], &set_ok);
+                } else {
+                    altered.write[f] = String(field.value) + "-second-owner-" + itos(c) + "-" + itos(f);
+                    second_owner->set(field.name, altered[f], &set_ok);
+                }
+                independent = independent && set_ok &&
+                        script_property_matches(second_owner, field, altered[f]) &&
+                        script_property_matches(entry.node, field, entry.restored[f]);
+            }
+            for (int f = 0; f < entry.desc->field_count; f++) {
+                const auto &field = script_exports[entry.desc->field_offset + f];
+                independent = independent && script_property_matches(second_owner, field, altered[f]);
+            }
+            second_owner->set_script(Variant());
+            independent = independent && !second_owner->get_script_instance();
+            memdelete(second_owner);
+            for (int f = 0; f < entry.desc->field_count; f++) {
+                const auto &field = script_exports[entry.desc->field_offset + f];
+                independent = independent && script_property_matches(entry.node, field, entry.restored[f]);
+            }
         }
-        for (int index = 0; index < script_export_count; index++) {
-            independent = independent && script_property_matches(second_owner, script_exports[index], altered[index]);
-        }
-        print_line(independent ? "GODOTCSX_CHECK_SCRIPT_SET=PASS" : "GODOTCSX_CHECK_SCRIPT_SET=FAIL_WRITE_OR_ISOLATION");
-        second_owner->set_script(Variant());
-        independent = independent && !second_owner->get_script_instance();
-        memdelete(second_owner);
-        for (int index = 0; index < script_export_count; index++) {
-            independent = independent && script_property_matches(scripted_player, script_exports[index], restored[index]);
-        }
-        if (!independent || GodotCSXScript::create_call_count < 2 || GodotCSXScript::set_call_count < 2 ||
-                GodotCSXScript::get_call_count < 4 || GodotCSXScript::free_call_count < 1) {
+        int_boundary_valid = int_boundary_valid && int_boundary_count >= 2;
+        print_line(defaults_valid ? "GODOTCSX_CHECK_SCRIPT_GET=PASS" : "GODOTCSX_CHECK_SCRIPT_GET=FAIL_DEFAULT");
+        print_line(int_boundary_valid ? "GODOTCSX_CHECK_INT_BOUNDARY=PASS" : "GODOTCSX_CHECK_INT_BOUNDARY=FAIL");
+        print_line((defaults_valid && independent) ? "GODOTCSX_CHECK_SCRIPT_SET=PASS" : "GODOTCSX_CHECK_SCRIPT_SET=FAIL_WRITE_OR_ISOLATION");
+        print_line((defaults_valid && int_boundary_valid && independent) ? "GODOTCSX_CHECK_MULTI_SCRIPT_ISOLATION=PASS" : "GODOTCSX_CHECK_MULTI_SCRIPT_ISOLATION=FAIL");
+
+        if (!defaults_valid || !int_boundary_valid || !independent ||
+                GodotCSXScript::create_call_count < 6 || GodotCSXScript::set_call_count < 12 ||
+                GodotCSXScript::get_call_count < 24 || GodotCSXScript::call_call_count < 6 ||
+                GodotCSXScript::free_call_count < 3) {
             memdelete(scripted_player);
             print_line("GODOTCSX_CHECK_SCRIPT_LIFETIME=FAIL_STATE");
             return false;

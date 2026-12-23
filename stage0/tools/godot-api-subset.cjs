@@ -38,6 +38,10 @@ const requestedMethods = [
   ['ResourceLoader', 'load'],
   ['ClassDB', 'instantiate'],
   ['Object', 'add_user_signal'],
+  ['Control', 'get_size'],
+  ['Control', 'set_size'],
+  ['CanvasItem', 'is_visible_in_tree'],
+  ['CanvasItem', 'set_visible'],
 ];
 
 function readOption(name) {

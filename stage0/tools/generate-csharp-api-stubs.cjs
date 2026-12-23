@@ -705,7 +705,7 @@ ${delegateInitializers}
 ${methods.map(methodAdapter).join('\n\n')}
     }
 
-${[['Object', 'GodotObject', null], ['Node', 'Node', 'GodotObject'], ['Node2D', 'Node2D', 'Node'], ['ResourceLoader', 'ResourceLoader', 'GodotObject'], ['ClassDB', 'ClassDB', 'GodotObject']].map(([className, name, baseName]) => wrapperSource(className, name, baseName)).join('\n\n')}
+${[['Object', 'GodotObject', null], ['Node', 'Node', 'GodotObject'], ['CanvasItem', 'CanvasItem', 'Node'], ['Node2D', 'Node2D', 'CanvasItem'], ['Control', 'Control', 'CanvasItem'], ['ResourceLoader', 'ResourceLoader', 'GodotObject'], ['ClassDB', 'ClassDB', 'GodotObject']].map(([className, name, baseName]) => wrapperSource(className, name, baseName)).join('\n\n')}
 
     public class Resource : GodotObject, IDisposable
     {

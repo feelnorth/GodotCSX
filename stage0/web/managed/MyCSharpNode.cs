@@ -26,8 +26,8 @@ internal sealed class MyCSharpNode : ScriptInstance
     public override void _Ready()
     {
         if (!_initialized || _ready || !IsInsideTree() || GetName() != "CSharpScriptPlayer" ||
-            TravelRate != 333.25f || Tag != "plugin-中文-🎮")
-            throw new InvalidOperationException($"Script lifecycle state is invalid. initialized={_initialized}, ready={_ready}, insideTree={IsInsideTree()}, name={GetName()}, speed={TravelRate}, tag={Tag}");
+            GetChildCount() != 2 || TravelRate != 333.25f || Tag != "plugin-中文-🎮")
+            throw new InvalidOperationException($"Script lifecycle state is invalid. initialized={_initialized}, ready={_ready}, insideTree={IsInsideTree()}, name={GetName()}, childCount={GetChildCount()}, speed={TravelRate}, tag={Tag}");
         _ready = true;
         Console.WriteLine("GODOTCSX_CHECK_CSHARP_NODE_INSTANTIATE=PASS");
     }

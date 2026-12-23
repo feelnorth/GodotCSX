@@ -1,8 +1,24 @@
 [gd_scene format=3 uid="uid://v2nvhd8dh41i"]
 
 [ext_resource type="Script" path="res://managed/MyCSharpNode.cs" id="1_phhgx"]
+[ext_resource type="Script" path="res://managed/HudPanelNode.cs" id="2_hudpn"]
+[ext_resource type="Script" path="res://managed/GameStateNode.cs" id="3_gmst8"]
 
 [node name="CSharpScriptPlayer" type="Node2D" unique_id=968024629]
 script = ExtResource("1_phhgx")
 TravelRate = 333.25
 Tag = "plugin-中文-🎮"
+
+[node name="HudPanel" type="Control" parent="." unique_id=1958832863]
+layout_mode = 3
+anchors_preset = 0
+script = ExtResource("2_hudpn")
+ScoreLimit = 2048
+ShowBanner = true
+Title = "HUD-计分板-🏆"
+
+[node name="GameState" type="Node" parent="." unique_id=327048811]
+script = ExtResource("3_gmst8")
+MaxLives = -7
+HardMode = false
+TimeScale = 1.75

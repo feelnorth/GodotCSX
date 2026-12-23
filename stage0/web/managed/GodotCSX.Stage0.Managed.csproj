@@ -17,7 +17,8 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="$(Stage0ProgramSource)" />
-    <Compile Include="$(Stage0BusinessSource)" />
+    <Compile Include="$([MSBuild]::Unescape($(Stage0BusinessSources)))" Condition="'$(Stage0BusinessSources)' != ''" />
+    <Compile Include="$(Stage0BusinessSource)" Condition="'$(Stage0BusinessSources)' == '' and '$(Stage0BusinessSource)' != ''" />
     <Compile Include="$(Stage0ScriptInstanceSource)" />
     <Compile Include="$(Stage0HotReloadBridgeSource)" Condition="'$(Stage0AotStrip)' != 'true'" />
     <Compile Include="$(Stage0GodotApiSource)" />

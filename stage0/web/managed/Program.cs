@@ -14,7 +14,6 @@ public static class Program
     [System.Diagnostics.CodeAnalysis.DynamicDependency(
         System.Diagnostics.CodeAnalysis.DynamicallyAccessedMemberTypes.All,
         typeof(Stage0Exports))]
-    [System.Diagnostics.CodeAnalysis.DynamicDependency(System.Diagnostics.CodeAnalysis.DynamicallyAccessedMemberTypes.All, typeof(GodotCSX.Stage0.MyCSharpNode))]
     public static void Main()
     {
     }
@@ -199,7 +198,19 @@ public static class Stage0Exports
     private static ulong _benchmarkChecksum;
     private static long _interpreterChecksum;
     public static bool BenchmarkEnabled { get; private set; }
-    private static readonly Dictionary<nint, GodotCSX.Stage0.MyCSharpNode> ScriptInstances = new();
+    private readonly struct ManagedScriptEntry
+    {
+        public readonly int ScriptId;
+        public readonly Godot.NodeScript Instance;
+
+        public ManagedScriptEntry(int scriptId, Godot.NodeScript instance)
+        {
+            ScriptId = scriptId;
+            Instance = instance;
+        }
+    }
+
+    private static readonly Dictionary<nint, ManagedScriptEntry> ScriptInstances = new();
 
     public static unsafe void GetEntryPoints(nint tablePointer)
     {
@@ -210,9 +221,9 @@ public static class Stage0Exports
         entries[3] = (nint)(delegate* unmanaged[Cdecl]<void>)&OnTimerTimeout;
         entries[4] = (nint)(delegate* unmanaged[Cdecl]<nint, int, void>)&RunHotReload;
         entries[5] = (nint)(delegate* unmanaged[Cdecl]<void>)&RunEhBenchmark;
-        entries[6] = (nint)(delegate* unmanaged[Cdecl]<nint, nint>)&CreateScriptInstance;
-        entries[7] = (nint)(delegate* unmanaged[Cdecl]<nint, int, double, byte*, int, byte>)&SetScriptProperty;
-        entries[8] = (nint)(delegate* unmanaged[Cdecl]<nint, int, double*, byte*, int, int>)&GetScriptProperty;
+        entries[6] = (nint)(delegate* unmanaged[Cdecl]<int, nint, nint>)&CreateScriptInstance;
+        entries[7] = (nint)(delegate* unmanaged[Cdecl]<nint, int, int, long, double, byte*, int, byte>)&SetScriptProperty;
+        entries[8] = (nint)(delegate* unmanaged[Cdecl]<nint, int, int*, long*, double*, byte*, int, int>)&GetScriptProperty;
         entries[9] = (nint)(delegate* unmanaged[Cdecl]<nint, int, byte, void>)&NotifyScriptInstance;
         entries[10] = (nint)(delegate* unmanaged[Cdecl]<nint, void>)&FreeScriptInstance;
         entries[11] = (nint)(delegate* unmanaged[Cdecl]<nint, int, double, byte>)&CallScriptInstance;
@@ -289,36 +300,37 @@ public static class Stage0Exports
     }
 
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
-    public static nint CreateScriptInstance(nint owner)
+    public static nint CreateScriptInstance(int scriptId, nint owner)
     {
         try
         {
-            var instance = new GodotCSX.Stage0.MyCSharpNode(owner);
+            Godot.NodeScript? instance = GodotCSX.Stage0.ScriptExports.Create(scriptId, owner);
+            if (instance == null) return 0;
             nint handle = (nint)GCHandle.Alloc(instance);
-            ScriptInstances.Add(handle, instance);
+            ScriptInstances.Add(handle, new ManagedScriptEntry(scriptId, instance));
             return handle;
         }
         catch (Exception error) { Console.Error.WriteLine($"GODOTCSX_SCRIPT_CREATE=FAIL {error}"); return 0; }
     }
 
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
-    public static unsafe byte SetScriptProperty(nint data, int property, double number, byte* text, int length)
+    public static unsafe byte SetScriptProperty(nint data, int property, int valueKind, long intValue, double floatValue, byte* text, int length)
     {
         try
         {
-            if (!ScriptInstances.TryGetValue(data, out var instance)) return 0;
-            return GodotCSX.Stage0.ScriptExports.Set(instance, property, number, text, length);
+            if (!ScriptInstances.TryGetValue(data, out var entry)) return 0;
+            return GodotCSX.Stage0.ScriptExports.Set(entry.ScriptId, entry.Instance, property, valueKind, intValue, floatValue, text, length);
         }
         catch (Exception error) { Console.Error.WriteLine($"GODOTCSX_SCRIPT_SET=FAIL {error}"); return 0; }
     }
 
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
-    public static unsafe int GetScriptProperty(nint data, int property, double* number, byte* text, int capacity)
+    public static unsafe int GetScriptProperty(nint data, int property, int* valueKind, long* intValue, double* floatValue, byte* text, int capacity)
     {
         try
         {
-            if (!ScriptInstances.TryGetValue(data, out var instance)) return -1;
-            return GodotCSX.Stage0.ScriptExports.Get(instance, property, number, text, capacity);
+            if (!ScriptInstances.TryGetValue(data, out var entry)) return -1;
+            return GodotCSX.Stage0.ScriptExports.Get(entry.ScriptId, entry.Instance, property, valueKind, intValue, floatValue, text, capacity);
         }
         catch (Exception error) { Console.Error.WriteLine($"GODOTCSX_SCRIPT_GET=FAIL {error}"); return -1; }
     }
@@ -328,8 +340,15 @@ public static class Stage0Exports
     {
         try
         {
-            if (!ScriptInstances.TryGetValue(data, out var instance)) return 0;
-            switch (method) { case 0: instance._Init(); break; case 1: instance._Ready(); break; case 2: instance._Process(argument); break; case 3: instance._Notification((int)argument); break; default: return 0; }
+            if (!ScriptInstances.TryGetValue(data, out var entry)) return 0;
+            switch (method)
+            {
+                case 0: entry.Instance._Init(); break;
+                case 1: entry.Instance._Ready(); break;
+                case 2: entry.Instance._Process(argument); break;
+                case 3: entry.Instance._Notification((int)argument); break;
+                default: return 0;
+            }
             return 1;
         }
         catch (Exception error) { Console.Error.WriteLine($"GODOTCSX_SCRIPT_CALL=FAIL {error}"); return 0; }
@@ -338,7 +357,7 @@ public static class Stage0Exports
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
     public static void NotifyScriptInstance(nint data, int notification, byte reversed)
     {
-        try { if (ScriptInstances.TryGetValue(data, out var instance)) instance._Notification(notification); }
+        try { if (ScriptInstances.TryGetValue(data, out var entry)) entry.Instance._Notification(notification); }
         catch (Exception error) { Console.Error.WriteLine($"GODOTCSX_SCRIPT_NOTIFICATION=FAIL {error}"); }
     }
 

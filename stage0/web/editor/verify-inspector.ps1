@@ -9,11 +9,10 @@ param(
 $ErrorActionPreference = "Stop"
 if (-not $GodotEditor) { throw "Pass -GodotEditor with standard Godot 4.6.2." }
 $web = Split-Path $PSScriptRoot
-if (-not $OutputRoot) { $OutputRoot = Join-Path $web "../../.generated-checks/work-orders/stage1/stage1-004/inspector" }
+if (-not $OutputRoot) { $OutputRoot = Join-Path $web "../../.generated-checks/work-orders/stage1/stage1-006/inspector" }
 $run = Join-Path ([IO.Path]::GetFullPath($OutputRoot)) ("editor-" + [guid]::NewGuid().ToString("N"))
 $project = (New-Item -ItemType Directory -Path "$run/editor" -Force).FullName
-New-Item -ItemType Directory -Path "$project/addons/verification","$project/managed" -Force | Out-Null
-New-Item -ItemType Directory -Path "$project/scenes" -Force | Out-Null
+New-Item -ItemType Directory -Path "$project/addons/verification","$project/managed","$project/scenes" -Force | Out-Null
 foreach ($file in @("main.gd", "main.tscn", "global_script_class_cache.cfg")) {
     Copy-Item -LiteralPath "$web/project/$file" -Destination "$project/$file"
 }
@@ -22,6 +21,7 @@ $addon = "$project/addons/godotcsx"
 New-Item -ItemType Directory -Path $addon -Force | Out-Null
 Copy-Item -Path "$PSScriptRoot/addons/godotcsx/*.gd","$PSScriptRoot/addons/godotcsx/plugin.cfg" -Destination $addon
 Copy-Item -LiteralPath "$PSScriptRoot/verify_plugin.gd" -Destination "$project/addons/verification/probe.gd"
+
 if (-not $BusinessSource) { $BusinessSource = "$web/managed/MyCSharpNode.cs" }
 $businessSourcePath = (Resolve-Path -LiteralPath $BusinessSource).Path
 $sourceText = [IO.File]::ReadAllText($businessSourcePath)
@@ -29,10 +29,15 @@ if ($RateField -ne "TravelRate") { $sourceText = $sourceText.Replace("TravelRate
 if ($RateDefault -ne 100.0) { $sourceText = $sourceText.Replace("100f", ($RateDefault.ToString([Globalization.CultureInfo]::InvariantCulture) + "f")) }
 $isolatedSource = "$project/managed/MyCSharpNode.cs"
 [IO.File]::WriteAllText($isolatedSource, $sourceText, (New-Object Text.UTF8Encoding($false)))
+
+foreach ($extraScript in @("HudPanelNode.cs", "GameStateNode.cs")) {
+    Copy-Item -LiteralPath (Join-Path $web "managed/$extraScript") -Destination (Join-Path $project "managed/$extraScript") -Force
+}
+
 $generator = Join-Path $PSScriptRoot "addons/godotcsx/export-generator/ExportGenerator.csproj"
 $metadataOutput = Join-Path $run "generated"
 $dotnet = if ($env:DOTNET_ROOT) { Join-Path $env:DOTNET_ROOT "dotnet.exe" } else { (Get-Command dotnet).Source }
-& $dotnet run --project $generator "-p:BaseIntermediateOutputPath=$run/generator-obj/" -- $isolatedSource $metadataOutput *> "$run/generator.log"
+& $dotnet run --project $generator "-p:BaseIntermediateOutputPath=$run/generator-obj/" -- --root $project --output $metadataOutput "$project/managed" *> "$run/generator.log"
 if ($LASTEXITCODE -ne 0) { throw "Roslyn generation failed. See $run/generator.log" }
 Copy-Item -LiteralPath "$metadataOutput/script-exports.json" -Destination "$project/script-exports.json"
 $plugin = "[plugin]`nname=`"Inspector check`"`ndescription=`"GodotCSX Inspector verification`"`nauthor=`"GodotCSX`"`nversion=`"1`"`nscript=`"probe.gd`"`n"
@@ -42,7 +47,16 @@ $projectSettings = [IO.File]::ReadAllText("$project/project.godot")
 $projectSettings = $projectSettings -replace 'run/main_scene="[^"]+"','run/main_scene="res://main.tscn"'
 $projectSettings += "`n[editor_plugins]`nenabled=PackedStringArray(`"res://addons/godotcsx/plugin.cfg`", `"res://addons/verification/plugin.cfg`")`n"
 [IO.File]::WriteAllText("$project/project.godot",$projectSettings,(New-Object Text.UTF8Encoding($false)))
-[IO.File]::WriteAllText("$project/editor_scene.tscn","[gd_scene format=3]`n`n[node name=`"CSharpScriptPlayer`" type=`"Node2D`"]`n",[Text.Encoding]::ASCII)
+$initialScene = @"
+[gd_scene format=3]
+
+[node name="CSharpScriptPlayer" type="Node2D"]
+
+[node name="HudPanel" type="Control" parent="."]
+
+[node name="GameState" type="Node" parent="."]
+"@
+[IO.File]::WriteAllText("$project/editor_scene.tscn", $initialScene.Replace("`r`n", "`n") + "`n", [Text.Encoding]::ASCII)
 $env:UseSharedCompilation = "false"
 $env:MSBUILDDISABLENODEREUSE = "1"
 $env:DOTNET_CLI_USE_MSBUILD_SERVER = "0"

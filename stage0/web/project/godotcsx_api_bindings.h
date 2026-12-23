@@ -36,7 +36,11 @@ enum GodotCSXApiMethod {
     GODOTCSX_METHOD_RESOURCELOADER_LOAD = 31,
     GODOTCSX_METHOD_CLASSDB_INSTANTIATE = 32,
     GODOTCSX_METHOD_OBJECT_ADD_USER_SIGNAL = 33,
-    GODOTCSX_METHOD_COUNT = 34
+    GODOTCSX_METHOD_CONTROL_GET_SIZE = 34,
+    GODOTCSX_METHOD_CONTROL_SET_SIZE = 35,
+    GODOTCSX_METHOD_CANVASITEM_IS_VISIBLE_IN_TREE = 36,
+    GODOTCSX_METHOD_CANVASITEM_SET_VISIBLE = 37,
+    GODOTCSX_METHOD_COUNT = 38
 };
 
 // Obtain these registration functions through GDExtension::get_interface_function:
@@ -122,6 +126,14 @@ static constexpr GodotCSXApiMethodDescription GODOTCSX_API_METHODS[] = {
     {"ClassDB", "instantiate", 2760726917u, 32u, false},
     // Object.add_user_signal: object_method_bind_ptrcall
     {"Object", "add_user_signal", 85656714u, 33u, false},
+    // Control.get_size: object_method_bind_ptrcall
+    {"Control", "get_size", 3341600327u, 34u, false},
+    // Control.set_size: object_method_bind_ptrcall
+    {"Control", "set_size", 2436320129u, 35u, false},
+    // CanvasItem.is_visible_in_tree: object_method_bind_ptrcall
+    {"CanvasItem", "is_visible_in_tree", 36873697u, 36u, false},
+    // CanvasItem.set_visible: object_method_bind_ptrcall
+    {"CanvasItem", "set_visible", 2586408642u, 37u, false},
 };
 
 static_assert(sizeof(GODOTCSX_API_METHODS) / sizeof(GODOTCSX_API_METHODS[0]) == GODOTCSX_METHOD_COUNT,

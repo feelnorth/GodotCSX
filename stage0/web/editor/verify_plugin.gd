@@ -1,7 +1,6 @@
 @tool
 extends EditorPlugin
 
-const SOURCE := "res://managed/MyCSharpNode.cs"
 const SCENE := "res://editor_scene.tscn"
 var metadata: Dictionary
 
@@ -23,66 +22,158 @@ func _fail(reason: String) -> void:
     push_error("GODOTCSX_INSPECTOR=FAIL " + reason)
     get_tree().quit(1)
 
+func _typed_value(kind: String, raw_value: Variant) -> Variant:
+    match kind:
+        "int":
+            return int(raw_value)
+        "bool":
+            return bool(raw_value)
+        "float":
+            return float(raw_value)
+        "string":
+            return String(raw_value)
+        _:
+            return null
+
+func _expected_control(kind: String) -> String:
+    match kind:
+        "int":
+            return "EditorPropertyInteger"
+        "bool":
+            return "EditorPropertyCheck"
+        "float":
+            return "EditorPropertyFloat"
+        "string":
+            return "EditorPropertyText"
+        _:
+            return ""
+
+func _target_override(res_path: String, field: Dictionary) -> Variant:
+    var fname := String(field.name)
+    var kind := String(field.kind)
+    if res_path == "res://managed/MyCSharpNode.cs":
+        if kind == "float":
+            return 333.25
+        if fname == "Tag":
+            return "plugin-中文-🎮"
+    elif res_path == "res://managed/HudPanelNode.cs":
+        if fname == "ScoreLimit":
+            return 2048
+        if fname == "ShowBanner":
+            return true
+        if fname == "Title":
+            return "HUD-计分板-🏆"
+    elif res_path == "res://managed/GameStateNode.cs":
+        if fname == "MaxLives":
+            return -7
+        if fname == "HardMode":
+            return false
+        if fname == "TimeScale":
+            return 1.75
+    return null
+
 func _verify(root: Node) -> void:
     metadata = JSON.parse_string(FileAccess.get_file_as_string("res://script-exports.json"))
-    if not metadata is Dictionary or metadata.get("fields", []).is_empty():
-        return _fail("Missing C# export metadata")
+    if not metadata is Dictionary or int(metadata.get("schema", 0)) != 2 or not metadata.get("scripts") is Array:
+        return _fail("Missing or invalid schema=2 C# export metadata")
+    var scripts_by_path := {}
+    for entry in metadata.scripts:
+        scripts_by_path[String(entry.resPath)] = entry
+
+    var targets := [
+        { "node": root, "name": "CSharpScriptPlayer", "base": "Node2D", "source": "res://managed/MyCSharpNode.cs" },
+        { "node": root.get_node_or_null(NodePath("HudPanel")), "name": "HudPanel", "base": "Control", "source": "res://managed/HudPanelNode.cs" },
+        { "node": root.get_node_or_null(NodePath("GameState")), "name": "GameState", "base": "Node", "source": "res://managed/GameStateNode.cs" },
+    ]
+
     var save := "save" in OS.get_cmdline_user_args()
     var inspector := EditorInterface.get_inspector()
-    EditorInterface.edit_node(root)
-    for frame in range(40):
-        await get_tree().process_frame
-        if inspector.get_edited_object() == root and _field(&"script") != null:
-            break
-    var slot := _field(&"script")
-    if inspector.get_edited_object() != root or not slot:
-        return _fail("No script property on the selected node")
+    var total_fields := 0
+
+    for target in targets:
+        var node: Node = target.node
+        var source: String = target.source
+        if node == null:
+            return _fail("Missing scene node " + target.name)
+        if not scripts_by_path.has(source):
+            return _fail("Missing script metadata for " + source)
+        var entry: Dictionary = scripts_by_path[source]
+        if String(entry.baseType) != target.base:
+            return _fail("Unexpected baseType for %s: %s" % [source, entry.baseType])
+
+        EditorInterface.edit_node(node)
+        for frame in range(40):
+            await get_tree().process_frame
+            if inspector.get_edited_object() == node and _field(&"script") != null:
+                break
+        var slot := _field(&"script")
+        if inspector.get_edited_object() != node or not slot:
+            return _fail("No script property on " + target.name)
+
+        if save:
+            if node.get_script() != null:
+                return _fail("Expected a bare node before attaching script: " + target.name)
+            var script := ResourceLoader.load(source, "Script") as Script
+            if not script:
+                return _fail("Cannot load " + source)
+            slot.emit_changed(&"script", script)
+
+        var editors := {}
+        for frame in range(40):
+            await get_tree().process_frame
+            var ready := true
+            for field in entry.fields:
+                editors[field.name] = _field(StringName(field.name))
+                ready = ready and editors[field.name] != null
+            if ready:
+                break
+
+        var actual: Script = node.get_script()
+        if not actual or actual.resource_path != source:
+            return _fail("Wrong script resource on %s: %s" % [target.name, str(actual)])
+
+        var values := {}
+        for field in entry.fields:
+            var fname := String(field.name)
+            var kind := String(field.kind)
+            if not editors.get(fname):
+                return _fail("Missing Inspector field %s.%s" % [target.name, fname])
+            var expected_ctrl := _expected_control(kind)
+            if editors[fname].get_class() != expected_ctrl:
+                return _fail("Wrong Inspector control for %s.%s: got %s expected %s" % [target.name, fname, editors[fname].get_class(), expected_ctrl])
+            var current_val = node.get(fname)
+            print("GODOTCSX_INSPECTOR_CONTROL=", target.name, ".", fname, " ", expected_ctrl, " value=", current_val)
+            var default_val = _typed_value(kind, field.value)
+            if save and (typeof(current_val) != typeof(default_val) or current_val != default_val):
+                return _fail("Default mismatch for %s.%s: got %s expected %s" % [target.name, fname, str(current_val), str(default_val)])
+            var desired = _target_override(source, field)
+            if desired == null:
+                return _fail("No target override configured for %s.%s" % [target.name, fname])
+            values[fname] = desired
+            total_fields += 1
+
+        if save:
+            for field in entry.fields:
+                var fname := String(field.name)
+                editors[fname].emit_changed(StringName(fname), values[fname])
+            await get_tree().process_frame
+
+        for field in entry.fields:
+            var fname := String(field.name)
+            var after_val = node.get(fname)
+            if typeof(after_val) != typeof(values[fname]) or after_val != values[fname]:
+                return _fail("Wrong property value for %s.%s: got %s (%d) expected %s (%d)" % [target.name, fname, str(after_val), typeof(after_val), str(values[fname]), typeof(values[fname])])
+
+        print("GODOTCSX_INSPECTOR_SCRIPT=", target.name, " ", actual.resource_path, " type=", actual.get_class(), " base=", entry.baseType)
+        print("GODOTCSX_INSPECTOR_FIELDS=", target.name, " ", editors.keys())
+
     if save:
-        if root.get_script() != null:
-            return _fail("Expected a bare Node2D")
-        var script := ResourceLoader.load(SOURCE, "Script") as Script
-        if not script:
-            return _fail("Cannot load " + SOURCE)
-        slot.emit_changed(&"script", script)
-    var editors := {}
-    for frame in range(40):
-        await get_tree().process_frame
-        var ready := true
-        for field in metadata.fields:
-            editors[field.name] = _field(StringName(field.name))
-            ready = ready and editors[field.name] != null
-        if ready:
-            break
-    var actual: Script = root.get_script()
-    if not actual or actual.resource_path != SOURCE:
-        return _fail("Wrong script resource")
-    var values := {}
-    for field in metadata.fields:
-        if not editors.get(field.name):
-            return _fail("Missing Inspector field " + field.name)
-        var expected_control := "EditorPropertyFloat" if field.kind == "float" else "EditorPropertyText"
-        if editors[field.name].get_class() != expected_control:
-            return _fail("Wrong Inspector control for " + field.name)
-        print("GODOTCSX_INSPECTOR_CONTROL=", field.name, " ", expected_control, " value=", root.get(field.name))
-        var expected: Variant = field.value
-        if save and root.get(field.name) != expected:
-            return _fail("Default mismatch for " + field.name)
-        if field.kind == "float":
-            expected = 333.25
-        elif field.kind == "string":
-            expected = "plugin-中文-🎮"
-        values[field.name] = expected
-    if save:
-        for field in metadata.fields:
-            editors[field.name].emit_changed(StringName(field.name), values[field.name])
         await get_tree().process_frame
         EditorInterface.save_scene_as(SCENE, false)
-        if not FileAccess.get_file_as_string(SCENE).contains(SOURCE):
-            return _fail("Saved scene is missing the C# script reference")
-    for field in metadata.fields:
-        if root.get(field.name) != values[field.name]:
-            return _fail("Wrong property value for " + field.name)
-    print("GODOTCSX_INSPECTOR_SCRIPT=", actual.resource_path, " type=", actual.get_class())
-    print("GODOTCSX_INSPECTOR_FIELDS=", editors.keys())
-    print("GODOTCSX_INSPECTOR_", "SAVE" if save else "REOPEN", "=PASS fields=", metadata.fields.size())
+        var saved_text := FileAccess.get_file_as_string(SCENE)
+        for target in targets:
+            if not saved_text.contains(target.source):
+                return _fail("Saved scene is missing script reference: " + target.source)
+
+    print("GODOTCSX_INSPECTOR_", "SAVE" if save else "REOPEN", "=PASS scripts=", targets.size(), " fields=", total_fields)
     get_tree().quit(0)
