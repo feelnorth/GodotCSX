@@ -1,89 +1,351 @@
 'use strict';
 
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const zlib = require('node:zlib');
+const { unpackPck, assertPckStripPolicy } = require('../web/editor/pck-tools.cjs');
 
-if (!process.argv[2] || !process.argv[3]) {
-  throw new Error('Usage: node build-wechat-minigame.cjs <web-output> <package-output>');
-}
-const sourceDirectory = path.resolve(process.argv[2]);
-const packageDirectory = path.resolve(process.argv[3]);
-const workspace = path.resolve(__dirname, '..', '..');
-const appId = process.env.GODOTCSX_WECHAT_APP_ID || 'touristappid';
-const relativeOutput = path.relative(workspace, packageDirectory);
-if (!relativeOutput || relativeOutput.startsWith('..') || path.isAbsolute(relativeOutput)) {
-  throw new Error('Place the generated mini-game package in a subdirectory of this repository.');
-}
-const requiredInputs = ['godot.wasm', 'godot.wasm.br', 'godot.pck', 'godot.js'];
-for (const name of requiredInputs) {
-  if (!fs.statSync(path.join(sourceDirectory, name)).isFile()) throw new Error(`Missing Web export input: ${name}`);
-}
-if (fs.existsSync(packageDirectory)) {
-  const previousManifest = path.join(packageDirectory, 'package-manifest.json');
-  if (!fs.existsSync(previousManifest)) throw new Error('The output directory already exists without a generated package manifest.');
-  const resolvedOutput = fs.realpathSync(packageDirectory);
-  const resolvedWorkspace = fs.realpathSync(workspace);
-  const checkedRelative = path.relative(resolvedWorkspace, resolvedOutput);
-  if (!checkedRelative || checkedRelative.startsWith('..') || path.isAbsolute(checkedRelative)) {
-    throw new Error('The resolved output directory is outside this repository.');
-  }
-  fs.rmSync(resolvedOutput, { recursive: true });
-}
-for (const directory of ['code', 'subpackage/godot', 'subpackage/assets']) {
-  fs.mkdirSync(path.join(packageDirectory, directory), { recursive: true });
-}
-for (const name of ['godot', 'assets']) {
-  fs.writeFileSync(path.join(packageDirectory, 'subpackage', name, 'game.js'), "'use strict';\n");
-}
-for (const name of ['game.js', 'index.js', 'game.json', 'project.config.json', 'README.md']) {
-  fs.copyFileSync(path.join(__dirname, name), path.join(packageDirectory, name));
-}
-fs.copyFileSync(path.join(__dirname, 'runtime.js'), path.join(packageDirectory, 'code/runtime.js'));
-fs.copyFileSync(path.join(sourceDirectory, 'godot.wasm.br'), path.join(packageDirectory, 'subpackage/godot/godot.wasm.br'));
-fs.copyFileSync(path.join(sourceDirectory, 'godot.pck'), path.join(packageDirectory, 'subpackage/assets/godot.pck'));
-for (const name of ['godot.audio.worklet.js', 'godot.audio.position.worklet.js']) {
-  const source = path.join(sourceDirectory, name);
-  if (fs.existsSync(source)) fs.copyFileSync(source, path.join(packageDirectory, 'code', name));
-}
-const runtimeSource = fs.readFileSync(path.join(sourceDirectory, 'godot.js'), 'utf8');
-let runtime = runtimeSource.replace(/^var Godot=/, 'globalThis.GodotCSXCreateModule=');
-if (runtime === runtimeSource) throw new Error('The Godot Web wrapper did not contain the expected module declaration.');
-const epilogue = runtime.lastIndexOf('if(typeof exports==="object"');
-if (epilogue < 0) throw new Error('The Godot Emscripten module export footer is missing.');
-runtime = `${runtime.slice(0, epilogue)}\nmodule.exports = globalThis.GodotCSXCreateModule;\n`;
-fs.writeFileSync(path.join(packageDirectory, 'code/godot.runtime.js'), runtime);
+const BYTES_PER_MB = 1048576;
+const toMB = bytes => Number((bytes / BYTES_PER_MB).toFixed(3));
+const sha256 = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
 
-const projectConfigPath = path.join(packageDirectory, 'project.config.json');
-const projectConfig = JSON.parse(fs.readFileSync(projectConfigPath, 'utf8'));
-projectConfig.appid = appId;
-projectConfig.packOptions = {
-  ignore: ['package-manifest.json', 'README.md', 'chrome-host.raw.json'].map(value => ({ type: 'file', value })),
-};
-fs.writeFileSync(projectConfigPath, `${JSON.stringify(projectConfig, null, 2)}\n`);
-
-const manifest = { sourceFiles: [], packageFiles: [] };
-const excludedPackageFiles = new Set(['package-manifest.json', 'README.md', 'chrome-host.raw.json']);
-for (const name of requiredInputs) {
-  const bytes = fs.readFileSync(path.join(sourceDirectory, name));
-  manifest.sourceFiles.push({ name, rawBytes: bytes.length, sha256: crypto.createHash('sha256').update(bytes).digest('hex') });
+function isWithinDirectory(baseDir, targetDir) {
+  const relative = path.relative(baseDir, targetDir);
+  return Boolean(relative) && !relative.startsWith('..') && !path.isAbsolute(relative);
 }
-function enumerate(directory) {
-  for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
-    const file = path.join(directory, entry.name);
-    if (entry.isDirectory()) enumerate(file);
-    else if (!excludedPackageFiles.has(path.relative(packageDirectory, file).split(path.sep).join('/'))) {
-      manifest.packageFiles.push({ path: path.relative(packageDirectory, file).split(path.sep).join('/'), rawBytes: fs.statSync(file).size });
+
+function parseArgs(argv) {
+  const positional = [];
+  const options = {
+    aotStrip: false,
+    buildManifestPath: null,
+    noBuildManifest: false,
+    maxMainPackageMB: 4.0,
+    maxGodotSubpackageMB: 5.0,
+    maxTotalPackageMB: 30.0,
+  };
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === '--aot-strip') {
+      options.aotStrip = true;
+    } else if (arg === '--no-build-manifest') {
+      options.noBuildManifest = true;
+    } else if (arg === '--build-manifest') {
+      options.buildManifestPath = argv[++i];
+    } else if (arg === '--max-main-mb') {
+      options.maxMainPackageMB = Number(argv[++i]);
+    } else if (arg === '--max-godot-subpackage-mb') {
+      options.maxGodotSubpackageMB = Number(argv[++i]);
+    } else if (arg === '--max-total-mb') {
+      options.maxTotalPackageMB = Number(argv[++i]);
+    } else if (arg.startsWith('--')) {
+      throw new Error(`Unknown option: ${arg}`);
+    } else {
+      positional.push(arg);
     }
   }
+  for (const [name, value] of [
+    ['--max-main-mb', options.maxMainPackageMB],
+    ['--max-godot-subpackage-mb', options.maxGodotSubpackageMB],
+    ['--max-total-mb', options.maxTotalPackageMB],
+  ]) {
+    if (!Number.isFinite(value) || value <= 0) {
+      throw new Error(`${name} must be a positive number.`);
+    }
+  }
+  return { positional, options };
 }
-enumerate(packageDirectory);
-manifest.mainPackageBytes = manifest.packageFiles.filter(item => !item.path.startsWith('subpackage/')).reduce((sum, item) => sum + item.rawBytes, 0);
-manifest.subpackageBytes = Object.fromEntries(['godot', 'assets'].map(name => [name, manifest.packageFiles.filter(item => item.path.startsWith(`subpackage/${name}/`)).reduce((sum, item) => sum + item.rawBytes, 0)]));
-manifest.totalBytes = manifest.packageFiles.reduce((sum, item) => sum + item.rawBytes, 0);
-manifest.measurementExcludes = [...excludedPackageFiles, 'IDE-generated files'];
-manifest.systemRandomSource = 'wx.getRandomValues';
-manifest.graphicsCanvas = 'wx.createCanvas() / WebGL2 context';
-manifest.validation = { chrome: 'pending', wechatDeveloperTools: 'pending', iosDevice: 'pending', androidDevice: 'pending' };
-fs.writeFileSync(path.join(packageDirectory, 'package-manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
-console.log(JSON.stringify(manifest, null, 2));
+
+function buildWeChatMiniGamePackage(sourceDirArg, packageDirArg, options = {}) {
+  if (!sourceDirArg || !packageDirArg) {
+    throw new Error('Usage: node build-wechat-minigame.cjs <web-output> <package-output> [--aot-strip] [--build-manifest <path>] [--max-main-mb 4.0] [--max-godot-subpackage-mb 5.0] [--max-total-mb 30.0]');
+  }
+  const sourceDirectory = path.resolve(sourceDirArg);
+  const packageDirectory = path.resolve(packageDirArg);
+  const workspace = path.resolve(__dirname, '..', '..');
+  const tempRoot = path.resolve(os.tmpdir());
+  const appId = process.env.GODOTCSX_WECHAT_APP_ID || 'touristappid';
+
+  const allowedLocation = isWithinDirectory(workspace, packageDirectory) || isWithinDirectory(tempRoot, packageDirectory);
+  if (!allowedLocation) {
+    throw new Error('Place the generated mini-game package in a subdirectory of this repository or system temp directory.');
+  }
+
+  let buildManifest = null;
+  let buildManifestFile = null;
+  if (!options.noBuildManifest) {
+    const candidate = options.buildManifestPath
+      ? path.resolve(options.buildManifestPath)
+      : path.join(sourceDirectory, '..', 'build-manifest.json');
+    if (options.buildManifestPath || fs.existsSync(candidate)) {
+      if (!fs.existsSync(candidate)) {
+        throw new Error(`Missing build manifest: ${candidate}`);
+      }
+      buildManifestFile = candidate;
+      buildManifest = JSON.parse(fs.readFileSync(candidate, 'utf8').replace(/^\uFEFF/, ''));
+    }
+  }
+
+  if (buildManifest && !buildManifest.miniGameHost) {
+    throw new Error('Source build manifest does not have miniGameHost=true; rebuild with -MiniGameHost.');
+  }
+
+  let aotStrip = Boolean(options.aotStrip);
+  if (buildManifest) {
+    if (aotStrip && buildManifest.variant !== 'aot-strip') {
+      throw new Error(`--aot-strip specified, but build-manifest.json variant is '${buildManifest.variant}'.`);
+    }
+    if (buildManifest.variant === 'aot-strip') {
+      aotStrip = true;
+      if (buildManifest.hotReloadIncluded !== false) {
+        throw new Error('aot-strip build manifest must record hotReloadIncluded=false.');
+      }
+    }
+  }
+  const variant = aotStrip ? 'aot-strip' : (buildManifest?.variant || null);
+  const moduleProfile = buildManifest?.moduleProfile || 'default';
+
+  const requiredInputs = ['godot.wasm', 'godot.wasm.br', 'godot.pck', 'godot.js'];
+  const hasRuntimeJsInput = fs.existsSync(path.join(sourceDirectory, 'godot.runtime.js'));
+  if (buildManifest?.miniGameHost && !hasRuntimeJsInput) {
+    throw new Error('Missing Web export input for MiniGameHost build: godot.runtime.js');
+  }
+  for (const name of requiredInputs) {
+    const filePath = path.join(sourceDirectory, name);
+    if (!fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) {
+      throw new Error(`Missing Web export input: ${name}`);
+    }
+  }
+
+  // Verify godot.wasm.br decompresses byte-for-byte to godot.wasm before packaging.
+  const rawWasmBytes = fs.readFileSync(path.join(sourceDirectory, 'godot.wasm'));
+  const brWasmBytes = fs.readFileSync(path.join(sourceDirectory, 'godot.wasm.br'));
+  let decompressedWasmBytes;
+  try {
+    decompressedWasmBytes = zlib.brotliDecompressSync(brWasmBytes);
+  } catch (error) {
+    throw new Error(`Failed to Brotli-decompress godot.wasm.br: ${error.message}`);
+  }
+  const rawWasmSha = sha256(rawWasmBytes);
+  const decompressedWasmSha = sha256(decompressedWasmBytes);
+  if (decompressedWasmSha !== rawWasmSha || !decompressedWasmBytes.equals(rawWasmBytes)) {
+    throw new Error(`godot.wasm.br decompressed SHA-256 (${decompressedWasmSha}) does not match godot.wasm (${rawWasmSha}).`);
+  }
+
+  // Verify PCK contents strictly before writing output.
+  const rawPckBytes = fs.readFileSync(path.join(sourceDirectory, 'godot.pck'));
+  const pckFiles = unpackPck(rawPckBytes);
+  const forbiddenSources = [...pckFiles.keys()].filter(name => /\.cs$|script-exports\.json$/i.test(name));
+  if (forbiddenSources.length > 0) {
+    throw new Error(`PCK must not contain raw C# or export metadata: ${forbiddenSources.join(', ')}`);
+  }
+  if (variant) {
+    assertPckStripPolicy(pckFiles, variant, null);
+  } else if (aotStrip) {
+    assertPckStripPolicy(pckFiles, 'aot-strip', null);
+  }
+  const containsPatchDll = pckFiles.has('hot-reload/patch.dll');
+  const containsEditorScene = pckFiles.has('editor_scene.tscn');
+  const containsCollectibleScene = pckFiles.has('scenes/collectible_item.tscn');
+  if (aotStrip) {
+    if (containsPatchDll) {
+      throw new Error('aot-strip mini-game PCK must not contain hot-reload/patch.dll.');
+    }
+    if (!containsEditorScene || !containsCollectibleScene) {
+      throw new Error(`aot-strip mini-game PCK must include both editor_scene.tscn and scenes/collectible_item.tscn (editor=${containsEditorScene}, collectible=${containsCollectibleScene}).`);
+    }
+  }
+  let scenesConvertedCleanly = true;
+  for (const sceneName of ['editor_scene.tscn', 'scenes/collectible_item.tscn']) {
+    if (pckFiles.has(sceneName)) {
+      const sceneText = pckFiles.get(sceneName).toString('utf8');
+      if (/\[ext_resource[^\n]*\.cs"/.test(sceneText)) {
+        scenesConvertedCleanly = false;
+        throw new Error(`PCK scene ${sceneName} still retains unconverted .cs ext_resource entries.`);
+      }
+    }
+  }
+
+  // Verify and transform Godot Emscripten JS runtime factory.
+  const godotJsBytes = fs.readFileSync(path.join(sourceDirectory, 'godot.js'));
+  let runtimeSourceText;
+  if (hasRuntimeJsInput) {
+    const runtimeRawBytes = fs.readFileSync(path.join(sourceDirectory, 'godot.runtime.js'));
+    if (runtimeRawBytes.length === 0 || runtimeRawBytes.length > godotJsBytes.length || !godotJsBytes.subarray(0, runtimeRawBytes.length).equals(runtimeRawBytes)) {
+      throw new Error('godot.runtime.js does not match the Emscripten prefix of godot.js.');
+    }
+    runtimeSourceText = runtimeRawBytes.toString('utf8');
+  } else {
+    runtimeSourceText = godotJsBytes.toString('utf8');
+  }
+  let runtime = runtimeSourceText.replace(/^var Godot=/, 'globalThis.GodotCSXCreateModule=');
+  if (runtime === runtimeSourceText) {
+    throw new Error('The Godot Web wrapper did not contain the expected module declaration.');
+  }
+  const epilogue = runtime.lastIndexOf('if(typeof exports==="object"');
+  if (epilogue < 0) {
+    throw new Error('The Godot Emscripten module export footer is missing.');
+  }
+  runtime = `${runtime.slice(0, epilogue)}\nmodule.exports = globalThis.GodotCSXCreateModule;\n`;
+
+  if (fs.existsSync(packageDirectory)) {
+    const previousManifest = path.join(packageDirectory, 'package-manifest.json');
+    if (!fs.existsSync(previousManifest)) {
+      throw new Error('The output directory already exists without a generated package manifest.');
+    }
+    const resolvedOutput = fs.realpathSync(packageDirectory);
+    const resolvedWorkspace = fs.realpathSync(workspace);
+    const resolvedTemp = fs.realpathSync(tempRoot);
+    if (!isWithinDirectory(resolvedWorkspace, resolvedOutput) && !isWithinDirectory(resolvedTemp, resolvedOutput)) {
+      throw new Error('The resolved output directory is outside this repository and temp directory.');
+    }
+    fs.rmSync(resolvedOutput, { recursive: true });
+  }
+
+  for (const directory of ['code', 'subpackage/godot', 'subpackage/assets']) {
+    fs.mkdirSync(path.join(packageDirectory, directory), { recursive: true });
+  }
+  for (const name of ['godot', 'assets']) {
+    fs.writeFileSync(path.join(packageDirectory, 'subpackage', name, 'game.js'), "'use strict';\n");
+  }
+  for (const name of ['game.js', 'index.js', 'game.json', 'project.config.json', 'README.md']) {
+    fs.copyFileSync(path.join(__dirname, name), path.join(packageDirectory, name));
+  }
+  fs.copyFileSync(path.join(__dirname, 'runtime.js'), path.join(packageDirectory, 'code/runtime.js'));
+  fs.copyFileSync(path.join(sourceDirectory, 'godot.wasm.br'), path.join(packageDirectory, 'subpackage/godot/godot.wasm.br'));
+  fs.copyFileSync(path.join(sourceDirectory, 'godot.pck'), path.join(packageDirectory, 'subpackage/assets/godot.pck'));
+  for (const name of ['godot.audio.worklet.js', 'godot.audio.position.worklet.js']) {
+    const source = path.join(sourceDirectory, name);
+    if (fs.existsSync(source)) fs.copyFileSync(source, path.join(packageDirectory, 'code', name));
+  }
+  fs.writeFileSync(path.join(packageDirectory, 'code/godot.runtime.js'), runtime);
+
+  const projectConfigPath = path.join(packageDirectory, 'project.config.json');
+  const projectConfig = JSON.parse(fs.readFileSync(projectConfigPath, 'utf8'));
+  projectConfig.appid = appId;
+  projectConfig.packOptions = {
+    ignore: ['package-manifest.json', 'README.md', 'chrome-host.raw.json', 'chrome-minigame.raw.json'].map(value => ({ type: 'file', value })),
+  };
+  fs.writeFileSync(projectConfigPath, `${JSON.stringify(projectConfig, null, 2)}\n`);
+
+  const excludedPackageFiles = new Set(['package-manifest.json', 'README.md', 'chrome-host.raw.json', 'chrome-minigame.raw.json']);
+  const sourceFileNames = hasRuntimeJsInput ? [...requiredInputs, 'godot.runtime.js'] : [...requiredInputs];
+  const sourceFiles = sourceFileNames.map(name => {
+    const bytes = fs.readFileSync(path.join(sourceDirectory, name));
+    return {
+      name,
+      rawBytes: bytes.length,
+      rawMB: toMB(bytes.length),
+      sha256: sha256(bytes),
+    };
+  });
+
+  const packageFiles = [];
+  function enumerate(directory) {
+    for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+      const file = path.join(directory, entry.name);
+      if (entry.isDirectory()) {
+        enumerate(file);
+      } else {
+        const rel = path.relative(packageDirectory, file).split(path.sep).join('/');
+        if (!excludedPackageFiles.has(rel)) {
+          const bytes = fs.readFileSync(file);
+          packageFiles.push({
+            path: rel,
+            rawBytes: bytes.length,
+            rawMB: toMB(bytes.length),
+            sha256: sha256(bytes),
+          });
+        }
+      }
+    }
+  }
+  enumerate(packageDirectory);
+  packageFiles.sort((a, b) => a.path.localeCompare(b.path));
+
+  const mainPackageBytes = packageFiles.filter(item => !item.path.startsWith('subpackage/')).reduce((sum, item) => sum + item.rawBytes, 0);
+  const godotSubpackageBytes = packageFiles.filter(item => item.path.startsWith('subpackage/godot/')).reduce((sum, item) => sum + item.rawBytes, 0);
+  const assetsSubpackageBytes = packageFiles.filter(item => item.path.startsWith('subpackage/assets/')).reduce((sum, item) => sum + item.rawBytes, 0);
+  const totalBytes = packageFiles.reduce((sum, item) => sum + item.rawBytes, 0);
+
+  const maxMainMB = options.maxMainPackageMB ?? 4.0;
+  const maxGodotMB = options.maxGodotSubpackageMB ?? 5.0;
+  const maxTotalMB = options.maxTotalPackageMB ?? 30.0;
+  const mainPackagePassed = mainPackageBytes <= maxMainMB * BYTES_PER_MB;
+  const godotSubpackagePassed = godotSubpackageBytes <= maxGodotMB * BYTES_PER_MB;
+  const totalPackagePassed = totalBytes <= maxTotalMB * BYTES_PER_MB;
+
+  const budgetErrors = [];
+  if (!mainPackagePassed) {
+    budgetErrors.push(`Main package ${toMB(mainPackageBytes).toFixed(3)} MB exceeds budget ${maxMainMB.toFixed(2)} MB`);
+  }
+  if (!godotSubpackagePassed) {
+    budgetErrors.push(`godot subpackage ${toMB(godotSubpackageBytes).toFixed(3)} MB exceeds budget ${maxGodotMB.toFixed(2)} MB`);
+  }
+  if (!totalPackagePassed) {
+    budgetErrors.push(`Total package ${toMB(totalBytes).toFixed(3)} MB exceeds budget ${maxTotalMB.toFixed(2)} MB`);
+  }
+  if (budgetErrors.length > 0) {
+    fs.rmSync(packageDirectory, { recursive: true, force: true });
+    throw new Error(`WeChat mini-game package budget exceeded: ${budgetErrors.join('; ')}`);
+  }
+
+  const manifest = {
+    unitStandard: 'MB (1 MB = 1,048,576 bytes)',
+    generatedAt: new Date().toISOString(),
+    variant,
+    moduleProfile,
+    aotStrip,
+    miniGameHost: buildManifest ? Boolean(buildManifest.miniGameHost) : true,
+    buildManifest: buildManifestFile ? path.relative(workspace, buildManifestFile).split(path.sep).join('/') : null,
+    wasmDecompressedSha256: decompressedWasmSha,
+    wasmDecompressedMatchesRaw: true,
+    sourceFiles,
+    packageFiles,
+    mainPackageBytes,
+    mainPackageMB: toMB(mainPackageBytes),
+    subpackageBytes: { godot: godotSubpackageBytes, assets: assetsSubpackageBytes },
+    subpackageMB: { godot: toMB(godotSubpackageBytes), assets: toMB(assetsSubpackageBytes) },
+    godotSubpackageBytes,
+    godotSubpackageMB: toMB(godotSubpackageBytes),
+    assetsSubpackageBytes,
+    assetsSubpackageMB: toMB(assetsSubpackageBytes),
+    totalBytes,
+    totalPackageMB: toMB(totalBytes),
+    totalMB: toMB(totalBytes),
+    budgets: {
+      maxMainPackageMB: maxMainMB,
+      maxGodotSubpackageMB: maxGodotMB,
+      maxTotalPackageMB: maxTotalMB,
+      mainPackagePassed,
+      godotSubpackagePassed,
+      totalPackagePassed,
+      allPassed: true,
+    },
+    pckInspection: {
+      entryCount: pckFiles.size,
+      containsPatchDll,
+      containsCSharpSources: false,
+      containsEditorScene,
+      containsCollectibleScene,
+      scenesConvertedCleanly,
+      pckSha256: sha256(rawPckBytes),
+    },
+    measurementExcludes: [...excludedPackageFiles, 'IDE-generated files'],
+    systemRandomSource: 'wx.getRandomValues',
+    graphicsCanvas: 'wx.createCanvas() / WebGL2 context',
+    validation: { chrome: 'pending', wechatDeveloperTools: 'pending', iosDevice: 'pending', androidDevice: 'pending' },
+  };
+  fs.writeFileSync(path.join(packageDirectory, 'package-manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
+  return manifest;
+}
+
+if (require.main === module) {
+  const { positional, options } = parseArgs(process.argv.slice(2));
+  const manifest = buildWeChatMiniGamePackage(positional[0], positional[1], options);
+  console.log(JSON.stringify(manifest, null, 2));
+}
+
+module.exports = { buildWeChatMiniGamePackage, BYTES_PER_MB, toMB };

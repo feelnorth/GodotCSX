@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 
 const scriptDirectory = path.dirname(fileURLToPath(import.meta.url));
@@ -50,6 +51,16 @@ const server = http.createServer(async (request, response) => {
       return;
     }
     if (request.method === 'GET' && url.pathname === '/__stage0/mini-game-wasm' && miniGameWasmPath) {
+      if (miniGameWasmPath.toLowerCase().endsWith('.br')) {
+        const decompressed = zlib.brotliDecompressSync(fs.readFileSync(miniGameWasmPath));
+        response.writeHead(200, {
+          'Content-Type': 'application/wasm',
+          'Content-Length': decompressed.length,
+          'X-GodotCSX-Wasm-Source': 'brotli-decompressed',
+        });
+        response.end(decompressed);
+        return;
+      }
       response.writeHead(200, { 'Content-Type': 'application/wasm', 'Content-Length': fs.statSync(miniGameWasmPath).size });
       fs.createReadStream(miniGameWasmPath).pipe(response);
       return;
@@ -80,7 +91,7 @@ const server = http.createServer(async (request, response) => {
       let size = 0;
       for await (const chunk of request) {
         size += chunk.length;
-        if (size > 8 * 1024 * 1024) throw new Error('The browser record exceeds 8 MiB.');
+        if (size > 16 * 1024 * 1024) throw new Error('The browser record exceeds 16 MiB.');
         chunks.push(chunk);
       }
       const payload = JSON.parse(Buffer.concat(chunks).toString('utf8'));
@@ -89,7 +100,7 @@ const server = http.createServer(async (request, response) => {
       fs.mkdirSync(path.dirname(filename), { recursive: true });
       fs.writeFileSync(filename, `${JSON.stringify(payload.record, null, 2)}\n`);
       response.writeHead(201, { 'Content-Type': 'application/json' });
-      response.end(JSON.stringify({ saved: path.relative(root, filename) }));
+      response.end(JSON.stringify({ saved: path.relative(outputRoot, filename).split(path.sep).join('/'), savedPath: filename }));
       return;
     }
     if (!['GET', 'HEAD'].includes(request.method)) {
@@ -119,5 +130,3 @@ server.listen(port, '127.0.0.1', () => {
   console.log(`Stage 0 server listening at http://127.0.0.1:${port}`);
   console.log(`Output root: ${root}`);
 });
-
-

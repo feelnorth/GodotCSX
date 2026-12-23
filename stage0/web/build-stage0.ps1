@@ -3,6 +3,7 @@ param(
     [ValidateSet("net10", "net11")][string]$Route = "net10",
     [ValidateSet("interpreter", "aot", "aot-strip")][string]$Variant = "interpreter",
     [ValidateSet("js", "wasm")][string]$ExceptionMode = "js",
+    [ValidateSet("default", "slim-2d")][string]$ModuleProfile = "default",
     [ValidateSet("All", "Managed", "Template", "Package", "Check")][string]$Step = "All",
     [string]$DotnetRoot,
     [string]$GodotRoot,
@@ -67,6 +68,10 @@ if ($ResumeBuild) {
     }
     if ([bool]$savedManifest.miniGameHost -ne [bool]$MiniGameHost) {
         throw "The resumed build host must match its manifest. Pass -MiniGameHost for a mini-game build."
+    }
+    $savedProfile = if ($savedManifest.moduleProfile) { [string]$savedManifest.moduleProfile } else { "default" }
+    if ($savedProfile -ne $ModuleProfile) {
+        throw "The resumed build module profile must match its manifest. Expected '$savedProfile', got '$ModuleProfile'."
     }
     if ($savedManifest.route -ne $Route -or $savedManifest.variant -ne $Variant -or $savedManifest.exceptionMode -ne $ExceptionMode) {
         throw "The resumed build route, variant, and exception mode must match its manifest."
@@ -359,9 +364,16 @@ if ($Step -in @("All", "Managed") -and -not $ResumeBuild) {
     if ($Variant -ne "interpreter") {
         $aotModules = @(Select-String -LiteralPath (Join-Path $generatedPath "driver-gen.c") -Pattern 'mono_aot_module_[A-Za-z0-9_]+_info' | ForEach-Object { $_.Matches.Value } | Sort-Object -Unique)
     }
-    $sourceInputs = @((Get-ChildItem -LiteralPath $PSScriptRoot -Recurse -File) + (Get-ChildItem -LiteralPath (Join-Path $repoRoot "stage0\tools") -File) |
+    $sourceInputFiles = @((Get-ChildItem -LiteralPath $PSScriptRoot -Recurse -File) + (Get-ChildItem -LiteralPath (Join-Path $repoRoot "stage0\tools") -File))
+    if ($MiniGameHost) {
+        # The mini-game package and Worker smoke harness are part of the build
+        # contract. Track every source file so -Resume cannot reuse a package
+        # produced by an older packager or host script.
+        $sourceInputFiles += Get-ChildItem -LiteralPath (Join-Path $repoRoot "stage0\minigame") -Recurse -File
+    }
+    $sourceInputs = @($sourceInputFiles |
         Where-Object { $_.FullName -notmatch '[\\/](bin|obj|\.tools|\.generated-checks|__pycache__|\.godot)[\\/]' } |
-        Sort-Object FullName | ForEach-Object {
+        Sort-Object FullName -Unique | ForEach-Object {
             @{ path = [IO.Path]::GetRelativePath($repoRoot, $_.FullName); sha256 = (Get-FileHash -LiteralPath $_.FullName).Hash }
         })
     $manifest = [ordered]@{
@@ -371,6 +383,7 @@ if ($Step -in @("All", "Managed") -and -not $ResumeBuild) {
         outputRoot = $outputPath
         route = $Route
         variant = $Variant
+        moduleProfile = $ModuleProfile
         hotReloadIncluded = ($Variant -ne "aot-strip")
         miniGameHost = [bool]$MiniGameHost
         projectRoot = $projectRoot
@@ -548,12 +561,46 @@ if ($Step -in @("All", "Template")) {
         "custom_modules=$modulePath", "module_godotcsx_web_static_enabled=yes",
         "module_gdscript_enabled=no", "module_webrtc_enabled=no"
     )
+    if ($ModuleProfile -eq "slim-2d") {
+        $sconsArgs += @(
+            "disable_navigation_2d=yes",
+            "module_text_server_adv_enabled=no",
+            "module_text_server_fb_enabled=yes",
+            "module_mbedtls_enabled=no",
+            "module_enet_enabled=no",
+            "module_multiplayer_enabled=no",
+            "module_upnp_enabled=no",
+            "module_jsonrpc_enabled=no",
+            "module_regex_enabled=no",
+            "module_webxr_enabled=no",
+            "module_mobile_vr_enabled=no",
+            "module_openxr_enabled=no",
+            "module_camera_enabled=no",
+            "module_navigation_2d_enabled=no",
+            "module_navigation_3d_enabled=no",
+            "module_theora_enabled=no",
+            "module_vorbis_enabled=no",
+            "module_ogg_enabled=no",
+            "module_interactive_music_enabled=no",
+            "module_noise_enabled=no",
+            "module_basis_universal_enabled=no",
+            "module_tinyexr_enabled=no",
+            "module_hdr_enabled=no",
+            "module_dds_enabled=no",
+            "module_ktx_enabled=no",
+            "module_tga_enabled=no",
+            "module_bmp_enabled=no",
+            "module_astcenc_enabled=no",
+            "module_etcpak_enabled=no",
+            "module_bcdec_enabled=no"
+        )
+    }
     $exceptionDisabled = if ($ExceptionMode -eq "wasm") { "no" } else { "yes" }
     $sconsArgs += "disable_exceptions=$exceptionDisabled"
     if ($ExceptionMode -eq "wasm") {
         $sconsArgs += "lto=none"
     }
-    @{ executable = $python; arguments = $sconsArgs; intermediateDirectory = $buildPath; godotRoot = $GodotRoot; emscriptenRoot = $EmscriptenRoot; emCache = $env:EM_CACHE; emConfig = $env:EM_CONFIG; runtimeRoot = $runtimeRoot; generatedRoot = $generatedPath; imports = $importsPath; archives = $archivesFile; aotObjects = $aotObjectsFile; aotDriver = $env:GODOTCSX_MONO_AOT_DRIVER } |
+    @{ executable = $python; arguments = $sconsArgs; moduleProfile = $ModuleProfile; intermediateDirectory = $buildPath; godotRoot = $GodotRoot; emscriptenRoot = $EmscriptenRoot; emCache = $env:EM_CACHE; emConfig = $env:EM_CONFIG; runtimeRoot = $runtimeRoot; generatedRoot = $generatedPath; imports = $importsPath; archives = $archivesFile; aotObjects = $aotObjectsFile; aotDriver = $env:GODOTCSX_MONO_AOT_DRIVER } |
         ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $outputPath "template-command.json") -Encoding UTF8
     Invoke-Logged $python $sconsArgs "template-build.log"
     if (-not (Test-Path -LiteralPath $GodotRoot)) { throw "The Godot template build did not complete." }
@@ -575,7 +622,9 @@ if ($Step -in @("All", "Template")) {
     Copy-Item -LiteralPath (Join-Path $GodotRoot "bin\.web_zip\godot.audio.worklet.js") -Destination (Join-Path $webPath "godot.audio.worklet.js") -Force
     Copy-Item -LiteralPath (Join-Path $GodotRoot "bin\.web_zip\godot.audio.position.worklet.js") -Destination (Join-Path $webPath "godot.audio.position.worklet.js") -Force
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot "project\index.html") -Destination $webPath -Force
-    @("godot.js", "godot.wasm") | ForEach-Object {
+    $templateHashNames = @("godot.js", "godot.wasm")
+    if ($MiniGameHost) { $templateHashNames += "godot.runtime.js" }
+    $templateHashNames | ForEach-Object {
         @{ path = (Join-Path $webPath $_); sha256 = (Get-FileHash -LiteralPath (Join-Path $webPath $_) -Algorithm SHA256).Hash }
     } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $outputPath "template-hashes.json") -Encoding UTF8
 }
@@ -591,7 +640,9 @@ if ($Step -in @("All", "Template", "Package")) {
         }
     }
     $templateFiles = Get-Content -LiteralPath (Join-Path $outputPath "template-hashes.json") -Raw | ConvertFrom-Json
-    foreach ($name in @("godot.js", "godot.wasm")) {
+    $requiredTemplateNames = @("godot.js", "godot.wasm")
+    if ($MiniGameHost) { $requiredTemplateNames += "godot.runtime.js" }
+    foreach ($name in $requiredTemplateNames) {
         $path = Join-Path $webPath $name
         $records = @($templateFiles | Where-Object { $_.path -eq $path })
         if ($records.Count -ne 1 -or (Get-FileHash -LiteralPath $path).Hash -ne $records[0].sha256) {
@@ -638,4 +689,5 @@ if ($ChromeEndpoint) {
 }
 Write-Output "STAGE0_ROUTE=$Route"
 Write-Output "STAGE0_VARIANT=$Variant"
+Write-Output "STAGE0_MODULE_PROFILE=$ModuleProfile"
 Write-Output "STAGE0_WEB_ROOT=$webPath"

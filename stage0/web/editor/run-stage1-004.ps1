@@ -3,6 +3,8 @@ param(
     [string]$GodotEditor = $env:GODOT_EDITOR,
     [string]$EvidenceRoot = ".generated-checks/work-orders/stage1/stage1-004/inspector/matrix",
     [switch]$Resume,
+    [ValidateSet("default", "slim-2d")][string]$ModuleProfile = "default",
+    [switch]$MiniGameHost,
     [string[]]$Cases = @("cruise-aot", "baseline-aot", "cruise-aot-strip", "baseline-aot-strip", "cruise-interpreter", "baseline-interpreter")
 )
 $ErrorActionPreference = "Stop"
@@ -75,16 +77,19 @@ foreach ($case in $matrix) {
     $state = if ($Resume -and (Test-Path $stateFile)) { Get-Content $stateFile -Raw | ConvertFrom-Json } else { $null }
     $project = $roots[$case.field]
     if (-not (Test-Path -LiteralPath (Join-Path $project "editor_scene.tscn"))) { throw "No current editor scene for $($case.name): $project" }
+    $expectedParent = if ($MiniGameHost) { Join-Path $dir "minigame" } else { $dir }
     $reuse = $state -and $state.status -in "built","passed" -and
         $state.name -eq $case.name -and $state.variant -eq $case.variant -and
         $state.field -eq $case.field -and $state.project -eq $project -and
-        (Split-Path -Parent $state.run) -eq $dir -and
+        (Split-Path -Parent $state.run) -eq $expectedParent -and
         (Test-Path -LiteralPath (Join-Path $state.run "template.zip")) -and
         (Test-Path -LiteralPath (Join-Path $state.run "web/godot.pck"))
     if ($reuse) {
         $manifest = Get-Content -LiteralPath (Join-Path $state.run "build-manifest.json") -Raw | ConvertFrom-Json
+        $savedProfile = if ($manifest.moduleProfile) { [string]$manifest.moduleProfile } else { "default" }
         $reuse = $manifest.projectRoot -eq $project -and $manifest.outputRoot -eq $state.run -and
-            $manifest.variant -eq $case.variant -and $manifest.route -eq "net10"
+            $manifest.variant -eq $case.variant -and $manifest.route -eq "net10" -and
+            $savedProfile -eq $ModuleProfile -and ([bool]$manifest.miniGameHost -eq [bool]$MiniGameHost)
         foreach ($entry in $manifest.sourceInputs + $manifest.inputHashes) {
             $path = [IO.Path]::GetFullPath($entry.path, $repo)
             if (-not (Test-Path -LiteralPath $path -PathType Leaf) -or (Get-FileHash -LiteralPath $path).Hash -ne $entry.sha256) {
@@ -96,9 +101,10 @@ foreach ($case in $matrix) {
     }
     if (-not $reuse) {
         $buildLog = Join-Path $dir "build.log"
-        $state = [pscustomobject]@{ name = $case.name; field = $case.field; variant = $case.variant; project = $project; run = $null; status = "building" }
+        $state = [pscustomobject]@{ name = $case.name; field = $case.field; variant = $case.variant; moduleProfile = $ModuleProfile; miniGameHost = [bool]$MiniGameHost; project = $project; run = $null; status = "building" }
         $state | ConvertTo-Json | Set-Content -LiteralPath $stateFile -Encoding utf8
-        $args = @("-NoProfile", "-File", (Join-Path $repo "stage0/web/build-stage0.ps1"), "-Route", "net10", "-Variant", $case.variant, "-Step", "All", "-GodotEditor", $GodotEditor, "-ProjectRoot", $project, "-OutputRoot", $dir)
+        $args = @("-NoProfile", "-File", (Join-Path $repo "stage0/web/build-stage0.ps1"), "-Route", "net10", "-Variant", $case.variant, "-ModuleProfile", $ModuleProfile, "-Step", "All", "-GodotEditor", $GodotEditor, "-ProjectRoot", $project, "-OutputRoot", $dir)
+        if ($MiniGameHost) { $args += "-MiniGameHost" }
         $lines = & $pwsh @args 2>&1
         $code = $LASTEXITCODE
         $lines | Set-Content -LiteralPath $buildLog -Encoding utf8
@@ -110,7 +116,8 @@ foreach ($case in $matrix) {
         $rootsFromBuild = @($lines | Where-Object { $_ -like "STAGE0_WEB_ROOT=*" })
         if ($rootsFromBuild.Count -ne 1) { throw "Missing or ambiguous STAGE0_WEB_ROOT for $($case.name)" }
         $run = Split-Path -Parent $rootsFromBuild[0].Substring("STAGE0_WEB_ROOT=".Length)
-        if ((Split-Path -Parent $run) -ne $dir) { throw "Unexpected build location: $run" }
+        $expectedParent = if ($MiniGameHost) { Join-Path $dir "minigame" } else { $dir }
+        if ((Split-Path -Parent $run) -ne $expectedParent) { throw "Unexpected build location: $run (expected under $expectedParent)" }
         $command = Get-Content -LiteralPath (Join-Path $run "template-command.json") -Raw | ConvertFrom-Json
         $zip = Join-Path $command.godotRoot "bin/godot.web.template_release.wasm32.nothreads.zip"
         Copy-Item -LiteralPath $zip -Destination (Join-Path $run "template.zip")
@@ -159,7 +166,7 @@ foreach ($case in $matrix) {
     $verifyLog = Join-Path $dir "verify-web.log"
     $state.status = "verifying"
     $state | ConvertTo-Json | Set-Content -LiteralPath $stateFile -Encoding utf8
-    $verified = & $node $verifier $run $project $case.field $case.variant 2> $verifyLog
+    $verified = & $node $verifier $run $project $case.field $case.variant $ModuleProfile ($MiniGameHost ? "true" : "false") 2> $verifyLog
     if ($LASTEXITCODE -ne 0) { throw "PCK/hash/browser verification failed for $($case.name); see $verifyLog" }
     $verified | Set-Content -LiteralPath (Join-Path $run "verified.json") -Encoding utf8
     $state.status = "passed"

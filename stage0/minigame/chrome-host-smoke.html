@@ -8,30 +8,83 @@
 <body style="margin:0;background:#111">
   <canvas id="canvas" width="640" height="360"></canvas>
   <script>
+    const params = new URLSearchParams(location.search);
+    const aotStrip = params.get("aot-strip") === "1" || params.get("aot-strip") === "true";
+    const route = params.get("route") || (aotStrip ? "net10-aot-strip-eh-js" : "net10-aot-eh-js");
+    const timeoutMs = Math.max(5000, Number(params.get("timeout-ms") || "60000"));
+    const outputFile = params.get("output") || "chrome-minigame-worker.raw.json";
+
     const canvas = document.getElementById("canvas");
     const worker = new Worker("chrome-host-smoke-worker.js");
-    globalThis.godotcsxStage0Record = { events: [], environment: "Chrome worker with simulated mini-game APIs" };
+    const memorySamples = [];
+    const sampleTimer = setInterval(() => {
+      if (performance.memory) {
+        memorySamples.push({
+          elapsedMs: performance.now(),
+          jsHeapUsedBytes: performance.memory.usedJSHeapSize ?? null,
+          jsHeapTotalBytes: performance.memory.totalJSHeapSize ?? null,
+        });
+      }
+    }, 250);
+
+    globalThis.godotcsxStage0Record = { events: [], environment: "Chrome worker with simulated WeChat APIs" };
+
+    function saveRecord(record) {
+      clearInterval(sampleTimer);
+      if (performance.memory) {
+        memorySamples.push({
+          elapsedMs: performance.now(),
+          jsHeapUsedBytes: performance.memory.usedJSHeapSize ?? null,
+          jsHeapTotalBytes: performance.memory.totalJSHeapSize ?? null,
+        });
+      }
+      const mainPagePeakJsHeapUsedBytes = Math.max(0, ...memorySamples.map(s => s.jsHeapUsedBytes || 0));
+      const workerPeakJsHeapUsedBytes = Number(record.workerPeakJsHeapUsedBytes || 0);
+      const peakJsHeapUsedBytes = Math.max(mainPagePeakJsHeapUsedBytes, workerPeakJsHeapUsedBytes);
+      record.memorySamples = memorySamples;
+      record.mainPagePeakJsHeapUsedBytes = mainPagePeakJsHeapUsedBytes;
+      record.mainPagePeakJsHeapUsedMB = Number((mainPagePeakJsHeapUsedBytes / 1048576).toFixed(3));
+      record.peakJsHeapUsedBytes = peakJsHeapUsedBytes;
+      record.peakJsHeapUsedMB = Number((peakJsHeapUsedBytes / 1048576).toFixed(3));
+      godotcsxStage0Record = record;
+      console.log(JSON.stringify({ savedByWorker: record.checks, route: record.route, aotStrip: record.aotStrip }));
+      fetch("/__stage0/record", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ output: outputFile, record }),
+      })
+        .then(response => {
+          if (!response.ok) throw new Error(`Saving Chrome record failed: ${response.status}`);
+          return response.json();
+        })
+        .then(result => console.log(`GODOTCSX_MINIGAME_RECORD_SAVED=${result.saved}`))
+        .catch(error => console.error(`GODOTCSX_MINIGAME_RECORD_ERROR=${error.message || error}`));
+    }
+
     worker.onmessage = ({ data }) => {
       if (data.type !== "stage0-record") {
         godotcsxStage0Record.events.push(data);
         console[data.level || "log"](...data.values);
         return;
       }
-      godotcsxStage0Record = data.record;
-      console.log(JSON.stringify({ savedByWorker: data.record.checks }));
-      fetch("/__stage0/record", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ output: new URLSearchParams(location.search).get("output") || "wechat-minigame-round6/chrome-host.raw.json", record: data.record }),
-      }).then(response => { if (!response.ok) throw new Error(`Saving Chrome record failed: ${response.status}`); return response.json(); })
-        .then(result => console.log(`GODOTCSX_MINIGAME_RECORD_SAVED=${result.saved}`))
-        .catch(error => console.error(error));
+      saveRecord(data.record);
     };
-    worker.onerror = event => console.error(event.message);
+    worker.onerror = event => {
+      const msg = event.message || "Worker error";
+      console.error(`GODOTCSX_MINIGAME_WORKER_ERROR=${msg}`);
+      saveRecord({
+        environment: "Chrome worker with simulated WeChat APIs",
+        route,
+        aotStrip,
+        checks: { workerError: false },
+        events: godotcsxStage0Record.events,
+        fatalEvents: [{ type: "workerError", message: msg }],
+        error: msg,
+        recordedAt: new Date().toISOString(),
+      });
+    };
     const offscreen = canvas.transferControlToOffscreen();
-    worker.postMessage({ canvas: offscreen }, [offscreen]);
+    worker.postMessage({ canvas: offscreen, aotStrip, route, timeoutMs }, [offscreen]);
   </script>
 </body>
 </html>
-
-

@@ -50,10 +50,14 @@ uint64_t MonoWasmHost::peak_heap_bytes = 0;
 
 static int godotcsx_aot_registered_count = 0;
 static bool godotcsx_aot_managed_registered = false;
+static const char *godotcsx_aot_registered_names[64] = {};
 
 extern "C" void godotcsx_aot_module_registered(const char *p_name) {
     if (!p_name || !*p_name) {
         return;
+    }
+    if (godotcsx_aot_registered_count < 64) {
+        godotcsx_aot_registered_names[godotcsx_aot_registered_count] = p_name;
     }
     godotcsx_aot_registered_count++;
     if (strcmp(p_name, "mono_aot_module_GodotCSX_Stage0_Managed_info") == 0) {
@@ -340,6 +344,12 @@ bool MonoWasmHost::boot() {
     mono_jiterp_parse_option("--no-jiterpreter-interp-entry-enabled");
     mono_jiterp_parse_option("--no-jiterpreter-jit-call-enabled");
     mono_wasm_load_runtime(0, key_pointers.size(), key_pointers.ptrw(), value_pointers.ptrw());
+    const int logged_aot_modules = godotcsx_aot_registered_count < 64 ? godotcsx_aot_registered_count : 64;
+    for (int i = 0; i < logged_aot_modules; i++) {
+        if (godotcsx_aot_registered_names[i]) {
+            print_line(String("GODOTCSX_AOT_MODULE_REGISTERED=") + String(godotcsx_aot_registered_names[i]));
+        }
+    }
     print_line(String("GODOTCSX_AOT_REGISTERED_COUNT=") + itos(godotcsx_aot_registered_count) +
             " managed=" + (godotcsx_aot_managed_registered ? "1" : "0"));
     print_line(String("GODOTCSX_MEMORY_BASELINE=") + itos(emscripten_get_heap_size()));

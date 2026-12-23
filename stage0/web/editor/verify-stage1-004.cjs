@@ -9,7 +9,9 @@ const { verifyOfficialAotStrip, verifyAotObjectSymbols } = require('./verify-cli
 const { unpackPck, assertPckStripPolicy } = require('./pck-tools.cjs');
 const { bytesToMB } = require('./verify-script-benchmark.cjs');
 
-const [run, project, rate, variant] = process.argv.slice(2);
+const [run, project, rate, variant, expectedProfileArg, expectedMiniGameArg] = process.argv.slice(2);
+const expectedModuleProfile = expectedProfileArg || 'default';
+const expectedMiniGameHost = expectedMiniGameArg === 'true';
 const read = file => fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '');
 const json = file => JSON.parse(read(file));
 const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
@@ -17,12 +19,14 @@ const digest = file => hash(fs.readFileSync(file));
 
 assert(['TravelRate', 'CruiseRate'].includes(rate));
 assert(['interpreter', 'aot', 'aot-strip'].includes(variant));
+assert(['default', 'slim-2d'].includes(expectedModuleProfile));
 const expected = rate === 'TravelRate' ? 100 : 417.5;
 const manifest = json(run + '/build-manifest.json');
 assert.equal(manifest.variant, variant);
 assert.equal(manifest.route, 'net10');
 assert.equal(manifest.exceptionMode, 'js');
-assert.equal(manifest.miniGameHost, false);
+assert.equal(manifest.moduleProfile || 'default', expectedModuleProfile);
+assert.equal(Boolean(manifest.miniGameHost), expectedMiniGameHost);
 assert.equal(path.resolve(manifest.outputRoot), path.resolve(run));
 assert.equal(path.resolve(manifest.projectRoot), path.resolve(project));
 
@@ -273,7 +277,8 @@ assert(packLog.includes(`GODOTCSX_SCENE_CONVERTED=editor_scene.tscn input_sha256
 assert(packLog.includes(`GODOTCSX_SCENE_CONVERTED=scenes/collectible_item.tscn input_sha256=${subInput} output_sha256=${subOutput}`));
 
 const templates = json(run + '/template-hashes.json');
-for (const name of ['godot.js', 'godot.wasm']) {
+const requiredTemplates = expectedMiniGameHost ? ['godot.js', 'godot.wasm', 'godot.runtime.js'] : ['godot.js', 'godot.wasm'];
+for (const name of requiredTemplates) {
     const file = path.resolve(run, 'web', name);
     const entries = templates.filter(t => path.resolve(t.path) === file);
     assert.equal(entries.length, 1, file);
@@ -410,7 +415,7 @@ if (variant === 'aot' || variant === 'aot-strip') {
         assert(registrations.includes('mono_aot_module_' + path.basename(object, '.dll.o').replace(/[.-]/g, '_') + '_info'));
     }
     assert(events.includes('GODOTCSX_CHECK_AOT_SCENE=PASS'));
-    runtimeAot = verifyAotRuntime(events, registrations, variant);
+    runtimeAot = verifyAotRuntime(events, registrations, variant, { requireModuleLines: true });
     if (variant === 'aot-strip') {
         assert.equal(manifest.hotReloadIncluded, false);
         assert(events.includes('GODOTCSX_HOT_RELOAD=DISABLED_AOT_STRIP'));
@@ -469,7 +474,7 @@ if (variant === 'aot' || variant === 'aot-strip') {
 } else {
     assert.equal(manifest.aotModules.length, 0);
     assert(!args.includes('-p:RunAOTCompilation=true'));
-    runtimeAot = verifyAotRuntime(events, [], variant);
+    runtimeAot = verifyAotRuntime(events, [], variant, { requireModuleLines: true });
 }
 
 for (const name of ['strict', 'strict-full']) {
@@ -496,9 +501,15 @@ const sizes = json(run + '/artifact-sizes.json').files.map(item => {
     };
 });
 assert.deepEqual(sizes.map(s => s.name).sort(), ['godot.pck', 'godot.wasm']);
+if (expectedModuleProfile === 'slim-2d' && variant === 'aot-strip') {
+    const wasmSize = sizes.find(s => s.name === 'godot.wasm');
+    assert(wasmSize.brotliBytes <= 5 * 1048576, `slim-2d aot-strip godot.wasm.br (${wasmSize.brotliMB} MB) exceeds 5.000 MB budget`);
+}
 
 const out = {
     variant,
+    moduleProfile: expectedModuleProfile,
+    miniGameHost: expectedMiniGameHost,
     rate,
     expected,
     project,
