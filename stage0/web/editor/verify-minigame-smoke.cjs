@@ -11,6 +11,44 @@ const { bytesToMB } = require('./verify-script-benchmark.cjs');
 const BYTES_PER_MB = 1048576;
 const sha256 = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
 
+const EXCLUDED_PACKAGE_FILES = new Set([
+  'package-manifest.json',
+  'README.md',
+  'chrome-host.raw.json',
+  'chrome-minigame.raw.json',
+  'project.private.config.json',
+]);
+
+function computePackageFingerprintFromEntries(packageFiles) {
+  const canonical = [...packageFiles]
+    .filter(item => !EXCLUDED_PACKAGE_FILES.has(item.path))
+    .sort((a, b) => a.path.localeCompare(b.path))
+    .map(item => `${item.path}:${item.rawBytes}:${item.sha256.toLowerCase()}`)
+    .join('\n');
+  return sha256(Buffer.from(canonical, 'utf8'));
+}
+
+function enumeratePackageDiskFiles(packageDir) {
+  const files = [];
+  function walk(dir) {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walk(full);
+      } else {
+        const rel = path.relative(packageDir, full).split(path.sep).join('/');
+        if (!EXCLUDED_PACKAGE_FILES.has(rel)) {
+          const bytes = fs.readFileSync(full);
+          files.push({ path: rel, rawBytes: bytes.length, sha256: sha256(bytes) });
+        }
+      }
+    }
+  }
+  walk(packageDir);
+  files.sort((a, b) => a.path.localeCompare(b.path));
+  return files;
+}
+
 const HOST_REQUIRED_MARKERS = [
   'GODOTCSX_SUBPACKAGE_GODOT=PASS',
   'GODOTCSX_SUBPACKAGE_ASSETS=PASS',
@@ -162,7 +200,64 @@ function verifyMiniGameSmoke({
     'web/godot.runtime.js SHA-256 does not match template-hashes.json godot.runtime.js'
   );
 
+  // Full-package fingerprint binding (covering host JS, game.json, entrypoints, WASM, and PCK):
+  // prevents stale worker logs from older packages (e.g., STAGE1-008 host JS) from passing against a newer package.
+  assert(Array.isArray(packageManifest.packageFiles) && packageManifest.packageFiles.length > 0, 'package-manifest.json missing packageFiles');
+  const expectedPackageFingerprint = computePackageFingerprintFromEntries(packageManifest.packageFiles);
+  if (packageManifest.packageFingerprint) {
+    assert.equal(
+      packageManifest.packageFingerprint.toLowerCase(),
+      expectedPackageFingerprint,
+      'package-manifest.json packageFingerprint disagrees with packageFiles'
+    );
+  }
+  const manifestHostRuntime = packageManifest.packageFiles.find(item => item.path === 'code/runtime.js');
+  const manifestGameJson = packageManifest.packageFiles.find(item => item.path === 'game.json');
+  assert(manifestHostRuntime, 'package-manifest.json missing code/runtime.js entry');
+  assert(manifestGameJson, 'package-manifest.json missing game.json entry');
+
+  assert(
+    typeof smokeRecord.packageVerification.packageFingerprint === 'string' && /^[0-9a-f]{64}$/i.test(smokeRecord.packageVerification.packageFingerprint),
+    'Mini-game smoke record missing 64-hex packageVerification.packageFingerprint (cannot bind worker run to current host JS and package files)'
+  );
+  assert.equal(
+    smokeRecord.packageVerification.packageFingerprint.toLowerCase(),
+    expectedPackageFingerprint,
+    'Mini-game smoke packageVerification.packageFingerprint does not match current package-manifest.json'
+  );
+  assert(
+    typeof smokeRecord.packageVerification.packageHostRuntimeJsSha256 === 'string' && /^[0-9a-f]{64}$/i.test(smokeRecord.packageVerification.packageHostRuntimeJsSha256),
+    'Mini-game smoke record missing packageVerification.packageHostRuntimeJsSha256'
+  );
+  assert.equal(
+    smokeRecord.packageVerification.packageHostRuntimeJsSha256.toLowerCase(),
+    manifestHostRuntime.sha256.toLowerCase(),
+    'Mini-game smoke code/runtime.js SHA-256 does not match current package'
+  );
+  if (smokeRecord.packageVerification.packageGameJsonSha256) {
+    assert.equal(
+      smokeRecord.packageVerification.packageGameJsonSha256.toLowerCase(),
+      manifestGameJson.sha256.toLowerCase(),
+      'Mini-game smoke game.json SHA-256 does not match current package'
+    );
+  }
+  if (typeof smokeRecord.packageVerification.packageTotalBytes === 'number') {
+    assert.equal(
+      smokeRecord.packageVerification.packageTotalBytes,
+      packageManifest.totalBytes,
+      'Mini-game smoke packageTotalBytes does not match current package'
+    );
+  }
+
   if (webDir && packageDir) {
+    const diskPkgFiles = enumeratePackageDiskFiles(packageDir);
+    const diskPackageFingerprint = computePackageFingerprintFromEntries(diskPkgFiles);
+    assert.equal(
+      diskPackageFingerprint,
+      expectedPackageFingerprint,
+      'On-disk package files do not match package-manifest.json packageFingerprint'
+    );
+
     const diskWasm = fs.readFileSync(path.join(webDir, 'godot.wasm'));
     const diskWasmBr = fs.readFileSync(path.join(packageDir, 'subpackage', 'godot', 'godot.wasm.br'));
     const diskDecompressed = zlib.brotliDecompressSync(diskWasmBr);
@@ -170,9 +265,11 @@ function verifyMiniGameSmoke({
     assert.equal(sha256(diskDecompressed), templateWasmSha, 'On-disk subpackage/godot/godot.wasm.br decompressed SHA-256 does not match template-hashes.json');
     assert(diskDecompressed.equals(diskWasm), 'On-disk godot.wasm.br does not decompress identically to web/godot.wasm');
 
-    const diskPkgPck = fs.readFileSync(path.join(packageDir, 'subpackage', 'assets', 'godot.pck'));
+    const pkgPckTxt = path.join(packageDir, 'subpackage', 'assets', 'godot.pck.bin.txt');
+    const pkgPckPath = fs.existsSync(pkgPckTxt) ? pkgPckTxt : path.join(packageDir, 'subpackage', 'assets', 'godot.pck');
+    const diskPkgPck = fs.readFileSync(pkgPckPath);
     const diskWebPck = fs.readFileSync(path.join(webDir, 'godot.pck'));
-    assert(diskPkgPck.equals(diskWebPck), 'On-disk subpackage/assets/godot.pck differs from web/godot.pck');
+    assert(diskPkgPck.equals(diskWebPck), 'On-disk subpackage/assets PCK differs from web/godot.pck');
 
     const diskRuntimeJs = fs.readFileSync(path.join(webDir, 'godot.runtime.js'));
     assert.equal(sha256(diskRuntimeJs), templateRuntimeJsSha, 'On-disk web/godot.runtime.js does not match template-hashes.json');
@@ -261,6 +358,10 @@ function verifyMiniGameSmoke({
     totalPackageBytes: packageManifest.totalBytes,
     totalPackageMB: packageManifest.totalPackageMB,
     budgets: packageManifest.budgets,
+    packageFingerprint: expectedPackageFingerprint,
+    packageHostRuntimeJsSha256: manifestHostRuntime.sha256.toLowerCase(),
+    packageGameJsonSha256: manifestGameJson.sha256.toLowerCase(),
+    smokeStartedAt: smokeRecord.startedAt || null,
     wasmDecompressedSha256: templateWasmSha,
     godotRuntimeJsSha256: templateRuntimeJsSha,
     peakWasmMemoryBytes,

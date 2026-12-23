@@ -66,7 +66,8 @@ const server = http.createServer(async (request, response) => {
       return;
     }
     if (request.method === 'GET' && url.pathname === '/__stage0/mini-game-pack' && miniGamePackagePath) {
-      if (url.searchParams.get('path') !== 'wxfile://game/subpackage/assets/godot.pck') {
+      const requestedPackPath = url.searchParams.get('path');
+      if (!['subpackage/assets/godot.pck.bin.txt', 'subpackage/assets/godot.pck', 'wxfile://game/subpackage/assets/godot.pck'].includes(requestedPackPath)) {
         response.writeHead(400);
         response.end('Unexpected PCK path');
         return;

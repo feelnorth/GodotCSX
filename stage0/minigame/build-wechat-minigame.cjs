@@ -11,9 +11,57 @@ const BYTES_PER_MB = 1048576;
 const toMB = bytes => Number((bytes / BYTES_PER_MB).toFixed(3));
 const sha256 = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
 
+function canonicalizePath(targetPath) {
+  let current = path.resolve(targetPath);
+  const tail = [];
+  while (!fs.existsSync(current)) {
+    const parent = path.dirname(current);
+    if (parent === current) break;
+    tail.unshift(path.basename(current));
+    current = parent;
+  }
+  const realBase = fs.existsSync(current) ? fs.realpathSync.native(current) : current;
+  return tail.length ? path.join(realBase, ...tail) : realBase;
+}
+
 function isWithinDirectory(baseDir, targetDir) {
-  const relative = path.relative(baseDir, targetDir);
+  const relative = path.relative(canonicalizePath(baseDir), canonicalizePath(targetDir));
   return Boolean(relative) && !relative.startsWith('..') && !path.isAbsolute(relative);
+}
+
+// A manifest identifies outputs of an earlier build. It does not grant ownership
+// of additional files subsequently placed in the same directory.
+function assertReplaceablePackage(directory) {
+  const manifestPath = path.join(directory, 'package-manifest.json');
+  if (!fs.lstatSync(directory).isDirectory() || !fs.lstatSync(manifestPath, { throwIfNoEntry: false })?.isFile()) {
+    throw new Error('Expected a generated package directory with a regular package-manifest.json.');
+  }
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8').replace(/^\uFEFF/, ''));
+  const files = new Set((manifest.packageFiles || []).map(file => file.path));
+  for (const required of ['game.js', 'game.json', 'code/runtime.js', 'subpackage/godot/godot.wasm.br']) {
+    if (!files.has(required)) throw new Error('Unrecognized mini-game package manifest.');
+  }
+  files.add('package-manifest.json');
+  files.add('README.md');
+  const directories = new Set();
+  for (const file of files) {
+    const parts = file.split('/');
+    while (parts.length > 1) {
+      parts.pop();
+      directories.add(parts.join('/'));
+    }
+  }
+  function check(dir, prefix) {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const name = prefix + entry.name;
+      if (entry.isDirectory() && directories.has(name)) {
+        check(path.join(dir, entry.name), name + '/');
+      } else if (!entry.isFile() || !files.has(name)) {
+        throw new Error(`Refusing to replace package containing an unowned entry: ${name}`);
+      }
+    }
+  }
+  check(directory, '');
 }
 
 function parseArgs(argv) {
@@ -66,7 +114,8 @@ function buildWeChatMiniGamePackage(sourceDirArg, packageDirArg, options = {}) {
   const packageDirectory = path.resolve(packageDirArg);
   const workspace = path.resolve(__dirname, '..', '..');
   const tempRoot = path.resolve(os.tmpdir());
-  const appId = process.env.GODOTCSX_WECHAT_APP_ID || 'touristappid';
+  // Never inject environment credentials into the delivered acceptance package; AppID is injected ONLY into isolated DevTools copies.
+  const appId = 'touristappid';
 
   const allowedLocation = isWithinDirectory(workspace, packageDirectory) || isWithinDirectory(tempRoot, packageDirectory);
   if (!allowedLocation) {
@@ -191,10 +240,7 @@ function buildWeChatMiniGamePackage(sourceDirArg, packageDirArg, options = {}) {
   runtime = `${runtime.slice(0, epilogue)}\nmodule.exports = globalThis.GodotCSXCreateModule;\n`;
 
   if (fs.existsSync(packageDirectory)) {
-    const previousManifest = path.join(packageDirectory, 'package-manifest.json');
-    if (!fs.existsSync(previousManifest)) {
-      throw new Error('The output directory already exists without a generated package manifest.');
-    }
+    assertReplaceablePackage(packageDirectory);
     const resolvedOutput = fs.realpathSync(packageDirectory);
     const resolvedWorkspace = fs.realpathSync(workspace);
     const resolvedTemp = fs.realpathSync(tempRoot);
@@ -213,9 +259,17 @@ function buildWeChatMiniGamePackage(sourceDirArg, packageDirArg, options = {}) {
   for (const name of ['game.js', 'index.js', 'game.json', 'project.config.json', 'README.md']) {
     fs.copyFileSync(path.join(__dirname, name), path.join(packageDirectory, name));
   }
+  const copiedGameJson = JSON.parse(fs.readFileSync(path.join(packageDirectory, 'game.json'), 'utf8'));
+  if (Object.prototype.hasOwnProperty.call(copiedGameJson, 'workers')) {
+    const workersDir = typeof copiedGameJson.workers === 'string' ? copiedGameJson.workers.trim() : '';
+    if (!workersDir || !fs.existsSync(path.join(packageDirectory, workersDir))) {
+      fs.rmSync(packageDirectory, { recursive: true, force: true });
+      throw new Error('game.json must not declare an empty or non-existent "workers" directory.');
+    }
+  }
   fs.copyFileSync(path.join(__dirname, 'runtime.js'), path.join(packageDirectory, 'code/runtime.js'));
   fs.copyFileSync(path.join(sourceDirectory, 'godot.wasm.br'), path.join(packageDirectory, 'subpackage/godot/godot.wasm.br'));
-  fs.copyFileSync(path.join(sourceDirectory, 'godot.pck'), path.join(packageDirectory, 'subpackage/assets/godot.pck'));
+  fs.copyFileSync(path.join(sourceDirectory, 'godot.pck'), path.join(packageDirectory, 'subpackage/assets/godot.pck.bin.txt'));
   for (const name of ['godot.audio.worklet.js', 'godot.audio.position.worklet.js']) {
     const source = path.join(sourceDirectory, name);
     if (fs.existsSync(source)) fs.copyFileSync(source, path.join(packageDirectory, 'code', name));
@@ -264,6 +318,9 @@ function buildWeChatMiniGamePackage(sourceDirArg, packageDirArg, options = {}) {
   }
   enumerate(packageDirectory);
   packageFiles.sort((a, b) => a.path.localeCompare(b.path));
+  const packageFingerprint = sha256(
+    Buffer.from(packageFiles.map(item => `${item.path}:${item.rawBytes}:${item.sha256.toLowerCase()}`).join('\n'), 'utf8')
+  );
 
   const mainPackageBytes = packageFiles.filter(item => !item.path.startsWith('subpackage/')).reduce((sum, item) => sum + item.rawBytes, 0);
   const godotSubpackageBytes = packageFiles.filter(item => item.path.startsWith('subpackage/godot/')).reduce((sum, item) => sum + item.rawBytes, 0);
@@ -300,6 +357,7 @@ function buildWeChatMiniGamePackage(sourceDirArg, packageDirArg, options = {}) {
     aotStrip,
     miniGameHost: buildManifest ? Boolean(buildManifest.miniGameHost) : true,
     buildManifest: buildManifestFile ? path.relative(workspace, buildManifestFile).split(path.sep).join('/') : null,
+    packageFingerprint,
     wasmDecompressedSha256: decompressedWasmSha,
     wasmDecompressedMatchesRaw: true,
     sourceFiles,
@@ -334,7 +392,7 @@ function buildWeChatMiniGamePackage(sourceDirArg, packageDirArg, options = {}) {
       pckSha256: sha256(rawPckBytes),
     },
     measurementExcludes: [...excludedPackageFiles, 'IDE-generated files'],
-    systemRandomSource: 'wx.getRandomValues',
+    systemRandomSource: 'wx.getRandomValues | wx.getUserCryptoManager().getRandomValues | native crypto.getRandomValues',
     graphicsCanvas: 'wx.createCanvas() / WebGL2 context',
     validation: { chrome: 'pending', wechatDeveloperTools: 'pending', iosDevice: 'pending', androidDevice: 'pending' },
   };
@@ -348,4 +406,4 @@ if (require.main === module) {
   console.log(JSON.stringify(manifest, null, 2));
 }
 
-module.exports = { buildWeChatMiniGamePackage, BYTES_PER_MB, toMB };
+module.exports = { buildWeChatMiniGamePackage, assertReplaceablePackage, BYTES_PER_MB, toMB };

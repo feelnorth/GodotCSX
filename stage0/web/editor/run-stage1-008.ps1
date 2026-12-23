@@ -140,7 +140,7 @@ function Run-MiniGamePackageAndSmoke([string]$CaseName, [string]$Variant, [strin
             "--output-root", "`"$RunDir`"",
             "--port", "$port",
             "--mini-game-wasm-path", "`"$pkgDir/subpackage/godot/godot.wasm.br`"",
-            "--mini-game-package-path", "`"$pkgDir/subpackage/assets/godot.pck`"",
+            "--mini-game-package-path", "`"$pkgDir/subpackage/assets/godot.pck.bin.txt`"",
             "--mini-game-godot-runtime-path", "`"$pkgDir/code/godot.runtime.js`"",
             "--mini-game-mono-runtime-path", "`"$pkgDir/code/runtime.js`""
         )

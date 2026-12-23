@@ -152,10 +152,13 @@ try {
   // Compute on-disk hashes linking packaged mini-game files directly to web build outputs.
   const pkgWasmBrPath = path.join(resolvedPackageDir, 'subpackage', 'godot', 'godot.wasm.br');
   const webWasmPath = path.join(resolvedWebDir, 'godot.wasm');
-  const pkgPckPath = path.join(resolvedPackageDir, 'subpackage', 'assets', 'godot.pck');
+  const pkgPckCandidate = path.join(resolvedPackageDir, 'subpackage', 'assets', 'godot.pck.bin.txt');
+  const pkgPckPath = await fs.access(pkgPckCandidate).then(() => pkgPckCandidate, () => path.join(resolvedPackageDir, 'subpackage', 'assets', 'godot.pck'));
   const webPckPath = path.join(resolvedWebDir, 'godot.pck');
   const pkgRuntimeJsPath = path.join(resolvedPackageDir, 'code', 'godot.runtime.js');
   const webRuntimeJsPath = path.join(resolvedWebDir, 'godot.runtime.js');
+  const pkgHostRuntimeJsPath = path.join(resolvedPackageDir, 'code', 'runtime.js');
+  const pkgGameJsonPath = path.join(resolvedPackageDir, 'game.json');
 
   const pkgWasmBrBytes = await fs.readFile(pkgWasmBrPath);
   const pkgWasmDecompressed = zlib.brotliDecompressSync(pkgWasmBrBytes);
@@ -164,8 +167,47 @@ try {
   const webPckBytes = await fs.readFile(webPckPath);
   const pkgRuntimeJsBytes = await fs.readFile(pkgRuntimeJsPath);
   const webRuntimeJsBytes = await fs.readFile(webRuntimeJsPath);
+  const pkgHostRuntimeJsBytes = await fs.readFile(pkgHostRuntimeJsPath);
+  const pkgGameJsonBytes = await fs.readFile(pkgGameJsonPath);
+
+  // Compute canonical full-package fingerprint (covering host JS, game.json, entrypoints, WASM, and PCK)
+  // so stale worker logs from older host packages can never be reused for a newer package.
+  const excludedFiles = new Set([
+    'package-manifest.json',
+    'README.md',
+    'chrome-host.raw.json',
+    'chrome-minigame.raw.json',
+    'project.private.config.json',
+  ]);
+  const enumeratedPkgFiles = [];
+  async function walkPackage(dir) {
+    for (const entry of await fs.readdir(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        await walkPackage(full);
+      } else {
+        const rel = path.relative(resolvedPackageDir, full).split(path.sep).join('/');
+        if (!excludedFiles.has(rel)) {
+          const bytes = await fs.readFile(full);
+          enumeratedPkgFiles.push({ path: rel, rawBytes: bytes.length, sha256: sha256(bytes) });
+        }
+      }
+    }
+  }
+  await walkPackage(resolvedPackageDir);
+  enumeratedPkgFiles.sort((a, b) => a.path.localeCompare(b.path));
+  const packageFingerprint = sha256(
+    Buffer.from(enumeratedPkgFiles.map(item => `${item.path}:${item.rawBytes}:${item.sha256.toLowerCase()}`).join('\n'), 'utf8')
+  );
+  const packageTotalBytes = enumeratedPkgFiles.reduce((sum, item) => sum + item.rawBytes, 0);
 
   const packageVerification = {
+    packageFingerprint,
+    packageFileCount: enumeratedPkgFiles.length,
+    packageTotalBytes,
+    packageTotalMB: toMB(packageTotalBytes),
+    packageHostRuntimeJsSha256: sha256(pkgHostRuntimeJsBytes),
+    packageGameJsonSha256: sha256(pkgGameJsonBytes),
     packageWasmBrBytes: pkgWasmBrBytes.length,
     packageWasmBrMB: toMB(pkgWasmBrBytes.length),
     packageWasmBrSha256: sha256(pkgWasmBrBytes),

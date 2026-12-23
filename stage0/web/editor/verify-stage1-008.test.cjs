@@ -137,8 +137,12 @@ function createValidSmokeRecord({ variant, webDir, pkgDir, aotModules }) {
   const pkgWasmBr = fs.readFileSync(path.join(pkgDir, 'subpackage', 'godot', 'godot.wasm.br'));
   const decompressed = zlib.brotliDecompressSync(pkgWasmBr);
   const webPck = fs.readFileSync(path.join(webDir, 'godot.pck'));
-  const pkgPck = fs.readFileSync(path.join(pkgDir, 'subpackage', 'assets', 'godot.pck'));
+  const pkgPckTxt = path.join(pkgDir, 'subpackage', 'assets', 'godot.pck.bin.txt');
+  const pkgPck = fs.readFileSync(fs.existsSync(pkgPckTxt) ? pkgPckTxt : path.join(pkgDir, 'subpackage', 'assets', 'godot.pck'));
   const webRuntimeJs = fs.readFileSync(path.join(webDir, 'godot.runtime.js'));
+  const pkgManifest = JSON.parse(fs.readFileSync(path.join(pkgDir, 'package-manifest.json'), 'utf8'));
+  const pkgHostRuntimeJs = fs.readFileSync(path.join(pkgDir, 'code', 'runtime.js'));
+  const pkgGameJson = fs.readFileSync(path.join(pkgDir, 'game.json'));
 
   return {
     route: `net10-${variant}-eh-js`,
@@ -154,6 +158,10 @@ function createValidSmokeRecord({ variant, webDir, pkgDir, aotModules }) {
     peakJsHeapUsedBytes: 12582912,
     peakJsHeapUsedMB: 12,
     packageVerification: {
+      packageFingerprint: pkgManifest.packageFingerprint,
+      packageTotalBytes: pkgManifest.totalBytes,
+      packageHostRuntimeJsSha256: sha256(pkgHostRuntimeJs),
+      packageGameJsonSha256: sha256(pkgGameJson),
       packageWasmDecompressedSha256: sha256(decompressed),
       webWasmSha256: sha256(webWasm),
       wasmDecompressedMatchesWeb: decompressed.equals(webWasm),
@@ -439,7 +447,27 @@ test('verify-minigame-smoke accepts valid aot-strip smoke and rejects missing St
       templateHashes: fixture.templateHashes,
     }), /GODOTCSX_AOT_MODULE_REGISTERED/);
 
-    // Negative 6: on-disk godot.wasm.br tampered after packaging
+    // Negative 6: legacy worker smoke missing packageFingerprint (e.g. old 008 worker log reused for 009)
+    const legacySmoke = structuredClone(baseSmoke);
+    delete legacySmoke.packageVerification.packageFingerprint;
+    assert.throws(() => verifyMiniGameSmoke({
+      smokeRecord: legacySmoke,
+      packageManifest: pkgManifest,
+      buildManifest: fixture.buildManifest,
+      templateHashes: fixture.templateHashes,
+    }), /missing 64-hex packageVerification\.packageFingerprint/);
+
+    // Negative 7: worker smoke from a different host JS package (same WASM/PCK, different packageFingerprint/code/runtime.js)
+    const differentHostSmoke = structuredClone(baseSmoke);
+    differentHostSmoke.packageVerification.packageFingerprint = '1'.repeat(64);
+    assert.throws(() => verifyMiniGameSmoke({
+      smokeRecord: differentHostSmoke,
+      packageManifest: pkgManifest,
+      buildManifest: fixture.buildManifest,
+      templateHashes: fixture.templateHashes,
+    }), /packageFingerprint does not match/);
+
+    // Negative 8: on-disk godot.wasm.br tampered after packaging
     fs.writeFileSync(path.join(pkgDir, 'subpackage', 'godot', 'godot.wasm.br'), zlib.brotliCompressSync(Buffer.from('tampered-wasm')));
     assert.throws(() => verifyMiniGameSmoke({
       smokeRecord: baseSmoke,
@@ -448,7 +476,7 @@ test('verify-minigame-smoke accepts valid aot-strip smoke and rejects missing St
       templateHashes: fixture.templateHashes,
       webDir: fixture.webDir,
       packageDir: pkgDir,
-    }), /On-disk subpackage\/godot\/godot\.wasm\.br/);
+    }), /On-disk package files do not match|On-disk subpackage\/godot\/godot\.wasm\.br/);
   } finally {
     fs.rmSync(fixture.runDir, { recursive: true, force: true });
   }
