@@ -64,8 +64,8 @@ func pack_editor_scene(packer: PCKPacker, project: String, managed: String, outp
 
 func _init():
     var args = OS.get_cmdline_user_args()
-    if args.size() != 4:
-        push_error("Expected project directory, run-local managed directory, output PCK and hot-reload DLL")
+    if args.size() < 3 or args.size() > 4:
+        push_error("Expected project directory, run-local managed directory, output PCK and optional hot-reload DLL")
         quit(1)
         return
     # The host boots Mono and then instantiates the converted editor scene.
@@ -104,7 +104,8 @@ func _init():
             if packer.add_file("res://managed/" + file, args[1].path_join(file)) != OK:
                 quit(4)
                 return
-    if packer.add_file("res://hot-reload/patch.dll", args[3]) != OK:
-        quit(5)
-        return
+    if args.size() == 4:
+        if not FileAccess.file_exists(args[3]) or packer.add_file("res://hot-reload/patch.dll", args[3]) != OK:
+            quit(5)
+            return
     quit(0 if packer.flush() == OK else 6)

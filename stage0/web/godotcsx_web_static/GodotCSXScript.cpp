@@ -11,6 +11,12 @@ GodotCSXScript::ManagedGet GodotCSXScript::managed_get = nullptr;
 GodotCSXScript::ManagedCall GodotCSXScript::managed_call = nullptr;
 GodotCSXScript::ManagedNotification GodotCSXScript::managed_notification = nullptr;
 GodotCSXScript::ManagedFree GodotCSXScript::managed_free = nullptr;
+int GodotCSXScript::create_call_count = 0;
+int GodotCSXScript::set_call_count = 0;
+int GodotCSXScript::get_call_count = 0;
+int GodotCSXScript::call_call_count = 0;
+int GodotCSXScript::notification_call_count = 0;
+int GodotCSXScript::free_call_count = 0;
 
 void GodotCSXScript::configure(ManagedCreate p_create, ManagedSet p_set, ManagedGet p_get,
         ManagedCall p_call, ManagedNotification p_notification, ManagedFree p_free) {
@@ -20,6 +26,12 @@ void GodotCSXScript::configure(ManagedCreate p_create, ManagedSet p_set, Managed
     managed_call = p_call;
     managed_notification = p_notification;
     managed_free = p_free;
+    create_call_count = 0;
+    set_call_count = 0;
+    get_call_count = 0;
+    call_call_count = 0;
+    notification_call_count = 0;
+    free_call_count = 0;
 }
 
 void GodotCSXScript::_bind_methods() {}
@@ -119,11 +131,15 @@ GDExtensionBool script_set(void *p_data, GDExtensionConstStringNamePtr p_name, G
         const auto &field = script_exports[index];
         if (name != StringName(field.name)) continue;
         if (field.type == Variant::FLOAT && (value.get_type() == Variant::FLOAT || value.get_type() == Variant::INT)) {
-            return GodotCSXScript::managed_set(data->managed, index, (double)value, nullptr, 0);
+            uint8_t ok = GodotCSXScript::managed_set(data->managed, index, (double)value, nullptr, 0);
+            if (ok) GodotCSXScript::set_call_count++;
+            return ok;
         }
         if (field.type == Variant::STRING && value.get_type() == Variant::STRING) {
             CharString text = String(value).utf8();
-            return GodotCSXScript::managed_set(data->managed, index, 0, text.get_data(), text.length());
+            uint8_t ok = GodotCSXScript::managed_set(data->managed, index, 0, text.get_data(), text.length());
+            if (ok) GodotCSXScript::set_call_count++;
+            return ok;
         }
         return false;
     }
@@ -141,6 +157,7 @@ GDExtensionBool script_get(void *p_data, GDExtensionConstStringNamePtr p_name, G
         if (length < 0) return false;
         if (field.type == Variant::FLOAT) {
             *static_cast<Variant *>(r_value) = number;
+            GodotCSXScript::get_call_count++;
             return true;
         }
         PackedByteArray bytes;
@@ -149,6 +166,7 @@ GDExtensionBool script_get(void *p_data, GDExtensionConstStringNamePtr p_name, G
         if (written != length) return false;
         bytes.set(length, 0);
         *static_cast<Variant *>(r_value) = String::utf8(reinterpret_cast<const char *>(bytes.ptr()), length);
+        GodotCSXScript::get_call_count++;
         return true;
     }
     return false;
@@ -235,12 +253,16 @@ void script_call(void *p_data, GDExtensionConstStringNamePtr p_method, const GDE
     if (method == StringName("_ready")) id = 1;
     else if (method == StringName("_process")) id = 2;
     else if (method == StringName("_notification")) id = 3;
-    if (GodotCSXScript::managed_call(data->managed, id, argument)) r_error->error = GDEXTENSION_CALL_OK;
+    if (GodotCSXScript::managed_call(data->managed, id, argument)) {
+        GodotCSXScript::call_call_count++;
+        r_error->error = GDEXTENSION_CALL_OK;
+    }
 }
 
 void script_notification(void *p_data, int32_t p_what, GDExtensionBool p_reversed) {
     // Node already invokes _ready and _process via call_func before forwarding
     // the corresponding notification to the ScriptInstance.
+    GodotCSXScript::notification_call_count++;
     GodotCSXScript::managed_notification(script_data(p_data)->managed, p_what, p_reversed);
 }
 
@@ -256,6 +278,7 @@ GDExtensionScriptLanguagePtr script_get_language(void *) { return nullptr; }
 void script_free(void *p_data) {
     auto *data = script_data(p_data);
     GodotCSXScript::managed_free(data->managed);
+    GodotCSXScript::free_call_count++;
     memdelete(data);
 }
 
@@ -298,6 +321,7 @@ ScriptInstance *GodotCSXScript::instance_create(Object *p_owner) {
         memdelete(data);
         return nullptr;
     }
+    create_call_count++;
     auto create = reinterpret_cast<GDExtensionInterfaceScriptInstanceCreate3>(
             GDExtension::get_interface_function("script_instance_create3"));
     if (!create) {

@@ -2,7 +2,8 @@
 param(
     [string]$GodotEditor = $env:GODOT_EDITOR,
     [string]$EvidenceRoot = ".generated-checks/work-orders/stage1/stage1-004/inspector/matrix",
-    [switch]$Resume
+    [switch]$Resume,
+    [string[]]$Cases = @("cruise-aot", "baseline-aot", "cruise-aot-strip", "baseline-aot-strip", "cruise-interpreter", "baseline-interpreter")
 )
 $ErrorActionPreference = "Stop"
 if ($PSVersionTable.PSVersion.Major -lt 7) { throw "PowerShell 7 is required." }
@@ -56,9 +57,14 @@ foreach ($item in $fields) {
 $matrix = @(
     @{ name = "cruise-aot"; field = "CruiseRate"; variant = "aot" },
     @{ name = "baseline-aot"; field = "TravelRate"; variant = "aot" },
+    @{ name = "cruise-aot-strip"; field = "CruiseRate"; variant = "aot-strip" },
+    @{ name = "baseline-aot-strip"; field = "TravelRate"; variant = "aot-strip" },
     @{ name = "cruise-interpreter"; field = "CruiseRate"; variant = "interpreter" },
     @{ name = "baseline-interpreter"; field = "TravelRate"; variant = "interpreter" }
 )
+$selectedCases = @($Cases | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+$matrix = @($matrix | Where-Object { $selectedCases -contains $_.name })
+if ($matrix.Count -eq 0) { throw "No recognized cases were selected: $($selectedCases -join ', ')" }
 foreach ($case in $matrix) {
     $dir = Join-Path $EvidenceRoot $case.name
     New-Item -ItemType Directory -Force -Path $dir | Out-Null
@@ -130,7 +136,9 @@ foreach ($case in $matrix) {
             if (-not (Test-Path (Join-Path $profile "DevToolsActivePort"))) { throw "Chrome did not start for $($case.name)." }
             $endpoint = "http://127.0.0.1:" + (Get-Content (Join-Path $profile "DevToolsActivePort") -First 1)
             $chromeLog = Join-Path $dir "chrome.log"
-            & $node (Join-Path $repo "stage0/web/run-chrome-checks.mjs") --route "net10-$($case.variant)-eh-js" --url "http://127.0.0.1:$port/index.html" --output (Join-Path $run "chrome-smoke.json") --artifact-directory (Join-Path $run "web") --chrome-endpoint $endpoint --timeout-ms 90000 *> $chromeLog
+            $chromeArgs = @((Join-Path $repo "stage0/web/run-chrome-checks.mjs"), "--route", "net10-$($case.variant)-eh-js", "--url", "http://127.0.0.1:$port/index.html", "--output", (Join-Path $run "chrome-smoke.json"), "--artifact-directory", (Join-Path $run "web"), "--chrome-endpoint", $endpoint, "--timeout-ms", "90000")
+            if ($case.variant -eq "aot-strip") { $chromeArgs += "--aot-strip" }
+            & $node @chromeArgs *> $chromeLog
             if ($LASTEXITCODE -ne 0) { throw "Chrome smoke failed for $($case.name); see $chromeLog" }
         } finally {
             if ($server -and -not $server.HasExited) { Stop-Process -Id $server.Id -ErrorAction SilentlyContinue }

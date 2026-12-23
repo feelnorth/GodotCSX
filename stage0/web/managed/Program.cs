@@ -358,6 +358,7 @@ public static class Stage0Exports
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
     public static void RunHotReload(nint bytes, int size)
     {
+#if !STAGE0_AOT_STRIP
         try
         {
             GodotCSX.Stage0.HotReload.HotReloadEntry.Run(bytes, size);
@@ -366,6 +367,7 @@ public static class Stage0Exports
         {
             Console.Error.WriteLine($"GODOTCSX_HOT_RELOAD=FAIL {error}");
         }
+#endif
     }
 
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]

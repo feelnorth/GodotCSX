@@ -8,8 +8,8 @@ function verifyAotRuntime(events, registrations, variant) {
     const count = Number(match[1]);
     const managed = Number(match[2]);
     assert.equal(count, registrations.length, 'Runtime AOT registration count differs from generated driver');
-    assert.equal(managed, variant === 'aot' ? 1 : 0, 'Unexpected managed AOT registration flag');
-    if (variant === 'aot') {
+    assert.equal(managed, variant === 'aot' || variant === 'aot-strip' ? 1 : 0, 'Unexpected managed AOT registration flag');
+    if (variant === 'aot' || variant === 'aot-strip') {
         assert(registrations.includes('mono_aot_module_GodotCSX_Stage0_Managed_info'));
     } else {
         assert.equal(count, 0, 'Interpreter must not register AOT modules');

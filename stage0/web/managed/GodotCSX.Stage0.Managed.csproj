@@ -19,11 +19,14 @@
     <Compile Include="$(Stage0ProgramSource)" />
     <Compile Include="$(Stage0BusinessSource)" />
     <Compile Include="$(Stage0ScriptInstanceSource)" />
-    <Compile Include="$(Stage0HotReloadBridgeSource)" />
+    <Compile Include="$(Stage0HotReloadBridgeSource)" Condition="'$(Stage0AotStrip)' != 'true'" />
     <Compile Include="$(Stage0GodotApiSource)" />
     <Compile Include="$(Stage0GeneratedScriptExports)" />
     <TrimmerRootAssembly Include="System.Runtime" />
     <TrimmerRootAssembly Include="System.Console" />
   </ItemGroup>
+  <PropertyGroup Condition="'$(Stage0AotStrip)' == 'true'">
+    <DefineConstants>$(DefineConstants);STAGE0_AOT_STRIP</DefineConstants>
+  </PropertyGroup>
   <Import Project="../capture-publish.targets" />
 </Project>

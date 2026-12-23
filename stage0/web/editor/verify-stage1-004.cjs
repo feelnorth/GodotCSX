@@ -5,40 +5,16 @@ const crypto = require('node:crypto');
 const zlib = require('node:zlib');
 const assert = require('node:assert/strict');
 const { verifyAotRuntime } = require('./verify-aot-runtime.cjs');
+const { verifyOfficialAotStrip, verifyAotObjectSymbols } = require('./verify-cli-il.cjs');
+const { unpackPck, assertPckStripPolicy } = require('./pck-tools.cjs');
 const [run,project,rate,variant] = process.argv.slice(2);
 const read = file => fs.readFileSync(file,'utf8').replace(/^\uFEFF/,'');
 const json = file => JSON.parse(read(file));
 const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
 const digest = file => hash(fs.readFileSync(file));
 
-// Parse the unencrypted Godot 4.6.2 v3 directory and reject duplicate entries.
-function unpack(file) {
-    const bytes = fs.readFileSync(file);
-    assert.equal(bytes.toString('ascii',0,4),'GDPC');
-    assert.equal(bytes.readUInt32LE(4),3);
-    const base = Number(bytes.readBigUInt64LE(24));
-    let offset = Number(bytes.readBigUInt64LE(32));
-    const count = bytes.readUInt32LE(offset);
-    const files = new Map();
-    offset += 4;
-    for (let i=0; i<count; i++) {
-        const length = bytes.readUInt32LE(offset);
-        offset += 4;
-        const name = bytes.toString('utf8',offset,offset+length).replace(/\x00+$/,'');
-        offset += length;
-        const start = base + Number(bytes.readBigUInt64LE(offset));
-        const size = Number(bytes.readBigUInt64LE(offset+8));
-        const contents = bytes.subarray(start,start+size);
-        assert.equal(contents.length,size);
-        assert(!files.has(name),'Duplicate PCK entry '+name);
-        files.set(name,contents);
-        offset += 36;
-    }
-    return files;
-}
-
 assert(['TravelRate','CruiseRate'].includes(rate));
-assert(['interpreter','aot'].includes(variant));
+assert(['interpreter','aot','aot-strip'].includes(variant));
 const expected = rate==='TravelRate' ? 100 : 417.5;
 const manifest = json(run+'/build-manifest.json');
 assert.equal(manifest.variant,variant);
@@ -66,10 +42,13 @@ const inputs = {
 for (const [key,file] of Object.entries(inputs)) {
     const prefix = '-p:Stage0'+key+'=';
     const matches = args.filter(a=>a.startsWith(prefix));
-    assert.equal(matches.length,1,key);
-    assert.equal(path.resolve(matches[0].slice(prefix.length)),path.resolve(run,'managed',file));
-    if (['ProgramSource','ScriptInstanceSource','HotReloadBridgeSource'].includes(key)) {
-        assert.equal(digest(run+'/managed/'+file),digest(path.join(__dirname,'../managed',file)),file);
+    const required = !(variant==='aot-strip' && key==='HotReloadBridgeSource');
+    assert.equal(matches.length,required?1:0,key);
+    if (required) {
+        assert.equal(path.resolve(matches[0].slice(prefix.length)),path.resolve(run,'managed',file));
+        if (['ProgramSource','ScriptInstanceSource','HotReloadBridgeSource'].includes(key)) {
+            assert.equal(digest(run+'/managed/'+file),digest(path.join(__dirname,'../managed',file)),file);
+        }
     }
 }
 assert.equal(sourceHash,digest(run+'/managed/MyCSharpNode.cs'));
@@ -92,8 +71,8 @@ for (const mode of ['save','reopen']) {
     assert(log.includes('CONTROL='+rate+' EditorPropertyFloat value='+(mode==='save'?expected:333.25)));
     assert(log.includes('CONTROL=Tag EditorPropertyText value='+(mode==='save'?'player':'plugin-中文-🎮')));
 }
-const files=unpack(run+'/web/godot.pck');
-assert(![...files.keys()].some(name=>/\.cs$|script-exports\.json$/i.test(name)));
+const files=unpackPck(run+'/web/godot.pck');
+assertPckStripPolicy(files, variant, variant==='aot-strip' ? null : fs.readFileSync(run+'/hot-reload-build/GodotCSX.Stage0.HotReload.dll'));
 for (const name of ['main.tscn','main.gd','project.godot','scenes/probe.tscn']) assert(files.get(name).equals(fs.readFileSync(project+'/'+name)));
 assert(files.get('.godot/global_script_class_cache.cfg').equals(fs.readFileSync(project+'/global_script_class_cache.cfg')));
 assert(files.get('project.godot').includes('run/main_scene="res://main.tscn"'));
@@ -104,7 +83,11 @@ assert(files.has('managed/GodotCSX.Stage0.Managed.dll'));
 for (const file of fs.readdirSync(run+'/managed').filter(f=>/\.dll$|\.runtimeconfig\.json$/.test(f))) {
     assert(files.get('managed/'+file).equals(fs.readFileSync(run+'/managed/'+file)));
 }
-assert(files.get('hot-reload/patch.dll').equals(fs.readFileSync(run+'/hot-reload-build/GodotCSX.Stage0.HotReload.dll')));
+if (variant==='aot-strip') {
+    assert.equal(manifest.hotReloadIncluded,false);
+    assert(!fs.existsSync(run+'/managed/HotReloadBridge.cs'));
+    assert(!args.some(arg=>arg.includes('Stage0HotReloadBridgeSource=')));
+}
 const scene = read(project+'/editor_scene.tscn');
 const id = scene.match(/path="res:\/\/managed\/MyCSharpNode\.cs" id="([^"]+)"/)[1];
 const converted = scene.replace(/^\[ext_resource type="Script"[^\n]*\]/m,'[sub_resource type="GodotCSXScript" id="Script_player"]')
@@ -137,9 +120,29 @@ assert([...Object.values(rec.checks),...Object.values(rec.requiredMarkerChecks)]
 assert.equal(rec.sceneCheck,'PASS');
 const events=rec.events.filter(e=>e.type==='console').flatMap(e=>e.values??[]).map(String);
 let runtimeAot;
+let ilStripSummary = null;
+const nativeEntryLine = events.find(message => message.startsWith('GODOTCSX_NATIVE_ENTRY_VERIFIED='));
+assert(nativeEntryLine, 'Missing GODOTCSX_NATIVE_ENTRY_VERIFIED runtime counter marker');
+const nativeMatch = nativeEntryLine.match(/^GODOTCSX_NATIVE_ENTRY_VERIFIED=PASS create=(\d+) set=(\d+) get=(\d+) call=(\d+) free=(\d+)$/);
+assert(nativeMatch, 'Invalid GODOTCSX_NATIVE_ENTRY_VERIFIED marker: ' + nativeEntryLine);
+const nativeEntryVerified = {
+    marker: nativeEntryLine,
+    create: Number(nativeMatch[1]),
+    set: Number(nativeMatch[2]),
+    get: Number(nativeMatch[3]),
+    call: Number(nativeMatch[4]),
+    free: Number(nativeMatch[5]),
+};
+assert(nativeEntryVerified.create >= 2, 'Expected at least 2 managed ScriptInstance creations');
+assert(nativeEntryVerified.set >= 2, 'Expected at least 2 managed ScriptInstance property writes');
+assert(nativeEntryVerified.get >= 4, 'Expected at least 4 managed ScriptInstance property reads');
+assert(nativeEntryVerified.call >= 1, 'Expected at least 1 managed ScriptInstance method call');
+assert(nativeEntryVerified.free >= 1, 'Expected at least 1 managed ScriptInstance free');
 for (const marker of Object.keys(rec.requiredMarkerChecks)) {
     assert(events.some(message=>message.startsWith(marker)),marker);
 }
+if (variant==='aot-strip') assert(events.includes('GODOTCSX_HOT_RELOAD=DISABLED_AOT_STRIP'));
+else assert(events.some(message=>message==='GODOTCSX_CHECK_HOT_RELOAD=PASS result=42'));
 assert.equal(events.filter(s=>s==='GODOTCSX_CHECK_SCRIPT_INIT=PASS').length,2);
 assert.equal(events.filter(s=>s==='GODOTCSX_CHECK_SCRIPT_FREE=PASS').length,1);
 let prev=-1;
@@ -153,10 +156,12 @@ for (const name of ['godot.js','godot.wasm','godot.pck']) {
     assert(rec.requests.some(r=>r.url===new URL(name,rec.testUrl).href && r.status===200 && !r.error),name);
 }
 for (const label of ['SIGNAL','EXPORT']) {
-    assert(events.includes('GODOTCSX_CHECK_'+variant.toUpperCase()+'_'+label+'=PASS'));
+    const runtimeVariant = variant==='aot-strip'?'AOT':variant.toUpperCase();
+    assert(events.includes('GODOTCSX_CHECK_'+runtimeVariant+'_'+label+'=PASS'));
 }
-if (variant==='aot') {
-    assert(args.includes('-p:RunAOTCompilation=true') && args.includes('-p:WasmStripILAfterAOT=false'));
+if (variant==='aot' || variant==='aot-strip') {
+    assert(args.includes('-p:RunAOTCompilation=true'));
+    assert(args.includes('-p:WasmStripILAfterAOT='+(variant==='aot-strip'?'true':'false')));
     const driver = read(run+'/generated/driver-gen.c');
     const registrations = [...driver.matchAll(/mono_aot_register_module\s*\((mono_aot_module_\w+_info)\)/g)].map(m=>m[1]);
     const recordedRegistrations = [...driver.matchAll(/mono_aot_register_module\s*\((mono_aot_module_\w+_info)\);\s*godotcsx_aot_module_registered\s*\(\"\1\"\);/g)].map(match=>match[1]);
@@ -173,6 +178,54 @@ if (variant==='aot') {
     }
     assert(events.includes('GODOTCSX_CHECK_AOT_SCENE=PASS'));
     runtimeAot = verifyAotRuntime(events,registrations,variant);
+    if (variant==='aot-strip') {
+        assert.equal(manifest.hotReloadIncluded,false);
+        assert(events.includes('GODOTCSX_HOT_RELOAD=DISABLED_AOT_STRIP'));
+        const tokenArchiveDir = path.join(run, 'generated', 'aot-trim-tokens');
+        const tokenRecords = json(path.join(run, 'aot-trim-tokens.json'));
+        assert(Array.isArray(tokenRecords) && tokenRecords.length > 0, 'Missing archived aot-trim-tokens.json records');
+        const archivedTokenFiles = new Map();
+        for (const entry of tokenRecords) {
+            const fullPath = path.join(tokenArchiveDir, entry.path);
+            assert(fs.existsSync(fullPath), 'Missing archived token file: ' + fullPath);
+            assert.equal(fs.statSync(fullPath).size, entry.bytes, 'Token file byte length mismatch: ' + entry.path);
+            assert.equal(digest(fullPath), entry.sha256.toLowerCase(), 'Token file SHA-256 mismatch: ' + entry.path);
+            archivedTokenFiles.set(entry.path, read(fullPath));
+        }
+        const strippedAssemblies = [];
+        for (const file of fs.readdirSync(run+'/managed').filter(name=>name.endsWith('.dll') && !name.endsWith('.runtimeconfig.json')).sort()) {
+            const tokenKey = file.replace(/[^A-Za-z0-9]/g, '_') + '_compiled_methods.txt';
+            const tokenText = archivedTokenFiles.has(tokenKey) ? archivedTokenFiles.get(tokenKey) : null;
+            const isManaged = file === 'GodotCSX.Stage0.Managed.dll';
+            const report = verifyOfficialAotStrip(fs.readFileSync(path.join(run, 'managed', file)), {
+                assemblyName: file,
+                tokenText,
+                requireNoNonEhRetained: isManaged,
+                zeroIlTypes: isManaged ? [
+                    { fullTypeName: 'GodotCSX.Stage0.MyCSharpNode', minMethods: 5, requiredMethods: ['.ctor', '_Init', '_Ready', '_Process', '_Notification'] },
+                    { fullTypeName: 'GodotCSX.Stage0.ScriptExports', minMethods: 2, requiredMethods: ['Set', 'Get'] },
+                ] : [],
+            });
+            strippedAssemblies.push(report);
+        }
+        const managedReport = strippedAssemblies.find(item => item.name === 'GodotCSX.Stage0.Managed.dll');
+        assert(managedReport, 'Missing GodotCSX.Stage0.Managed.dll in stripped assemblies');
+        const managedObject = objects.find(item => path.basename(item) === 'GodotCSX.Stage0.Managed.dll.o');
+        assert(managedObject && fs.existsSync(managedObject), 'Missing GodotCSX.Stage0.Managed.dll.o in mono-aot-objects.txt');
+        const manifestObjEntry = manifest.inputHashes.find(item => path.resolve(item.path) === path.resolve(managedObject));
+        assert(manifestObjEntry && manifestObjEntry.sha256.toLowerCase() === digest(managedObject), 'GodotCSX.Stage0.Managed.dll.o hash mismatch against build-manifest.json');
+        const llvmNmPath = path.resolve(__dirname, '../../../.tools/emsdk/upstream/bin/llvm-nm.exe');
+        const aotObjectSymbols = verifyAotObjectSymbols(managedObject, managedReport.retainedMethods, llvmNmPath);
+        ilStripSummary = {
+            tokenManifestCount: tokenRecords.length,
+            assemblies: strippedAssemblies.map(({ retainedMethods, ...summary }) => summary),
+            managedRetainedMethods: managedReport.retainedMethods,
+            managedZeroIlTypes: managedReport.zeroIlTypes,
+            aotObjectSymbols,
+        };
+    } else {
+        assert(!args.includes('-p:WasmStripILAfterAOT=true'));
+    }
 } else {
     assert.equal(manifest.aotModules.length,0);
     assert(!args.includes('-p:RunAOTCompilation=true'));
@@ -196,5 +249,7 @@ for(const item of sizes) {
     assert(zlib.brotliDecompressSync(compressed).equals(fs.readFileSync(file)));
 }
 const out={variant,rate,expected,project,run,sourceHash,input,output,files:[...files.keys()],artifacts:rec.artifacts,aotModules:manifest.aotModules,
+    ilStrip:ilStripSummary,
+    nativeEntryVerified,
     runtimeAot,checks:Object.keys(rec.checks).length,required:rec.requiredMarkerCount,fatal:rec.fatalEvents.length,strict:'passed',strictFull:'passed',sizes};
 console.log(JSON.stringify(out,null,2));

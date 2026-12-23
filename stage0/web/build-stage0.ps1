@@ -131,7 +131,7 @@ function Get-Stage0InputHashes {
         foreach ($name in @("project.godot", "main.tscn", "main.gd", "scenes/probe.tscn", "editor_scene.tscn", "global_script_class_cache.cfg")) {
             Join-Path $projectRoot $name
         }
-        Join-Path $outputPath "hot-reload-build/GodotCSX.Stage0.HotReload.dll"
+        if ($Variant -ne "aot-strip") { Join-Path $outputPath "hot-reload-build/GodotCSX.Stage0.HotReload.dll" }
         Get-ChildItem -LiteralPath $managedPath -File | Select-Object -ExpandProperty FullName
         Get-ChildItem -LiteralPath $generatedPath -File | Where-Object { $_.Extension -in ".h", ".cs", ".c", ".json" } | Select-Object -ExpandProperty FullName
         Get-ChildItem -LiteralPath $modulePath -File | Where-Object { $_.Extension -in ".cpp", ".h" -or $_.Name -eq "SCsub" } | Select-Object -ExpandProperty FullName
@@ -177,6 +177,7 @@ if ($Step -in @("All", "Managed", "Template") -and -not $ResumeBuild) {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot "managed\Program.cs") -Destination $managedPath -Force
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot "managed\ScriptInstance.cs") -Destination $managedPath -Force
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot "managed\HotReloadBridge.cs") -Destination $managedPath -Force
+    if ($Variant -eq "aot-strip") { Remove-Item -LiteralPath (Join-Path $managedPath "HotReloadBridge.cs") -Force }
 }
 
 if ($Step -in @("All", "Managed") -and -not $ResumeBuild) {
@@ -220,7 +221,6 @@ if ($Step -in @("All", "Managed") -and -not $ResumeBuild) {
         "-p:Stage0BusinessSource=$(Join-Path $managedPath 'MyCSharpNode.cs')",
         "-p:Stage0ProgramSource=$(Join-Path $managedPath 'Program.cs')",
         "-p:Stage0ScriptInstanceSource=$(Join-Path $managedPath 'ScriptInstance.cs')",
-        "-p:Stage0HotReloadBridgeSource=$(Join-Path $managedPath 'HotReloadBridge.cs')",
         "-p:Stage0GodotApiSource=$(Join-Path $managedPath 'GodotApi.g.cs')",
         "-p:Stage0RuntimeFrameworkVersion=$($config.Runtime)",
         "-p:BaseIntermediateOutputPath=$buildPath\",
@@ -229,11 +229,13 @@ if ($Step -in @("All", "Managed") -and -not $ResumeBuild) {
         "-p:WasmEnableExceptionHandling=$($ExceptionMode -eq 'wasm' ? 'true' : 'false')", "-p:InvariantGlobalization=true",
         "-p:WasmEnableThreads=false"
     )
+    if ($Variant -ne "aot-strip") { $publishArgs += "-p:Stage0HotReloadBridgeSource=$(Join-Path $managedPath 'HotReloadBridge.cs')" }
     if ($Variant -ne "interpreter") {
         $publishArgs += "-p:RunAOTCompilation=true"
         $publishArgs += "-p:WasmStripILAfterAOT=$($Variant -eq 'aot-strip' ? 'true' : 'false')"
         $publishArgs += "-p:AOTMode=LLVMOnlyInterp"
     }
+    if ($Variant -eq "aot-strip") { $publishArgs += "-p:Stage0AotStrip=true" }
     if ($SkipRestore -and (Test-Path -LiteralPath (Join-Path $buildPath "project.assets.json"))) { $publishArgs += "--no-restore" }
     @{ executable = $dotnet; arguments = $publishArgs } | ConvertTo-Json -Depth 4 |
         Set-Content -LiteralPath (Join-Path $outputPath "managed-command.json") -Encoding UTF8
@@ -284,7 +286,7 @@ if ($Step -in @("All", "Managed") -and -not $ResumeBuild) {
     Copy-Item -LiteralPath $runtimeConfig -Destination $managedPath -Force
     foreach ($entryName in @("Initialize", "CreatePlayer", "ProcessPlayer", "OnTimerTimeout", "RunHotReload", "RunEhBenchmark", "CreateScriptInstance", "SetScriptProperty", "GetScriptProperty", "NotifyScriptInstance", "FreeScriptInstance", "CallScriptInstance")) {
         if (-not (Select-String -LiteralPath (Join-Path $gluePath "pinvoke-table.h") -SimpleMatch "Stage0Exports_$entryName" -Quiet)) {
-            throw "The official publish did not generate the UnmanagedCallersOnly entry $entryName."
+            throw "The official publish did not generate the native-to-managed entry $entryName."
         }
     }
     foreach ($name in @("icall-table.h", "pinvoke-table.h", "wasm_m2n_invoke.g.h", "runtime-icall-table.h", "emcc-compile.rsp", "emcc-link.rsp")) {
@@ -298,6 +300,14 @@ if ($Step -in @("All", "Managed") -and -not $ResumeBuild) {
         $env:GODOTCSX_MONO_AOT_OBJECTS_FILE = Join-Path $outputPath "mono-aot-objects.txt"
         $env:GODOTCSX_MONO_AOT_DRIVER = Join-Path $generatedPath "driver-gen.c"
         $env:GODOTCSX_MONO_AOT_ENABLED = "1"
+        if ($Variant -eq "aot-strip") {
+            $tokensPath = Join-Path $buildPath "Release\$($config.Tfm)\wasm\for-publish\tokens"
+            if (-not (Test-Path -LiteralPath $tokensPath -PathType Container)) { throw "Missing official AOT trim token directory: $tokensPath" }
+            $tokenArchive = Join-Path $outputPath "generated\aot-trim-tokens"
+            Copy-Item -LiteralPath $tokensPath -Destination $tokenArchive -Recurse -Force
+            $tokenRecords = @(Get-ChildItem -LiteralPath $tokenArchive -File | Sort-Object Name | ForEach-Object { @{ path = $_.Name; sha256 = (Get-FileHash $_.FullName).Hash; bytes = $_.Length } })
+            $tokenRecords | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $outputPath "aot-trim-tokens.json") -Encoding utf8
+        }
     } else {
         Remove-Item Env:GODOTCSX_MONO_AOT_OBJECTS_FILE -ErrorAction SilentlyContinue
         Remove-Item Env:GODOTCSX_MONO_AOT_ENABLED -ErrorAction SilentlyContinue
@@ -319,6 +329,7 @@ if ($Step -in @("All", "Managed") -and -not $ResumeBuild) {
         outputRoot = $outputPath
         route = $Route
         variant = $Variant
+        hotReloadIncluded = ($Variant -ne "aot-strip")
         miniGameHost = [bool]$MiniGameHost
         projectRoot = $projectRoot
         businessSource = $BusinessSource
@@ -478,7 +489,9 @@ if ($Step -in @("All", "Template")) {
         $env:GODOTCSX_MONO_AOT_ENABLED = "1"
         $env:GODOTCSX_MONO_AOT_OBJECTS_FILE = Join-Path $outputPath "mono-aot-objects.txt"
         $env:GODOTCSX_MONO_AOT_DRIVER = Join-Path $generatedPath "driver-gen.c"
+        if ($Variant -eq "aot-strip") { $env:GODOTCSX_AOT_STRIP = "1" } else { Remove-Item Env:GODOTCSX_AOT_STRIP -ErrorAction SilentlyContinue }
     } else {
+        Remove-Item Env:GODOTCSX_AOT_STRIP -ErrorAction SilentlyContinue
         Remove-Item Env:GODOTCSX_MONO_AOT_ENABLED -ErrorAction SilentlyContinue
         Remove-Item Env:GODOTCSX_MONO_AOT_OBJECTS_FILE -ErrorAction SilentlyContinue
         Remove-Item Env:GODOTCSX_MONO_AOT_DRIVER -ErrorAction SilentlyContinue
@@ -540,7 +553,8 @@ if ($Step -in @("All", "Template", "Package")) {
     if (-not $GodotEditor) { throw "Pass -GodotEditor or set GODOT_EDITOR to the official standard Godot 4.6.2 executable" }
     New-Item -ItemType Directory -Force -Path $webPath | Out-Null
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot "project\index.html") -Destination $webPath -Force
-    $packArguments = @("--headless", "--path", $projectRoot, "--script", (Join-Path $PSScriptRoot "pack-project.gd"), "--", $projectRoot, $managedPath, (Join-Path $webPath "godot.pck"), (Join-Path $outputPath "hot-reload-build\GodotCSX.Stage0.HotReload.dll"))
+    $packArguments = @("--headless", "--path", $projectRoot, "--script", (Join-Path $PSScriptRoot "pack-project.gd"), "--", $projectRoot, $managedPath, (Join-Path $webPath "godot.pck"))
+    if ($Variant -ne "aot-strip") { $packArguments += (Join-Path $outputPath "hot-reload-build\GodotCSX.Stage0.HotReload.dll") }
     Invoke-Logged $GodotEditor $packArguments "pack.log"
     $compression = Join-Path $repoRoot "stage0\tools\measure-compression.cjs"
     Invoke-Logged $node @($compression, $wasmPath, (Join-Path $webPath "godot.pck"), (Join-Path $outputPath "artifact-sizes.json")) "artifact-sizes.log"
@@ -565,6 +579,7 @@ if ($ChromeEndpoint) {
     $chromeOutputName = if ($RunBenchmark) { "chrome-benchmark.raw.json" } elseif ($RunExceptionBenchmark) { "chrome-eh.raw.json" } else { "chrome-checks.raw.json" }
     $chromeLogName = if ($RunBenchmark) { "chrome-benchmark.log" } elseif ($RunExceptionBenchmark) { "chrome-eh.log" } else { "chrome-checks.log" }
     $chromeArguments = @((Join-Path $PSScriptRoot "run-chrome-checks.mjs"), "--route", "$Route-$Variant-eh-$ExceptionMode", "--url", ($WebBaseUrl.TrimEnd('/') + "/index.html"), "--output", (Join-Path $outputPath $chromeOutputName), "--artifact-directory", $webPath, "--chrome-endpoint", $ChromeEndpoint, "--timeout-ms", "90000")
+    if ($Variant -eq "aot-strip") { $chromeArguments += "--aot-strip" }
     if ($RunBenchmark) { $chromeArguments += "--benchmark" }
     if ($RunExceptionBenchmark) { $chromeArguments += "--exception-benchmark" }
     Invoke-Logged $node $chromeArguments $chromeLogName

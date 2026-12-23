@@ -50,6 +50,8 @@ if os.environ.get("GODOTCSX_MONO_AOT_ENABLED") == "1":
     if not os.path.isfile(os.path.join(generated_root, "driver-gen.c")):
         raise RuntimeError("driver-gen.c is required for a Mono AOT template")
     env_module.AppendUnique(CPPDEFINES=["EE_MODE_LLVMONLY_INTERP", "ENABLE_AOT", "DRIVER_GEN"])
+if os.environ.get("GODOTCSX_AOT_STRIP") == "1":
+    env_module.AppendUnique(CPPDEFINES=["GODOTCSX_AOT_STRIP"])
 env_module.add_source_files(env.modules_sources, "register_types.cpp")
 env_module.add_source_files(env.modules_sources, "GodotCSXScript.cpp")
 env.Depends(env_module.Object("GodotCSXScript.cpp"), os.path.join(generated_root, "script_exports.generated.h"))

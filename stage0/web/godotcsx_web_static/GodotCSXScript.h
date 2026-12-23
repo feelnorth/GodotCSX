@@ -26,6 +26,12 @@ public:
     static ManagedCall managed_call;
     static ManagedNotification managed_notification;
     static ManagedFree managed_free;
+    static int create_call_count;
+    static int set_call_count;
+    static int get_call_count;
+    static int call_call_count;
+    static int notification_call_count;
+    static int free_call_count;
 
 protected:
     static void _bind_methods();

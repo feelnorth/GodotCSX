@@ -325,7 +325,9 @@ bool MonoWasmHost::boot() {
             reinterpret_cast<GodotCSXScript::ManagedCall>(entry_points[11]),
             reinterpret_cast<GodotCSXScript::ManagedNotification>(entry_points[9]),
             reinterpret_cast<GodotCSXScript::ManagedFree>(entry_points[10]));
+#ifndef GODOTCSX_AOT_STRIP
     auto managed_hot_reload = reinterpret_cast<void (*)(void *, int32_t)>(entry_points[4]);
+#endif
 
     const List<String> &arguments = OS::get_singleton()->get_cmdline_user_args();
     benchmark_enabled = arguments.find("--stage0-benchmark") != nullptr;
@@ -340,12 +342,16 @@ bool MonoWasmHost::boot() {
     peak_heap_bytes = emscripten_get_heap_size();
     print_line(String("GODOTCSX_MEMORY_BENCHMARK=") + itos(emscripten_get_heap_size()));
     managed_initialize(&native_api);
+#ifndef GODOTCSX_AOT_STRIP
     PackedByteArray patch_bytes = FileAccess::get_file_as_bytes("res://hot-reload/patch.dll");
     if (patch_bytes.is_empty()) {
         print_line("GODOTCSX_HOT_RELOAD=FAIL_NO_ASSEMBLY");
         return false;
     }
     managed_hot_reload(patch_bytes.ptrw(), patch_bytes.size());
+#else
+    print_line("GODOTCSX_HOT_RELOAD=DISABLED_AOT_STRIP");
+#endif
     exception_benchmark_enabled = benchmark_exceptions;
     const int player_count = benchmark_enabled ? 1000 : (first_frame_only ? 0 : 1);
     for (int index = 0; index < player_count; index++) {
@@ -456,12 +462,19 @@ bool MonoWasmHost::boot() {
         for (int index = 0; index < script_export_count; index++) {
             independent = independent && script_property_matches(scripted_player, script_exports[index], restored[index]);
         }
-        if (!independent) {
+        if (!independent || GodotCSXScript::create_call_count < 2 || GodotCSXScript::set_call_count < 2 ||
+                GodotCSXScript::get_call_count < 4 || GodotCSXScript::free_call_count < 1) {
             memdelete(scripted_player);
             print_line("GODOTCSX_CHECK_SCRIPT_LIFETIME=FAIL_STATE");
             return false;
         }
         print_line("GODOTCSX_CHECK_SCRIPT_LIFETIME=PASS");
+        print_line(String("GODOTCSX_NATIVE_ENTRY_VERIFIED=PASS create=") +
+                itos(GodotCSXScript::create_call_count) +
+                " set=" + itos(GodotCSXScript::set_call_count) +
+                " get=" + itos(GodotCSXScript::get_call_count) +
+                " call=" + itos(GodotCSXScript::call_call_count) +
+                " free=" + itos(GodotCSXScript::free_call_count));
         add_child(scripted_player);
     }
     booted = true;

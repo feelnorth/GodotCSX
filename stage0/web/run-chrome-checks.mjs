@@ -16,6 +16,7 @@ const timeoutMs = Number(readArgument("--timeout-ms", "60000"));
 const benchmark = process.argv.includes("--benchmark");
 const exceptionBenchmark = process.argv.includes("--exception-benchmark");
 const firstFrameOnly = process.argv.includes("--first-frame-only");
+const aotStrip = process.argv.includes("--aot-strip");
 const userAgent = readArgument("--user-agent");
 const viewport = readArgument("--viewport", "1280x800").split("x").map(Number);
 if (viewport.length !== 2 || viewport.some(value => !Number.isInteger(value) || value <= 0)) {
@@ -56,7 +57,7 @@ const requiredMarkers = [
   "GODOTCSX_CHECK_SIGNAL_CONNECT=PASS",
   "GODOTCSX_CHECK_EXPORT_FIELD=PASS",
   "GODOTCSX_CHECK_TIMER_SIGNAL=PASS",
-  "GODOTCSX_CHECK_HOT_RELOAD=PASS",
+  aotStrip ? "GODOTCSX_HOT_RELOAD=DISABLED_AOT_STRIP" : "GODOTCSX_CHECK_HOT_RELOAD=PASS",
   ...(checkScript ? scriptMarkers : []),
 ];
 const runtimeVariant = /(?:^|-)aot(?:-|$)/.test(route) ? "AOT" : "INTERPRETER";
