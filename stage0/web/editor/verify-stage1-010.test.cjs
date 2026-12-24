@@ -320,11 +320,29 @@ function buildCompleteStage1010Lines({
   return lines;
 }
 
-function makeDiagnosticCaptureObject({ fixture, diagDir, runId, wrapperOptions, lines, baseTs = 1798042140000 }) {
+function makeDiagnosticCaptureObject({ fixture, diagDir, runId, wrapperOptions, lines, baseTs = 1798042140000, baseLibVersion = '3.18.1' }) {
   const uniqueFileName = `godotcsx-stage1-010-${runId}.json`;
   const origGameJs = fs.readFileSync(path.join(fixture.pkgDir, 'game.js'), 'utf8');
   stageIsolatedDevToolsProject({ preflight: fixture.preflight, stagedDir: diagDir });
   fs.writeFileSync(path.join(diagDir, 'game.js'), buildDiagnosticGameJsWrapper(origGameJs, uniqueFileName, runId, wrapperOptions), 'utf8');
+  const fullLines = [...lines];
+  if (fixture.preflight.runtimePayloadFingerprint && !fullLines.some(l => l.includes('GODOTCSX_PACKAGE_IDENTITY='))) {
+    const idLine = `GODOTCSX_PACKAGE_IDENTITY=${JSON.stringify({
+      schema: 1,
+      sessionId: `sess-010-${runId}`,
+      runtimePayloadFingerprint: fixture.preflight.runtimePayloadFingerprint,
+      wasmDecompressedSha256: fixture.preflight.hashes.wasmDecompressedSha256,
+      pckSha256: fixture.preflight.hashes.pckSha256,
+      audioAssetSha256: fixture.preflight.audioAsset?.present ? fixture.preflight.audioAsset.sha256 : null,
+      variant: fixture.preflight.variant,
+      moduleProfile: fixture.preflight.moduleProfile,
+      platform: 'devtools',
+      sdkVersion: baseLibVersion,
+      bootedAt: new Date(Date.now() + 30_000).toISOString(),
+    })}`;
+    const insertAt = fullLines[0] && fullLines[0].includes('GODOTCSX_DIAG_HOOK_READY') ? 1 : 0;
+    fullLines.splice(insertAt, 0, idLine);
+  }
   return {
     schema: 2,
     kind: wrapperOptions.interactiveProbe ? 'diagnostic-copy-event-injection-probe' : 'diagnostic-copy-console-mirror',
@@ -339,7 +357,7 @@ function makeDiagnosticCaptureObject({ fixture, diagDir, runId, wrapperOptions, 
     variant: 'aot-strip',
     moduleProfile: 'slim-2d',
     devtoolsVersion: '2.02.2612010',
-    baseLibVersion: '3.18.1',
+    baseLibVersion,
     platform: 'devtools',
     stagedDir: diagDir,
     uniqueFileName,
@@ -353,9 +371,9 @@ function makeDiagnosticCaptureObject({ fixture, diagDir, runId, wrapperOptions, 
       entryWrapperVerified: true,
       checkedFileCount: fixture.preflight.files.filter(f => f.path !== 'game.js' && f.path !== 'project.config.json').length,
     },
-    records: lines.map((text, idx) => ({ level: 'log', text, t: baseTs + idx * 5, tMono: idx * 5 })),
-    recordCount: lines.length,
-    lines,
+    records: fullLines.map((text, idx) => ({ level: 'log', text, t: baseTs + idx * 5, tMono: idx * 5 })),
+    recordCount: fullLines.length,
+    lines: fullLines,
     automatorLines: [],
     automatorEventCount: 0,
   };
@@ -642,9 +660,8 @@ test('STAGE1-010 hardened startup A/B verifier separates runtime-ab from capture
           tl.phases.queue_free = { atMs: s.qf };
           return `GODOTCSX_STARTUP_TIMELINE=${JSON.stringify(tl)}`;
         });
-        const cap = makeDiagnosticCaptureObject({ fixture, diagDir: stagedDir, runId, wrapperOptions, lines, baseTs: baseTs + i * 10000 });
+        const cap = makeDiagnosticCaptureObject({ fixture, diagDir: stagedDir, runId, wrapperOptions, lines, baseTs: baseTs + i * 10000, baseLibVersion: s.baseLibVersion || '3.18.1' });
         cap.capturedAt = new Date(baseTs + i * 10000).toISOString();
-        if (s.baseLibVersion) cap.baseLibVersion = s.baseLibVersion;
         if (!s.omitOverhead) {
           cap.captureOverhead = {
             flushMode: s.flushMode,

@@ -124,6 +124,7 @@ function verifyMiniGameSmoke({
   maxGodotSubpackageMB = 5.0,
   maxTotalMB = 30.0,
   requireStage1010 = false,
+  requireStage1011 = false,
 }) {
   assert(smokeRecord && typeof smokeRecord === 'object', 'Missing mini-game smoke record');
   assert(packageManifest && typeof packageManifest === 'object', 'Missing package-manifest.json');
@@ -339,25 +340,36 @@ function verifyMiniGameSmoke({
   const peakJsHeapUsedBytes = smokeRecord.peakJsHeapUsedBytes || 0;
   assert(peakWasmMemoryBytes > 0, 'Mini-game worker must record peakWasmMemoryBytes > 0');
 
-  // Preserve backward compatibility with STAGE1-008/009 smoke records while strictly enforcing STAGE1-010 gates when required.
+  // Preserve backward compatibility with STAGE1-008/009/010 smoke records while strictly enforcing STAGE1-010/011 gates when required.
   const startupTimelineLine = events.find(msg => msg.startsWith('GODOTCSX_STARTUP_TIMELINE='));
   const startupTimeline = startupTimelineLine ? JSON.parse(startupTimelineLine.slice('GODOTCSX_STARTUP_TIMELINE='.length)) : (smokeRecord.startupTimeline || null);
   const audioDriverLine = events.find(msg => msg.startsWith('GODOTCSX_AUDIO_DRIVER='));
   const audioDriver = audioDriverLine ? (audioDriverLine.match(/name=([^\s]+)/)?.[1] || null) : (smokeRecord.audioDriver || null);
-  const effectiveHostProfile = smokeRecord.effectiveHostProfile || (startupTimeline ? 'stage1-010' : 'legacy-009');
+  const audioCapsLine = events.find(msg => msg.startsWith('GODOTCSX_AUDIO_CAPABILITIES='));
+  const audioCapabilities = audioCapsLine ? JSON.parse(audioCapsLine.slice('GODOTCSX_AUDIO_CAPABILITIES='.length)) : (smokeRecord.audioCapabilities || null);
+  const effectiveHostProfile = smokeRecord.effectiveHostProfile || (audioCapabilities ? 'stage1-011' : (startupTimeline ? 'stage1-010' : 'legacy-009'));
+  let hostAudioChain = null;
 
-  if (requireStage1010) {
-    assert.equal(effectiveHostProfile, 'stage1-010', `Expected effectiveHostProfile='stage1-010', got '${effectiveHostProfile}'`);
-    assert.equal(Boolean(smokeRecord.checks && smokeRecord.checks.touchSceneChainSimulated), true, 'STAGE1-010 worker smoke must pass touchSceneChainSimulated');
-    assert.equal(Boolean(smokeRecord.checks && smokeRecord.checks.batchedTouchAndCancelSimulated), true, 'STAGE1-010 worker smoke must pass batchedTouchAndCancelSimulated');
-    assert.equal(Boolean(smokeRecord.checks && smokeRecord.checks.resumeLifecycleSimulated), true, 'STAGE1-010 worker smoke must pass resumeLifecycleSimulated');
-    assert.equal(Boolean(smokeRecord.checks && smokeRecord.checks.startupTimelineRecorded), true, 'STAGE1-010 worker smoke must pass startupTimelineRecorded');
-    assert(startupTimeline && startupTimeline.milestonesMs && startupTimeline.milestonesMs.firstFrameMs > 0, 'STAGE1-010 worker smoke missing valid GODOTCSX_STARTUP_TIMELINE');
-    assert(audioDriver, 'STAGE1-010 worker smoke missing GODOTCSX_AUDIO_DRIVER');
+  if (requireStage1010 || requireStage1011) {
+    if (requireStage1011) {
+      assert.equal(effectiveHostProfile, 'stage1-011', `Expected effectiveHostProfile='stage1-011', got '${effectiveHostProfile}'`);
+    } else {
+      assert(
+        effectiveHostProfile === 'stage1-010' || effectiveHostProfile === 'stage1-011',
+        `Expected effectiveHostProfile='stage1-010', got '${effectiveHostProfile}'`
+      );
+    }
+    assert.equal(Boolean(smokeRecord.checks && smokeRecord.checks.touchSceneChainSimulated), true, 'STAGE1-010/011 worker smoke must pass touchSceneChainSimulated');
+    assert.equal(Boolean(smokeRecord.checks && smokeRecord.checks.batchedTouchAndCancelSimulated), true, 'STAGE1-010/011 worker smoke must pass batchedTouchAndCancelSimulated');
+    assert.equal(Boolean(smokeRecord.checks && smokeRecord.checks.resumeLifecycleSimulated), true, 'STAGE1-010/011 worker smoke must pass resumeLifecycleSimulated');
+    assert.equal(Boolean(smokeRecord.checks && smokeRecord.checks.startupTimelineRecorded), true, 'STAGE1-010/011 worker smoke must pass startupTimelineRecorded');
+    assert(startupTimeline && startupTimeline.milestonesMs && startupTimeline.milestonesMs.firstFrameMs > 0, 'STAGE1-010/011 worker smoke missing valid GODOTCSX_STARTUP_TIMELINE');
+    assert(audioDriver, 'STAGE1-010/011 worker smoke missing GODOTCSX_AUDIO_DRIVER');
     // Lazy require avoids circular top-level load with wechat-devtools-lib.cjs.
     const {
       verifyTouchSceneChain,
       verifyBackgroundResumeChain,
+      verifyHostAudioChain,
       verifyStartupTimeline,
     } = require('../../minigame/wechat-devtools-lib.cjs');
     verifyStartupTimeline(events, { requireTimeline: true });
@@ -367,9 +379,9 @@ function verifyMiniGameSmoke({
       requireAllPhases: true,
       requirePrimarySwitch: true,
     });
-    assert.equal(touchChain.sawBatchedStart, true, 'STAGE1-010 worker smoke must verify batched two-finger touchstart');
-    assert.equal(touchChain.sawBatchedCancel, true, 'STAGE1-010 worker smoke must verify batched two-finger cancel on hide');
-    assert.equal(touchChain.cancelDistinguishedInManaged, true, 'STAGE1-010 worker smoke must distinguish cancel from end in managed scripts');
+    assert.equal(touchChain.sawBatchedStart, true, 'STAGE1-010/011 worker smoke must verify batched two-finger touchstart');
+    assert.equal(touchChain.sawBatchedCancel, true, 'STAGE1-010/011 worker smoke must verify batched two-finger cancel on hide');
+    assert.equal(touchChain.cancelDistinguishedInManaged, true, 'STAGE1-010/011 worker smoke must distinguish cancel from end in managed scripts');
     const resumeChain = verifyBackgroundResumeChain(events, {
       minCycles: 3,
       requireContinuedFrames: true,
@@ -377,8 +389,36 @@ function verifyMiniGameSmoke({
       requirePostResumeTouch: true,
       expectedSource: 'chrome-worker-simulation',
     });
-    assert.equal(touchChain.playerInstanceId, resumeChain.instanceIds.MyCSharpNode, 'STAGE1-010 worker touch/resume MyCSharpNode instance mismatch');
-    assert.equal(touchChain.hudInstanceId, resumeChain.instanceIds.HudPanelNode, 'STAGE1-010 worker touch/resume HudPanelNode instance mismatch');
+    assert.equal(touchChain.playerInstanceId, resumeChain.instanceIds.MyCSharpNode, 'STAGE1-010/011 worker touch/resume MyCSharpNode instance mismatch');
+    assert.equal(touchChain.hudInstanceId, resumeChain.instanceIds.HudPanelNode, 'STAGE1-010/011 worker touch/resume HudPanelNode instance mismatch');
+
+    if (requireStage1011) {
+      assert(packageManifest.audioAsset && packageManifest.audioAsset.present === true, 'STAGE1-011 package-manifest.json must bundle audioAsset');
+      assert.equal(Boolean(smokeRecord.checks && smokeRecord.checks.hostAudioLifecycleSimulated), true, 'STAGE1-011 worker smoke must pass hostAudioLifecycleSimulated');
+      if (packageManifest.runtimePayloadFingerprint) {
+        const idLine = events.find(msg => msg.startsWith('GODOTCSX_PACKAGE_IDENTITY='));
+        assert(idLine, 'STAGE1-011 worker smoke missing GODOTCSX_PACKAGE_IDENTITY runtime marker');
+        const idObj = JSON.parse(idLine.slice('GODOTCSX_PACKAGE_IDENTITY='.length));
+        assert.equal(
+          String(idObj.runtimePayloadFingerprint || '').toLowerCase(),
+          packageManifest.runtimePayloadFingerprint.toLowerCase(),
+          'STAGE1-011 worker GODOTCSX_PACKAGE_IDENTITY runtimePayloadFingerprint mismatches package-manifest.json'
+        );
+      }
+      hostAudioChain = verifyHostAudioChain(events, {
+        requireCapabilities: true,
+        requireCSharpTrigger: true,
+        requireCallbacks: true,
+        requireProgress: true,
+        requireLifecycleTransitions: true,
+        requireInterruptionLifecycle: true,
+        requireNoGestureBlock: true,
+        requireFinalDestroy: true,
+        requireUnambiguousFirstTrigger: true,
+        expectedPlayerInstanceId: touchChain.playerInstanceId,
+      });
+      assert(hostAudioChain.lateCallbacksIgnoredCount >= 1, 'STAGE1-011 worker smoke must verify post-destroy late callback ignore');
+    }
   }
 
   return {
@@ -395,6 +435,9 @@ function verifyMiniGameSmoke({
     nativeEntryVerified,
     audioDriver,
     audioPlaybackVerified: false,
+    audioCapabilities,
+    hostAudioChain,
+    hostAudioLifecycleSimulated: Boolean(smokeRecord.checks && smokeRecord.checks.hostAudioLifecycleSimulated),
     startupTimeline,
     touchSceneChainSimulated: Boolean(smokeRecord.checks && smokeRecord.checks.touchSceneChainSimulated),
     batchedTouchAndCancelSimulated: Boolean(smokeRecord.checks && smokeRecord.checks.batchedTouchAndCancelSimulated),
@@ -431,10 +474,11 @@ module.exports = {
 if (require.main === module) {
   const argv = process.argv.slice(2);
   const requireStage1010 = argv.includes('--require-stage1-010');
-  const positional = argv.filter(a => a !== '--require-stage1-010');
+  const requireStage1011 = argv.includes('--require-stage1-011');
+  const positional = argv.filter(a => a !== '--require-stage1-010' && a !== '--require-stage1-011');
   const [smokePath, pkgManifestPath, buildManifestPath, templateHashesPath, webDir, packageDir] = positional;
   if (!smokePath || !pkgManifestPath || !buildManifestPath || !templateHashesPath) {
-    throw new Error('Usage: node verify-minigame-smoke.cjs [--require-stage1-010] <chrome-minigame.raw.json> <package-manifest.json> <build-manifest.json> <template-hashes.json> [webDir] [packageDir]');
+    throw new Error('Usage: node verify-minigame-smoke.cjs [--require-stage1-010] [--require-stage1-011] <chrome-minigame.raw.json> <package-manifest.json> <build-manifest.json> <template-hashes.json> [webDir] [packageDir]');
   }
   const readJson = file => JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
   const result = verifyMiniGameSmoke({
@@ -445,6 +489,7 @@ if (require.main === module) {
     webDir: webDir || null,
     packageDir: packageDir || null,
     requireStage1010,
+    requireStage1011,
   });
   console.log(JSON.stringify(result, null, 2));
 }

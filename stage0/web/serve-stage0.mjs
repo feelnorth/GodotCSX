@@ -25,6 +25,7 @@ const types = new Map([
   ['.json', 'application/json; charset=utf-8'],
   ['.wasm', 'application/wasm'],
   ['.pck', 'application/octet-stream'],
+  ['.wav', 'audio/wav'],
 ]);
 
 function resolveWithinRoot(relativePath, baseRoot = root) {

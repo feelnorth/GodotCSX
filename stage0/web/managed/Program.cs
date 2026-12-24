@@ -54,6 +54,9 @@ namespace Godot
 
 namespace GodotCSX.Stage0
 {
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    internal delegate int HostAudioCommandDelegate(int action, int sourceCode, int triggerSeq);
+
     internal sealed class Player : Godot.Stage0Node2D
     {
         private static bool _reportedReady;
@@ -215,10 +218,15 @@ public static class Stage0Exports
     }
 
     private static readonly Dictionary<nint, ManagedScriptEntry> ScriptInstances = new();
+    private static GodotCSX.Stage0.HostAudioCommandDelegate? _hostAudioCommand;
 
     public static unsafe void GetEntryPoints(nint tablePointer)
     {
         nint* entries = (nint*)tablePointer;
+        if (entries[13] != 0)
+        {
+            _hostAudioCommand = Marshal.GetDelegateForFunctionPointer<GodotCSX.Stage0.HostAudioCommandDelegate>(entries[13]);
+        }
         entries[0] = (nint)(delegate* unmanaged[Cdecl]<nint, void>)&Initialize;
         entries[1] = (nint)(delegate* unmanaged[Cdecl]<nint, void>)&CreatePlayer;
         entries[2] = (nint)(delegate* unmanaged[Cdecl]<nint, double, void>)&ProcessPlayer;
@@ -232,6 +240,13 @@ public static class Stage0Exports
         entries[10] = (nint)(delegate* unmanaged[Cdecl]<nint, void>)&FreeScriptInstance;
         entries[11] = (nint)(delegate* unmanaged[Cdecl]<nint, int, double, byte>)&CallScriptInstance;
         entries[12] = (nint)(delegate* unmanaged[Cdecl]<int, int, int, double, double, double, double, void>)&OnScreenTouch;
+    }
+
+    internal static int InvokeHostAudio(int action, int sourceCode, int triggerSeq)
+    {
+        GodotCSX.Stage0.HostAudioCommandDelegate? command = _hostAudioCommand;
+        if (command == null) return -1;
+        return command(action, sourceCode, triggerSeq);
     }
 
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
@@ -393,6 +408,7 @@ public static class Stage0Exports
         {
             ActivePlayerScript?.OnTouchInput(phase, index, cancelReason, x, y, relX, relY);
             ActiveHudScript?.OnTouchInput(phase, index, cancelReason, x, y);
+            ActivePlayerScript?.DispatchPendingAudioCommand();
         }
         catch (Exception error)
         {

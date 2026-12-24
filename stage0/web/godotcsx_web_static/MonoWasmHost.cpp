@@ -47,6 +47,18 @@ void mono_wasm_execute_timer(void);
 #ifdef GODOTCSX_MINIGAME_HOST
 void godotcsx_minigame_pump(void);
 int32_t godotcsx_minigame_consume_touch_cancel(int32_t touch_id);
+int32_t godotcsx_minigame_audio_command(int32_t action, int32_t source_code, int32_t trigger_seq);
+#endif
+}
+
+static int32_t godotcsx_native_host_audio_command(int32_t p_action, int32_t p_source_code, int32_t p_trigger_seq) {
+#ifdef GODOTCSX_MINIGAME_HOST
+    return godotcsx_minigame_audio_command(p_action, p_source_code, p_trigger_seq);
+#else
+    (void)p_action;
+    (void)p_source_code;
+    (void)p_trigger_seq;
+    return -1;
 #endif
 }
 
@@ -421,7 +433,8 @@ bool MonoWasmHost::boot() {
         print_line("GODOTCSX_MONO_BOOT=FAIL_ENTRY_FACTORY");
         return false;
     }
-    void *entry_points[13] = {};
+    void *entry_points[14] = {};
+    entry_points[13] = reinterpret_cast<void *>(&godotcsx_native_host_audio_command);
     void *table_pointer = entry_points;
     void *entry_arguments[] = { &table_pointer };
     MonoObject *entry_exception = nullptr;
@@ -430,8 +443,8 @@ bool MonoWasmHost::boot() {
         print_line("GODOTCSX_MONO_BOOT=FAIL_ENTRY_FACTORY_EXCEPTION");
         return false;
     }
-    for (void *entry_point : entry_points) {
-        if (!entry_point) {
+    for (int i = 0; i < 13; i++) {
+        if (!entry_points[i]) {
             print_line("GODOTCSX_MONO_BOOT=FAIL_UNMANAGED_ENTRY");
             return false;
         }
@@ -846,6 +859,35 @@ bool MonoWasmHost::boot() {
             hud_bg->set_mouse_filter(Control::MOUSE_FILTER_IGNORE);
             hud_control->add_child(hud_bg);
         }
+        // Attach observable non-blocking audio control zone bars directly on MonoWasmHost (never altering
+        // CSharpScriptPlayer/HudPanel child counts) matching MyCSharpNode.ResolveAudioActionForTouch:
+        // Green=PLAY, Yellow=PAUSE, Red=STOP, Purple=DESTROY.
+        auto attach_audio_bar = [this](const char *bar_name, float y_pos, float btn_w, float btn_h) {
+            Control *bar = memnew(Control);
+            bar->set_name(bar_name);
+            bar->set_position(Vector2(0.0f, y_pos));
+            bar->set_size(Vector2(btn_w * 4.0f, btn_h));
+            bar->set_mouse_filter(Control::MOUSE_FILTER_IGNORE);
+            const Color colors[4] = {
+                Color(0.18f, 0.78f, 0.34f, 0.85f),
+                Color(0.95f, 0.76f, 0.16f, 0.85f),
+                Color(0.92f, 0.28f, 0.24f, 0.85f),
+                Color(0.62f, 0.34f, 0.90f, 0.85f),
+            };
+            const char *names[4] = { "AudioPlayZone", "AudioPauseZone", "AudioStopZone", "AudioDestroyZone" };
+            for (int i = 0; i < 4; i++) {
+                ColorRect *btn = memnew(ColorRect);
+                btn->set_name(names[i]);
+                btn->set_color(colors[i]);
+                btn->set_position(Vector2(btn_w * float(i), 0.0f));
+                btn->set_size(Vector2(btn_w - 2.0f, btn_h));
+                btn->set_mouse_filter(Control::MOUSE_FILTER_IGNORE);
+                bar->add_child(btn);
+            }
+            add_child(bar);
+        };
+        attach_audio_bar("AudioControlBarCompact", 0.0f, 60.0f, 28.0f);
+        attach_audio_bar("AudioControlBarMobile", 420.0f, 220.0f, 140.0f);
         set_process_input(true);
     }
     booted = true;

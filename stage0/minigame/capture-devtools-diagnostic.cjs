@@ -29,8 +29,9 @@ function parseArgs(argv) {
     keepOpen: false,
     flushMode: 'coalesced',
     startupMode: 'sequential',
-    wrapperVersion: 3,
+    wrapperVersion: 5,
     interactiveProbe: false,
+    audioProbe: false,
     probeCycles: 3,
     label: null,
   };
@@ -50,6 +51,7 @@ function parseArgs(argv) {
     else if (a === '--startup-mode') opts.startupMode = argv[++i];
     else if (a === '--wrapper-version') opts.wrapperVersion = Number(argv[++i]);
     else if (a === '--interactive-probe') opts.interactiveProbe = true;
+    else if (a === '--audio-probe') opts.audioProbe = true;
     else if (a === '--probe-cycles') opts.probeCycles = Number(argv[++i]);
     else if (a === '--label') opts.label = argv[++i];
     else throw new Error(`Unknown option: ${a}`);
@@ -201,12 +203,13 @@ async function main() {
     alignCompileType: true,
   });
 
-  const uniqueFileName = `godotcsx-stage1-010-${runId}.json`;
+  const uniqueFileName = `godotcsx-stage1-011-r2-${runId}.json`;
   const diagnosticWrapperOptions = {
     wrapperVersion: opts.wrapperVersion,
     flushMode: opts.flushMode,
     startupMode: opts.startupMode,
     interactiveProbe: opts.interactiveProbe,
+    audioProbe: opts.audioProbe,
     probeCycles: opts.probeCycles,
   };
   const hookInfo = injectDiagnosticLogHook(stagedDir, uniqueFileName, runId, diagnosticWrapperOptions);
@@ -261,12 +264,13 @@ async function main() {
             const hasTimeline = texts.some(t => t.includes('GODOTCSX_STARTUP_TIMELINE='));
             const hasMemSample = texts.some(t => t.includes('GODOTCSX_MEMORY_SAMPLE='));
             const hasProbeDone = !opts.interactiveProbe || texts.some(t => t.includes('GODOTCSX_EVENT_INJECTION_PROBE=PASS'));
+            const hasAudioProbeDone = !opts.audioProbe || texts.some(t => t.includes('GODOTCSX_AUDIO_PROBE=PASS'));
             if (hasFatal) {
               observedFatalDuringPoll = true;
               if (!firstFatalAt) firstFatalAt = Date.now();
             }
             if (hasMemSample) periodicSampleObservedAtPoll = true;
-            if (hasQueueFree && hasFirstFrame && hasTimeline && hasProbeDone) {
+            if (hasQueueFree && hasFirstFrame && hasTimeline && hasProbeDone && hasAudioProbeDone) {
               coreMilestonesComplete = true;
               if (!allCoreSeenAt) allCoreSeenAt = Date.now();
             }
@@ -347,7 +351,8 @@ async function main() {
   const hasAllRequiredLines = redactedRecords.some(r => r.text.includes('GODOTCSX_FIRST_FRAME=PASS'))
     && redactedRecords.some(r => r.text.includes('GODOTCSX_CHECK_SUBSCENE_QUEUE_FREE=PASS'))
     && Boolean(parsedStartupTimeline)
-    && (!opts.interactiveProbe || redactedRecords.some(r => r.text.includes('GODOTCSX_EVENT_INJECTION_PROBE=PASS')));
+    && (!opts.interactiveProbe || redactedRecords.some(r => r.text.includes('GODOTCSX_EVENT_INJECTION_PROBE=PASS')))
+    && (!opts.audioProbe || redactedRecords.some(r => r.text.includes('GODOTCSX_AUDIO_PROBE=PASS')));
   const hasFatalRecord = redactedRecords.some(r =>
     r.level === 'wx.onError' || r.level === 'wx.onUnhandledRejection' || r.level === 'error'
     || /GODOTCSX_\S*=FAIL|GODOTCSX_MINIGAME=FAIL|TypeError:|ReferenceError:|RuntimeError:|CompileError|LinkError|Uncaught/i.test(r.text)

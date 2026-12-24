@@ -95,6 +95,69 @@ class Stage0MiniGameHost {
       showCount: 0,
     };
     this.audioDriver = null;
+    this.audioCapabilities = null;
+    this.packageIdentity = options.packageIdentity || platform.__GODOTCSX_PACKAGE_IDENTITY__ || null;
+    this.runtimeSessionId = null;
+    this.hostAudioSrc = options.audioSrc || platform.__GODOTCSX_AUDIO_SRC__ || "assets/stage1-test-cue.wav";
+    this.userGestureUnlocked = false;
+    this.hostAudioCtx = null;
+    this.hostAudioGen = 0;
+    this.hostAudioSeq = 0;
+    this.hostAudioState = "unloaded";
+    this.hostAudioListeners = null;
+    this.hostAudioInterruptionHandlers = null;
+    this.hostAudioInterrupted = false;
+    this.hostAudioDesiredPlaying = false;
+    this.hostAudioCtxPausedForSuspend = false;
+    this.hostAudioActiveOpId = 0;
+    this.hostAudioPlayingOpId = null;
+    this.hostAudioPendingPlayOpId = null;
+    this.hostAudioPendingPlayAtMs = null;
+    this.hostAudioPendingPlayIsRetrigger = false;
+    this.hostAudioUnreleasedCount = 0;
+    this.hostAudioFirstTrigger = {
+      status: "idle",
+      requestSeq: null,
+      opId: null,
+      ctxGen: null,
+      startedAtMs: null,
+      callbackAtMs: null,
+      latencyMs: null,
+      ambiguityReason: null,
+    };
+    this.hostAudioFirstTriggerLatencyMs = null;
+    this.hostAudioLastRetriggerLatencyMs = null;
+    this.hostAudioLastTimeUpdateLogMs = -Infinity;
+    this.hostAudioStats = {
+      createdContexts: 0,
+      destroyedContexts: 0,
+      maxActiveInstances: 0,
+      playRequests: 0,
+      playBlockedNoGesture: 0,
+      playDeferredSuspended: 0,
+      playDenied: 0,
+      failedLoads: 0,
+      operationErrors: 0,
+      overlapPrevented: 0,
+      canplayCallbacks: 0,
+      playCallbacks: 0,
+      timeUpdateCallbacks: 0,
+      pauseCallbacks: 0,
+      stopCallbacks: 0,
+      endedCallbacks: 0,
+      errorCallbacks: 0,
+      lateCallbacksIgnored: 0,
+      staleCallbacksIgnored: 0,
+      staleRejectionsIgnored: 0,
+      hideSuspendedPlaying: 0,
+      hideNoopStopped: 0,
+      showResumedPlaying: 0,
+      showNoopStopped: 0,
+      interruptionSuspendedPlaying: 0,
+      interruptionNoopStopped: 0,
+      interruptionResumedPlaying: 0,
+      interruptionNoopEnd: 0,
+    };
     this._lastMonotonicMs = 0;
     this._clockSource = (typeof platform.performance?.now === "function")
       ? "performance.now"
@@ -106,6 +169,9 @@ class Stage0MiniGameHost {
     if (!this.api?.createCanvas || !this.api.loadSubpackage || !this.api.getFileSystemManager || !this.wasm) {
       throw new Error("A mini-game canvas, subpackage loader, filesystem and platform WebAssembly implementation are required.");
     }
+    // Bind OS audio interruption listeners at host lifetime scope so destroying/recreating an
+    // InnerAudioContext during an interruption never drops wx.onAudioInterruptionEnd (R10).
+    this._bindHostAudioInterruption();
   }
 
   monotonicNowMs() {
@@ -152,6 +218,7 @@ class Stage0MiniGameHost {
       clockSource: this._clockSource,
       entropyMode: this.entropyMode || null,
       audioDriver: this.audioDriver,
+      hostAudioBackend: this.audioCapabilities ? this.audioCapabilities.hostAudioBackend : null,
       parallelWasmAndAssets: isParallel,
       toastOnEveryLog: isLegacyToast,
       toastPolicy: isLegacyToast ? "all-godotcsx" : "fail-only",
@@ -174,6 +241,42 @@ class Stage0MiniGameHost {
     this.beginPhase("js_entry");
     this.configureGlobals();
     this.endPhase("js_entry");
+
+    const emitPackageIdentity = () => {
+      let pkgId = this.packageIdentity || this.platform.__GODOTCSX_PACKAGE_IDENTITY__ || null;
+      if (!pkgId && typeof require === "function") {
+        try { pkgId = require("./package-identity.js"); } catch {}
+      }
+      if (!pkgId) return;
+      this.packageIdentity = pkgId;
+      let sessionHex = "";
+      try {
+        const bytes = new Uint8Array(8);
+        this.platform.crypto.getRandomValues(bytes);
+        sessionHex = Array.from(bytes, b => b.toString(16).padStart(2, "0")).join("");
+      } catch {
+        sessionHex = `${Date.now().toString(16)}-${Math.floor(this.monotonicNowMs()).toString(16)}`;
+      }
+      this.runtimeSessionId = `sess-${sessionHex}`;
+      const baseInfo = (typeof this.api.getAppBaseInfo === "function" ? this.api.getAppBaseInfo() : null) || {};
+      const devInfo = (typeof this.api.getDeviceInfo === "function" ? this.api.getDeviceInfo() : null) || {};
+      const sysInfo = (typeof this.api.getSystemInfoSync === "function" ? this.api.getSystemInfoSync() : null) || {};
+      const identityLine = {
+        schema: 1,
+        sessionId: this.runtimeSessionId,
+        runtimePayloadFingerprint: pkgId.runtimePayloadFingerprint || null,
+        wasmDecompressedSha256: pkgId.wasmDecompressedSha256 || null,
+        pckSha256: pkgId.pckSha256 || null,
+        audioAssetSha256: pkgId.audioAssetSha256 || null,
+        variant: pkgId.variant || null,
+        moduleProfile: pkgId.moduleProfile || null,
+        buildCreatedAt: pkgId.buildCreatedAt || pkgId.generatedAt || null,
+        platform: devInfo.platform || sysInfo.platform || null,
+        sdkVersion: baseInfo.SDKVersion || sysInfo.SDKVersion || null,
+        bootedAt: new Date().toISOString(),
+      };
+      this.log(`GODOTCSX_PACKAGE_IDENTITY=${JSON.stringify(identityLine)}`);
+    };
 
     const createModule = this.createModule || this.platform.GodotCSXCreateModule || require("./godot.runtime.js");
     const instantiateGodotModule = () => {
@@ -203,12 +306,13 @@ class Stage0MiniGameHost {
     if (this.startupMode === "experimental-parallel" || this.startupMode === "optimized") {
       const godotSubPromise = this.loadSubpackage("godot");
       const assetsSubPromise = this.loadSubpackage("assets");
-      const entropyPromise = this.requestEntropy();
+      const entropyPromise = this.requestEntropy().then(() => emitPackageIdentity());
       const assetsAndPackPromise = assetsSubPromise.then(() => this.readPack());
       const wasmModulePromise = Promise.all([godotSubPromise, entropyPromise]).then(() => instantiateGodotModule());
       [module, pack] = await Promise.all([wasmModulePromise, assetsAndPackPromise]);
     } else {
       await Promise.all([this.loadSubpackage("godot"), this.loadSubpackage("assets"), this.requestEntropy()]);
+      emitPackageIdentity();
       pack = await this.readPack();
       module = await instantiateGodotModule();
     }
@@ -342,10 +446,39 @@ class Stage0MiniGameHost {
       safeSetProperty(nativeDoc, "visibilityState", this.visibilityState);
       safeSetProperty(nativeDoc, "hidden", this.hidden);
     }
+    const audioCapsBefore = {
+      hasAudioContext: typeof platform.AudioContext === "function",
+      hasWebkitAudioContext: typeof platform.webkitAudioContext === "function",
+      hasAudioWorkletNode: typeof platform.AudioWorkletNode === "function",
+      hasWxCreateInnerAudioContext: typeof api.createInnerAudioContext === "function",
+      hasWxCreateWebAudioContext: typeof api.createWebAudioContext === "function",
+      hasWxOnAudioInterruptionBegin: typeof api.onAudioInterruptionBegin === "function",
+      hasWxOnAudioInterruptionEnd: typeof api.onAudioInterruptionEnd === "function",
+      hasWxSetInnerAudioOption: typeof api.setInnerAudioOption === "function",
+    };
     if (typeof platform.AudioWorkletNode !== "function") {
       if (platform.AudioContext) safeSetProperty(platform, "AudioContext", undefined);
       if (platform.webkitAudioContext) safeSetProperty(platform, "webkitAudioContext", undefined);
     }
+    const audioCapsAfter = {
+      hasAudioContext: typeof platform.AudioContext === "function",
+      hasWebkitAudioContext: typeof platform.webkitAudioContext === "function",
+      hasAudioWorkletNode: typeof platform.AudioWorkletNode === "function",
+    };
+    this.audioCapabilities = {
+      schema: 1,
+      beforeAdaptation: audioCapsBefore,
+      afterAdaptation: audioCapsAfter,
+      partialAudioContextHidden: Boolean((audioCapsBefore.hasAudioContext && !audioCapsAfter.hasAudioContext) || (audioCapsBefore.hasWebkitAudioContext && !audioCapsAfter.hasWebkitAudioContext)),
+      godotExpectedDriver: (audioCapsAfter.hasAudioWorkletNode && (audioCapsAfter.hasAudioContext || audioCapsAfter.hasWebkitAudioContext)) ? "WebAudio" : "Dummy",
+      godotMixerAvailableOnWeChat: false,
+      hostAudioBackend: audioCapsBefore.hasWxCreateInnerAudioContext ? "wx.createInnerAudioContext" : "unavailable",
+      hostAudioAssetPath: this.hostAudioSrc,
+      userGestureRequired: true,
+    };
+    safeSetProperty(platform, "__godotcsxHostAudioCommand", (actionCode, sourceCode, triggerSeq) =>
+      this.handleHostAudioCommand(actionCode, sourceCode, triggerSeq));
+    this.log(`GODOTCSX_AUDIO_CAPABILITIES=${JSON.stringify(this.audioCapabilities)}`);
     if (!platform.performance) safeSetProperty(platform, "performance", { now: () => this.monotonicNowMs() });
 
     let MiniGameBlob = null;
@@ -641,6 +774,9 @@ class Stage0MiniGameHost {
     }
 
     if (!accepted.length) return false;
+    if (phase === "start") {
+      this.userGestureUnlocked = true;
+    }
 
     if (this.primaryTouchId !== null && !this.activeTouches.has(this.primaryTouchId)) {
       const nextPrimary = this.activeTouches.keys().next();
@@ -748,6 +884,7 @@ class Stage0MiniGameHost {
     this._dispatchToListeners("visibilitychange", target => makeEvt("visibilitychange", target));
     this._dispatchToListeners("blur", target => makeEvt("blur", target), target => target === this.canvas);
     this._dispatchToListeners("blur", target => makeEvt("blur", target), target => target !== this.canvas);
+    this._suspendHostAudio("hide", source);
   }
 
   handleWxShow(rawEvent = {}, source = "wx-platform") {
@@ -779,6 +916,825 @@ class Stage0MiniGameHost {
     this._dispatchToListeners("visibilitychange", target => makeEvt("visibilitychange", target));
     this._dispatchToListeners("focus", target => makeEvt("focus", target), target => target !== this.canvas);
     this._dispatchToListeners("focus", target => makeEvt("focus", target), target => target === this.canvas);
+    this._resumeHostAudio("show", source);
+  }
+
+  _activeHostAudioCount() {
+    return (this.hostAudioCtx ? 1 : 0) + this.hostAudioUnreleasedCount;
+  }
+
+  _isAudioBlocked() {
+    return Boolean(this.hidden || this.hostAudioInterrupted);
+  }
+
+  _suspendedStateName() {
+    if (this.hidden && this.hostAudioInterrupted) return "paused_by_hide_and_interruption";
+    if (this.hidden) return "paused_by_hide";
+    if (this.hostAudioInterrupted) return "paused_by_interruption";
+    return "paused";
+  }
+
+  _invalidatePendingFirstTrigger(newStatus, reason) {
+    if (this.hostAudioFirstTrigger && this.hostAudioFirstTrigger.status === "pending") {
+      this.hostAudioFirstTrigger.status = newStatus;
+      this.hostAudioFirstTrigger.ambiguityReason = reason;
+    }
+  }
+
+  _safeCallCtxMethod(ctx, methodName) {
+    if (!ctx || typeof ctx[methodName] !== "function") {
+      return { ok: false, reason: `missing_${methodName}_api` };
+    }
+    try {
+      const ret = ctx[methodName]();
+      return { ok: true, ret };
+    } catch (err) {
+      return { ok: false, reason: `${methodName}_failed`, error: String(err?.message || err) };
+    }
+  }
+
+  _logHostAudio(action, source, status, reason = "none", extra = {}) {
+    this.hostAudioSeq++;
+    const parts = [
+      `GODOTCSX_HOST_AUDIO`,
+      `seq=${this.hostAudioSeq}`,
+      `action=${action}`,
+      `source=${source || "host-api"}`,
+      `status=${status}`,
+      `reason=${reason || "none"}`,
+      `state=${this.hostAudioState}`,
+      `active_instances=${this._activeHostAudioCount()}`,
+      `overlap_prevented=${Boolean(extra.overlapPrevented)}`,
+    ];
+    if (extra.wasPlaying !== undefined) parts.push(`was_playing=${Boolean(extra.wasPlaying)}`);
+    if (extra.resumed !== undefined) parts.push(`resumed=${Boolean(extra.resumed)}`);
+    if (extra.triggerSeq !== undefined && extra.triggerSeq !== null) parts.push(`trigger_seq=${extra.triggerSeq}`);
+    if (extra.opId !== undefined && extra.opId !== null) parts.push(`op_id=${extra.opId}`);
+    if (extra.ctxGen !== undefined && extra.ctxGen !== null) parts.push(`ctx_gen=${extra.ctxGen}`);
+    if (extra.currentGen !== undefined && extra.currentGen !== null) parts.push(`current_gen=${extra.currentGen}`);
+    if (extra.cb) parts.push(`cb=${extra.cb}`);
+    if (extra.latencyMs !== undefined && extra.latencyMs !== null) parts.push(`latency_ms=${extra.latencyMs}`);
+    if (extra.firstTriggerStatus !== undefined && extra.firstTriggerStatus !== null) parts.push(`first_trigger_status=${extra.firstTriggerStatus}`);
+    if (extra.firstTriggerApiLatencyMs !== undefined && extra.firstTriggerApiLatencyMs !== null) parts.push(`first_trigger_api_latency_ms=${extra.firstTriggerApiLatencyMs}`);
+    if (extra.retriggerApiLatencyMs !== undefined && extra.retriggerApiLatencyMs !== null) parts.push(`retrigger_api_latency_ms=${extra.retriggerApiLatencyMs}`);
+    if (extra.currentTime !== undefined && extra.currentTime !== null) parts.push(`current_time=${extra.currentTime}`);
+    if (extra.duration !== undefined && extra.duration !== null) parts.push(`duration=${extra.duration}`);
+    if (extra.src) parts.push(`src=${extra.src}`);
+    if (extra.errCode !== undefined && extra.errCode !== null) parts.push(`err_code=${extra.errCode}`);
+    parts.push("audible_verified=false");
+    this.log(parts.join(" "));
+  }
+
+  _bindHostAudioInterruption() {
+    if (this.hostAudioInterruptionHandlers) return;
+    const onBegin = event => this.handleWxAudioInterruptionBegin(event || {}, (event && event.__godotcsxSource) || "wx-platform");
+    const onEnd = event => this.handleWxAudioInterruptionEnd(event || {}, (event && event.__godotcsxSource) || "wx-platform");
+    this.hostAudioInterruptionHandlers = { onBegin, onEnd };
+    if (typeof this.api.onAudioInterruptionBegin === "function") {
+      try { this.api.onAudioInterruptionBegin(onBegin); } catch {}
+    }
+    if (typeof this.api.onAudioInterruptionEnd === "function") {
+      try { this.api.onAudioInterruptionEnd(onEnd); } catch {}
+    }
+  }
+
+  _unbindHostAudioInterruption() {
+    if (!this.hostAudioInterruptionHandlers) return;
+    const { onBegin, onEnd } = this.hostAudioInterruptionHandlers;
+    this.hostAudioInterruptionHandlers = null;
+    if (typeof this.api.offAudioInterruptionBegin === "function") {
+      try { this.api.offAudioInterruptionBegin(onBegin); } catch {}
+    }
+    if (typeof this.api.offAudioInterruptionEnd === "function") {
+      try { this.api.offAudioInterruptionEnd(onEnd); } catch {}
+    }
+  }
+
+  _checkAudioFileExists(src) {
+    if (!src || typeof src !== "string") {
+      return { ok: false, reason: "missing_audio_file" };
+    }
+    try {
+      const fsMgr = typeof this.api.getFileSystemManager === "function" ? this.api.getFileSystemManager() : null;
+      if (fsMgr && typeof fsMgr.accessSync === "function") {
+        fsMgr.accessSync(src);
+      }
+      return { ok: true };
+    } catch (err) {
+      const msg = String(err?.errMsg || err?.message || err || "");
+      if (/no such file|ENOENT|not found|not exist/i.test(msg)) {
+        return { ok: false, reason: "missing_audio_file" };
+      }
+      return { ok: true };
+    }
+  }
+
+  _attachHostAudioListeners(ctx, src, source = "host-api", reason = "none") {
+    this.hostAudioGen++;
+    const gen = this.hostAudioGen;
+
+    try { ctx.autoplay = false; } catch {}
+    try { ctx.loop = false; } catch {}
+    try { if ("obeyMuteSwitch" in ctx) ctx.obeyMuteSwitch = false; } catch {}
+    try { ctx.src = src; } catch {}
+
+    const guardLate = cbName => {
+      if (gen !== this.hostAudioGen || this.hostAudioCtx !== ctx) {
+        this.hostAudioStats.lateCallbacksIgnored++;
+        this._logHostAudio("late_callback_ignored", "callback", "ignored", "destroyed_context", {
+          cb: cbName,
+          ctxGen: gen,
+          currentGen: this.hostAudioGen,
+        });
+        return true;
+      }
+      return false;
+    };
+
+    const listeners = {
+      onCanplay: () => {
+        if (guardLate("onCanplay")) return;
+        this.hostAudioStats.canplayCallbacks++;
+        this._logHostAudio("cb_canplay", "callback", "ready", "none", { ctxGen: gen, opId: this.hostAudioActiveOpId, src });
+      },
+      onPlay: () => {
+        if (guardLate("onPlay")) return;
+        if (
+          !this.hostAudioDesiredPlaying
+          || this._isAudioBlocked()
+          || this.hostAudioState === "stopped"
+          || this.hostAudioState === "paused"
+          || this.hostAudioState.startsWith("paused_by_")
+          || this.hostAudioState === "ended"
+          || this.hostAudioState === "error"
+        ) {
+          this.hostAudioStats.staleCallbacksIgnored++;
+          this._logHostAudio("stale_callback_ignored", "callback", "ignored", "stale_play_callback", {
+            cb: "onPlay",
+            ctxGen: gen,
+            opId: this.hostAudioActiveOpId,
+          });
+          return;
+        }
+        this.hostAudioStats.playCallbacks++;
+        const now = this.monotonicNowMs();
+        let latencyMs = null;
+        let retriggerApiLatencyMs = null;
+        if (this.hostAudioPendingPlayAtMs !== null && this.hostAudioPendingPlayOpId === this.hostAudioPlayingOpId) {
+          latencyMs = roundMs(Math.max(0, now - this.hostAudioPendingPlayAtMs));
+          if (
+            this.hostAudioFirstTrigger.status === "pending"
+            && this.hostAudioFirstTrigger.ctxGen === gen
+            && this.hostAudioFirstTrigger.opId === this.hostAudioPlayingOpId
+          ) {
+            this.hostAudioFirstTrigger.status = "measured";
+            this.hostAudioFirstTrigger.callbackAtMs = now;
+            this.hostAudioFirstTrigger.latencyMs = latencyMs;
+            this.hostAudioFirstTriggerLatencyMs = latencyMs;
+          } else if (this.hostAudioPendingPlayIsRetrigger) {
+            retriggerApiLatencyMs = latencyMs;
+            this.hostAudioLastRetriggerLatencyMs = latencyMs;
+          }
+          this.hostAudioPendingPlayAtMs = null;
+          this.hostAudioPendingPlayOpId = null;
+          this.hostAudioPendingPlayIsRetrigger = false;
+        }
+        this.hostAudioState = "playing";
+        this._logHostAudio("cb_play", "callback", "playing", "none", {
+          ctxGen: gen,
+          opId: this.hostAudioPlayingOpId ?? this.hostAudioActiveOpId,
+          latencyMs,
+          firstTriggerStatus: this.hostAudioFirstTrigger.status,
+          firstTriggerApiLatencyMs: this.hostAudioFirstTrigger.status === "measured" ? this.hostAudioFirstTrigger.latencyMs : null,
+          retriggerApiLatencyMs,
+          src,
+        });
+      },
+      onTimeUpdate: () => {
+        if (guardLate("onTimeUpdate")) return;
+        if (!this.hostAudioDesiredPlaying || this._isAudioBlocked() || this.hostAudioState !== "playing") {
+          this.hostAudioStats.staleCallbacksIgnored++;
+          this._logHostAudio("stale_callback_ignored", "callback", "ignored", "stale_timeupdate_callback", {
+            cb: "onTimeUpdate",
+            ctxGen: gen,
+            opId: this.hostAudioActiveOpId,
+          });
+          return;
+        }
+        this.hostAudioStats.timeUpdateCallbacks++;
+        const now = this.monotonicNowMs();
+        if (now - this.hostAudioLastTimeUpdateLogMs >= 120 || this.hostAudioStats.timeUpdateCallbacks === 1) {
+          this.hostAudioLastTimeUpdateLogMs = now;
+          this._logHostAudio("cb_timeupdate", "callback", "progress", "none", {
+            ctxGen: gen,
+            opId: this.hostAudioPlayingOpId ?? this.hostAudioActiveOpId,
+            currentTime: roundMs(toFiniteNumber(ctx.currentTime, 0)),
+            duration: roundMs(toFiniteNumber(ctx.duration, 0)),
+          });
+        }
+      },
+      onPause: () => {
+        if (guardLate("onPause")) return;
+        if (this.hostAudioDesiredPlaying && !this._isAudioBlocked() && this.hostAudioState === "playing") {
+          this.hostAudioStats.staleCallbacksIgnored++;
+          this._logHostAudio("stale_callback_ignored", "callback", "ignored", "stale_pause_callback", {
+            cb: "onPause",
+            ctxGen: gen,
+            opId: this.hostAudioActiveOpId,
+          });
+          return;
+        }
+        this.hostAudioStats.pauseCallbacks++;
+        if (!this.hostAudioState.startsWith("paused_by_") && this.hostAudioState !== "stopped" && this.hostAudioState !== "error") {
+          this.hostAudioState = "paused";
+        }
+        this._logHostAudio("cb_pause", "callback", "paused", "none", { ctxGen: gen, opId: this.hostAudioActiveOpId });
+      },
+      onStop: () => {
+        if (guardLate("onStop")) return;
+        this.hostAudioStats.stopCallbacks++;
+        if (this.hostAudioState !== "playing" && this.hostAudioState !== "error") {
+          this.hostAudioState = "stopped";
+        }
+        this._logHostAudio("cb_stop", "callback", "stopped", "none", { ctxGen: gen, opId: this.hostAudioActiveOpId });
+      },
+      onEnded: () => {
+        if (guardLate("onEnded")) return;
+        if (!this.hostAudioDesiredPlaying && (this.hostAudioState === "stopped" || this.hostAudioState === "paused")) {
+          this.hostAudioStats.staleCallbacksIgnored++;
+          this._logHostAudio("stale_callback_ignored", "callback", "ignored", "stale_ended_callback", {
+            cb: "onEnded",
+            ctxGen: gen,
+            opId: this.hostAudioActiveOpId,
+          });
+          return;
+        }
+        this.hostAudioStats.endedCallbacks++;
+        this.hostAudioDesiredPlaying = false;
+        this.hostAudioCtxPausedForSuspend = false;
+        this.hostAudioPlayingOpId = null;
+        this.hostAudioPendingPlayOpId = null;
+        this.hostAudioState = "ended";
+        this._logHostAudio("cb_ended", "callback", "ended", "none", { ctxGen: gen, opId: this.hostAudioActiveOpId });
+      },
+      onError: err => {
+        if (guardLate("onError")) return;
+        this.hostAudioStats.errorCallbacks++;
+        this.hostAudioDesiredPlaying = false;
+        this.hostAudioCtxPausedForSuspend = false;
+        this.hostAudioPlayingOpId = null;
+        this.hostAudioPendingPlayOpId = null;
+        this.hostAudioState = "error";
+        if (this.hostAudioFirstTrigger.status === "pending" && this.hostAudioFirstTrigger.ctxGen === gen) {
+          this._invalidatePendingFirstTrigger("failed", "inner_audio_error_before_first_onplay");
+        }
+        const errCode = err && err.errCode !== undefined ? err.errCode : "unknown";
+        this._logHostAudio("cb_error", "callback", "failed", "inner_audio_error", { ctxGen: gen, opId: this.hostAudioActiveOpId, errCode, src });
+      },
+    };
+    this.hostAudioListeners = listeners;
+    for (const [hookName, fn] of Object.entries(listeners)) {
+      if (typeof ctx[hookName] === "function") {
+        try { ctx[hookName](fn); } catch {}
+      }
+    }
+    this._bindHostAudioInterruption();
+    this.hostAudioState = "loaded";
+    this._logHostAudio("load", source, "loaded", reason, { ctxGen: gen, src });
+  }
+
+  loadHostAudio(source = "host-api", overrideSrc = null) {
+    if (overrideSrc !== null && overrideSrc !== undefined) {
+      this.hostAudioSrc = String(overrideSrc);
+    }
+    const src = this.hostAudioSrc;
+    if (typeof this.api.createInnerAudioContext !== "function") {
+      this.hostAudioState = "unavailable";
+      this._logHostAudio("load", source, "unavailable", "missing_api", { src });
+      return { ok: false, code: -1, reason: "missing_api" };
+    }
+    const fileCheck = this._checkAudioFileExists(src);
+    if (!fileCheck.ok) {
+      this.hostAudioStats.failedLoads++;
+      this.hostAudioState = "error";
+      this._logHostAudio("load", source, "failed", fileCheck.reason, { src });
+      return { ok: false, code: -3, reason: fileCheck.reason };
+    }
+    if (this.hostAudioCtx) {
+      if (!this.hostAudioListeners) {
+        // Reuse the still-live instance retained after a failed destroy() instead of leaking unbounded contexts (R10).
+        this._attachHostAudioListeners(this.hostAudioCtx, src, source, "reused_after_destroy_failed");
+      } else if (this.hostAudioCtx.src !== src) {
+        try { this.hostAudioCtx.src = src; } catch {}
+      }
+      return { ok: true, code: 0, reused: true };
+    }
+    let ctx;
+    try {
+      ctx = this.api.createInnerAudioContext();
+    } catch {
+      this.hostAudioStats.failedLoads++;
+      this.hostAudioState = "error";
+      this._logHostAudio("load", source, "failed", "create_context_failed", { src });
+      return { ok: false, code: -5, reason: "create_context_failed" };
+    }
+    if (!ctx || typeof ctx.play !== "function") {
+      this.hostAudioStats.failedLoads++;
+      this.hostAudioState = "unavailable";
+      this._logHostAudio("load", source, "unavailable", "invalid_context", { src });
+      return { ok: false, code: -1, reason: "invalid_context" };
+    }
+
+    this.hostAudioCtx = ctx;
+    this.hostAudioStats.createdContexts++;
+    this.hostAudioStats.maxActiveInstances = Math.max(this.hostAudioStats.maxActiveInstances, this._activeHostAudioCount());
+    this._attachHostAudioListeners(ctx, src, source, "none");
+    return { ok: true, code: 0, reused: false };
+  }
+
+  playHostAudio(source = "host-api", triggerSeq = 0) {
+    this.hostAudioStats.playRequests++;
+    if (!this.userGestureUnlocked) {
+      this.hostAudioStats.playBlockedNoGesture++;
+      this._logHostAudio("play", source, "blocked", "no_user_gesture", { triggerSeq, src: this.hostAudioSrc });
+      return { ok: false, code: -2, reason: "no_user_gesture" };
+    }
+    if (!this.hostAudioCtx || !this.hostAudioListeners) {
+      const loaded = this.loadHostAudio(source);
+      if (!loaded.ok) return loaded;
+    }
+    const ctx = this.hostAudioCtx;
+    const gen = this.hostAudioGen;
+
+    // Never call ctx.play() while page is hidden or an OS audio interruption is active!
+    if (this._isAudioBlocked()) {
+      this.hostAudioActiveOpId++;
+      const opId = this.hostAudioActiveOpId;
+      this.hostAudioDesiredPlaying = true;
+      this.hostAudioState = this._suspendedStateName();
+      this.hostAudioStats.playDeferredSuspended++;
+      const blockReason = this.hidden ? "suspended_by_hide" : "suspended_by_interruption";
+      this._logHostAudio("play", source, "deferred", blockReason, {
+        triggerSeq,
+        ctxGen: gen,
+        opId,
+        src: this.hostAudioSrc,
+      });
+      return { ok: false, code: -6, reason: blockReason, deferred: true };
+    }
+
+    const wasAlreadyPlaying = this.hostAudioState === "playing";
+    const wasPaused = this.hostAudioState === "paused" || this.hostAudioState.startsWith("paused_by_");
+    if (wasAlreadyPlaying) {
+      if (this.hostAudioFirstTrigger.status === "pending") {
+        this._invalidatePendingFirstTrigger("ambiguous_retriggered", "retriggered_before_first_onplay");
+      }
+      this.hostAudioStats.overlapPrevented++;
+      try {
+        if (typeof ctx.stop === "function") ctx.stop();
+        else if (typeof ctx.seek === "function") ctx.seek(0);
+      } catch {}
+    } else if (this.hostAudioState === "ended" || this.hostAudioState === "stopped") {
+      try { if (typeof ctx.seek === "function") ctx.seek(0); } catch {}
+    }
+
+    this.hostAudioActiveOpId++;
+    const opId = this.hostAudioActiveOpId;
+    this.hostAudioDesiredPlaying = true;
+    this.hostAudioCtxPausedForSuspend = false;
+    this.hostAudioPlayingOpId = opId;
+    this.hostAudioPendingPlayOpId = opId;
+    this.hostAudioPendingPlayAtMs = this.monotonicNowMs();
+    this.hostAudioPendingPlayIsRetrigger = wasAlreadyPlaying;
+    this.hostAudioLastTimeUpdateLogMs = -Infinity;
+    if (this.hostAudioFirstTrigger.status === "idle") {
+      this.hostAudioFirstTrigger = {
+        status: "pending",
+        requestSeq: triggerSeq,
+        opId,
+        ctxGen: gen,
+        startedAtMs: this.hostAudioPendingPlayAtMs,
+        callbackAtMs: null,
+        latencyMs: null,
+        ambiguityReason: null,
+      };
+    }
+
+    // Set state before ctx.play() so legitimate synchronous onPlay callbacks observe valid playing intent.
+    this.hostAudioState = "playing";
+    try {
+      const maybePromise = ctx.play();
+      if (maybePromise && typeof maybePromise.catch === "function") {
+        maybePromise.catch(() => {
+          if (gen !== this.hostAudioGen || this.hostAudioCtx !== ctx) {
+            this.hostAudioStats.lateCallbacksIgnored++;
+            return;
+          }
+          if (opId !== this.hostAudioActiveOpId) {
+            this.hostAudioStats.staleRejectionsIgnored++;
+            this._logHostAudio("stale_rejection_ignored", source, "ignored", "superseded_play_request", {
+              triggerSeq,
+              ctxGen: gen,
+              opId,
+            });
+            return;
+          }
+          this.hostAudioStats.playDenied++;
+          this.hostAudioDesiredPlaying = false;
+          this.hostAudioPlayingOpId = null;
+          this.hostAudioPendingPlayOpId = null;
+          this.hostAudioState = "error";
+          if (this.hostAudioFirstTrigger.status === "pending" && this.hostAudioFirstTrigger.opId === opId) {
+            this._invalidatePendingFirstTrigger("failed", "play_denied_async");
+          }
+          this._logHostAudio("play", source, "failed", "play_denied", { triggerSeq, ctxGen: gen, opId, src: this.hostAudioSrc });
+        });
+      }
+    } catch {
+      this.hostAudioStats.playDenied++;
+      this.hostAudioDesiredPlaying = false;
+      this.hostAudioPlayingOpId = null;
+      this.hostAudioPendingPlayOpId = null;
+      this.hostAudioState = "error";
+      if (this.hostAudioFirstTrigger.status === "pending" && this.hostAudioFirstTrigger.opId === opId) {
+        this._invalidatePendingFirstTrigger("failed", "play_denied_sync");
+      }
+      this._logHostAudio("play", source, "failed", "play_denied", { triggerSeq, ctxGen: gen, opId, src: this.hostAudioSrc });
+      return { ok: false, code: -4, reason: "play_denied" };
+    }
+
+    const reason = wasAlreadyPlaying ? "restarted_single_instance" : (wasPaused ? "resumed_from_pause" : "started");
+    this._logHostAudio("play", source, "playing", reason, {
+      overlapPrevented: wasAlreadyPlaying,
+      triggerSeq,
+      ctxGen: gen,
+      opId,
+      firstTriggerStatus: this.hostAudioFirstTrigger.status,
+      src: this.hostAudioSrc,
+    });
+    return { ok: true, code: 1, overlapPrevented: wasAlreadyPlaying, opId };
+  }
+
+  pauseHostAudio(source = "host-api", triggerSeq = 0) {
+    if (!this.hostAudioCtx) {
+      this._logHostAudio("pause", source, "noop", "no_context", { triggerSeq });
+      return { ok: true, code: 0, noop: true };
+    }
+    if (this.hostAudioState.startsWith("paused_by_")) {
+      this.hostAudioActiveOpId++;
+      const opId = this.hostAudioActiveOpId;
+      this.hostAudioDesiredPlaying = false;
+      this.hostAudioCtxPausedForSuspend = false;
+      this.hostAudioPlayingOpId = null;
+      this.hostAudioPendingPlayOpId = null;
+      this._invalidatePendingFirstTrigger("cancelled", "paused_before_first_onplay");
+      this.hostAudioState = "paused";
+      this._logHostAudio("pause", source, "paused", "user_pause_while_suspended", { triggerSeq, ctxGen: this.hostAudioGen, opId });
+      return { ok: true, code: 2 };
+    }
+    if (this.hostAudioState !== "playing") {
+      this._logHostAudio("pause", source, "noop", "not_playing", { triggerSeq });
+      return { ok: true, code: 0, noop: true };
+    }
+    this.hostAudioActiveOpId++;
+    const opId = this.hostAudioActiveOpId;
+    this.hostAudioDesiredPlaying = false;
+    this.hostAudioCtxPausedForSuspend = false;
+    this.hostAudioPlayingOpId = null;
+    this.hostAudioPendingPlayOpId = null;
+    this._invalidatePendingFirstTrigger("cancelled", "paused_before_first_onplay");
+
+    const callRes = this._safeCallCtxMethod(this.hostAudioCtx, "pause");
+    if (!callRes.ok) {
+      this.hostAudioState = "error";
+      this.hostAudioStats.operationErrors++;
+      this._logHostAudio("pause", source, "failed", callRes.reason, { triggerSeq, ctxGen: this.hostAudioGen, opId });
+      return { ok: false, code: -7, reason: callRes.reason };
+    }
+    this.hostAudioState = "paused";
+    this._logHostAudio("pause", source, "paused", "user_pause", { triggerSeq, ctxGen: this.hostAudioGen, opId });
+    return { ok: true, code: 2 };
+  }
+
+  resumeHostAudio(source = "host-api", triggerSeq = 0) {
+    if (!this.userGestureUnlocked) {
+      this.hostAudioStats.playBlockedNoGesture++;
+      this._logHostAudio("resume", source, "blocked", "no_user_gesture", { triggerSeq });
+      return { ok: false, code: -2, reason: "no_user_gesture" };
+    }
+    if (!this.hostAudioCtx || (this.hostAudioState !== "paused" && !this.hostAudioState.startsWith("paused_by_"))) {
+      this._logHostAudio("resume", source, "noop", "not_paused", { triggerSeq });
+      return { ok: true, code: 0, noop: true };
+    }
+    if (this._isAudioBlocked()) {
+      this.hostAudioActiveOpId++;
+      const opId = this.hostAudioActiveOpId;
+      this.hostAudioDesiredPlaying = true;
+      this.hostAudioState = this._suspendedStateName();
+      this.hostAudioStats.playDeferredSuspended++;
+      const blockReason = this.hidden ? "suspended_by_hide" : "suspended_by_interruption";
+      this._logHostAudio("resume", source, "deferred", blockReason, { triggerSeq, ctxGen: this.hostAudioGen, opId });
+      return { ok: false, code: -6, reason: blockReason, deferred: true };
+    }
+    const ctx = this.hostAudioCtx;
+    const gen = this.hostAudioGen;
+    this.hostAudioActiveOpId++;
+    const opId = this.hostAudioActiveOpId;
+    this.hostAudioDesiredPlaying = true;
+    this.hostAudioCtxPausedForSuspend = false;
+    this.hostAudioPlayingOpId = opId;
+    this.hostAudioPendingPlayOpId = opId;
+    this.hostAudioPendingPlayAtMs = this.monotonicNowMs();
+    this.hostAudioPendingPlayIsRetrigger = false;
+    this.hostAudioState = "playing";
+    try {
+      const maybePromise = ctx.play();
+      if (maybePromise && typeof maybePromise.catch === "function") {
+        maybePromise.catch(() => {
+          if (gen !== this.hostAudioGen || this.hostAudioCtx !== ctx) return;
+          if (opId !== this.hostAudioActiveOpId) {
+            this.hostAudioStats.staleRejectionsIgnored++;
+            return;
+          }
+          this.hostAudioStats.playDenied++;
+          this.hostAudioDesiredPlaying = false;
+          this.hostAudioPlayingOpId = null;
+          this.hostAudioPendingPlayOpId = null;
+          this.hostAudioState = "error";
+          this._logHostAudio("resume", source, "failed", "play_denied", { triggerSeq, ctxGen: gen, opId });
+        });
+      }
+    } catch {
+      this.hostAudioStats.playDenied++;
+      this.hostAudioDesiredPlaying = false;
+      this.hostAudioPlayingOpId = null;
+      this.hostAudioPendingPlayOpId = null;
+      this.hostAudioState = "error";
+      this._logHostAudio("resume", source, "failed", "play_denied", { triggerSeq, ctxGen: gen, opId });
+      return { ok: false, code: -4, reason: "play_denied" };
+    }
+    this._logHostAudio("resume", source, "playing", "user_resume", { triggerSeq, ctxGen: gen, opId });
+    return { ok: true, code: 3 };
+  }
+
+  stopHostAudio(source = "host-api", triggerSeq = 0) {
+    if (!this.hostAudioCtx) {
+      this._logHostAudio("stop", source, "noop", "no_context", { triggerSeq });
+      return { ok: true, code: 0, noop: true };
+    }
+    this.hostAudioActiveOpId++;
+    const opId = this.hostAudioActiveOpId;
+    this.hostAudioDesiredPlaying = false;
+    this.hostAudioCtxPausedForSuspend = false;
+    this.hostAudioPlayingOpId = null;
+    this.hostAudioPendingPlayOpId = null;
+    this._invalidatePendingFirstTrigger("cancelled", "stopped_before_first_onplay");
+
+    const callRes = this._safeCallCtxMethod(this.hostAudioCtx, "stop");
+    if (!callRes.ok) {
+      this.hostAudioState = "error";
+      this.hostAudioStats.operationErrors++;
+      this._logHostAudio("stop", source, "failed", callRes.reason, { triggerSeq, ctxGen: this.hostAudioGen, opId });
+      return { ok: false, code: -8, reason: callRes.reason };
+    }
+    this.hostAudioState = "stopped";
+    this._logHostAudio("stop", source, "stopped", "user_stop", { triggerSeq, ctxGen: this.hostAudioGen, opId });
+    return { ok: true, code: 4 };
+  }
+
+  destroyHostAudio(source = "host-api", triggerSeq = 0) {
+    // Keep host-scoped wx.onAudioInterruptionBegin/End bound across instance destroy/recreate (R10).
+    if (!this.hostAudioCtx) {
+      if (this.hostAudioState !== "unloaded" && this.hostAudioState !== "destroy_failed") {
+        this.hostAudioState = "destroyed";
+      }
+      this._logHostAudio("destroy", source, "noop", "no_context", { triggerSeq });
+      return { ok: true, code: 0, noop: true };
+    }
+    const ctx = this.hostAudioCtx;
+    const listeners = this.hostAudioListeners || {};
+    const prevGen = this.hostAudioGen;
+    this.hostAudioActiveOpId++;
+    const opId = this.hostAudioActiveOpId;
+    this.hostAudioGen++;
+    this.hostAudioListeners = null;
+    this.hostAudioDesiredPlaying = false;
+    this.hostAudioCtxPausedForSuspend = false;
+    this.hostAudioPlayingOpId = null;
+    this.hostAudioPendingPlayOpId = null;
+    this._invalidatePendingFirstTrigger("cancelled", "destroyed_before_first_onplay");
+
+    const offPairs = [
+      ["offCanplay", listeners.onCanplay],
+      ["offPlay", listeners.onPlay],
+      ["offPause", listeners.onPause],
+      ["offStop", listeners.onStop],
+      ["offEnded", listeners.onEnded],
+      ["offTimeUpdate", listeners.onTimeUpdate],
+      ["offError", listeners.onError],
+    ];
+    for (const [offName, fn] of offPairs) {
+      if (fn && typeof ctx[offName] === "function") {
+        try { ctx[offName](fn); } catch {}
+      }
+    }
+    try { if (typeof ctx.stop === "function") ctx.stop(); } catch {}
+
+    const destroyRes = this._safeCallCtxMethod(ctx, "destroy");
+    if (!destroyRes.ok) {
+      // Keep the un-destroyed ctx as the single active instance (active_instances stays 1) so future
+      // plays reuse it cleanly instead of leaking unbounded new instances (R10).
+      this.hostAudioCtx = ctx;
+      this.hostAudioState = "destroy_failed";
+      this.hostAudioStats.operationErrors++;
+      this._logHostAudio("destroy", source, "failed", destroyRes.reason, {
+        triggerSeq,
+        opId,
+        ctxGen: prevGen,
+        currentGen: this.hostAudioGen,
+      });
+      return { ok: false, code: -9, reason: destroyRes.reason };
+    }
+
+    this.hostAudioCtx = null;
+    this.hostAudioState = "destroyed";
+    this.hostAudioStats.destroyedContexts++;
+    this._logHostAudio("destroy", source, "destroyed", "user_destroy", {
+      triggerSeq,
+      opId,
+      ctxGen: prevGen,
+      currentGen: this.hostAudioGen,
+    });
+    return { ok: true, code: 5 };
+  }
+
+  disposeHostAudio(source = "host-dispose") {
+    const res = this.destroyHostAudio(source, 0);
+    this._unbindHostAudioInterruption();
+    this.hostAudioInterrupted = false;
+    return res;
+  }
+
+  _suspendHostAudio(kind, source) {
+    const isHide = kind === "hide";
+    const action = isHide ? "hide_suspend" : "interruption_begin";
+    if (!isHide) {
+      this.hostAudioInterrupted = true;
+    }
+
+    if (this.hostAudioCtx && this.hostAudioDesiredPlaying) {
+      if (this.hostAudioCtxPausedForSuspend) {
+        this.hostAudioState = this._suspendedStateName();
+        this._logHostAudio(action, source, "already_paused", "overlapping_suspend", {
+          wasPlaying: true,
+          resumed: false,
+          ctxGen: this.hostAudioGen,
+          opId: this.hostAudioActiveOpId,
+        });
+        return true;
+      }
+      this.hostAudioActiveOpId++;
+      const opId = this.hostAudioActiveOpId;
+      this._invalidatePendingFirstTrigger("cancelled", isHide ? "hidden_before_first_onplay" : "interrupted_before_first_onplay");
+      const pauseRes = this._safeCallCtxMethod(this.hostAudioCtx, "pause");
+      if (!pauseRes.ok) {
+        this.hostAudioDesiredPlaying = false;
+        this.hostAudioCtxPausedForSuspend = false;
+        this.hostAudioPlayingOpId = null;
+        this.hostAudioPendingPlayOpId = null;
+        this.hostAudioState = "error";
+        this.hostAudioStats.operationErrors++;
+        this._logHostAudio(action, source, "failed", pauseRes.reason, {
+          wasPlaying: true,
+          resumed: false,
+          ctxGen: this.hostAudioGen,
+          opId,
+        });
+        return false;
+      }
+      this.hostAudioCtxPausedForSuspend = true;
+      this.hostAudioPlayingOpId = null;
+      this.hostAudioPendingPlayOpId = null;
+      this.hostAudioState = this._suspendedStateName();
+      if (isHide) this.hostAudioStats.hideSuspendedPlaying++;
+      else this.hostAudioStats.interruptionSuspendedPlaying++;
+      this._logHostAudio(action, source, "paused", isHide ? "wx.onHide" : "wx.onAudioInterruptionBegin", {
+        wasPlaying: true,
+        resumed: false,
+        ctxGen: this.hostAudioGen,
+        opId,
+      });
+      return true;
+    }
+
+    if (isHide) this.hostAudioStats.hideNoopStopped++;
+    else this.hostAudioStats.interruptionNoopStopped++;
+    this._logHostAudio(action, source, "noop", "not_playing", {
+      wasPlaying: false,
+      resumed: false,
+    });
+    return false;
+  }
+
+  _resumeHostAudio(kind, source) {
+    const isShow = kind === "show";
+    const action = isShow ? "show_resume" : "interruption_end";
+    if (!isShow) {
+      this.hostAudioInterrupted = false;
+    }
+
+    if (this.hostAudioCtx && this.hostAudioDesiredPlaying) {
+      if (this._isAudioBlocked()) {
+        this.hostAudioState = this._suspendedStateName();
+        this._logHostAudio(action, source, "deferred", this.hidden ? "still_hidden" : "still_interrupted", {
+          wasPlaying: true,
+          resumed: false,
+          ctxGen: this.hostAudioGen,
+          opId: this.hostAudioActiveOpId,
+        });
+        return false;
+      }
+      if (this.hostAudioState === "playing" && !this.hostAudioCtxPausedForSuspend) {
+        this._logHostAudio(action, source, "noop", "already_playing", {
+          wasPlaying: true,
+          resumed: false,
+          ctxGen: this.hostAudioGen,
+          opId: this.hostAudioActiveOpId,
+        });
+        return false;
+      }
+      const ctx = this.hostAudioCtx;
+      const gen = this.hostAudioGen;
+      this.hostAudioActiveOpId++;
+      const opId = this.hostAudioActiveOpId;
+      this.hostAudioCtxPausedForSuspend = false;
+      this.hostAudioPlayingOpId = opId;
+      this.hostAudioPendingPlayOpId = opId;
+      this.hostAudioPendingPlayAtMs = this.monotonicNowMs();
+      this.hostAudioPendingPlayIsRetrigger = false;
+      this.hostAudioState = "playing";
+      try {
+        const maybePromise = ctx.play();
+        if (maybePromise && typeof maybePromise.catch === "function") {
+          maybePromise.catch(() => {
+            if (gen !== this.hostAudioGen || this.hostAudioCtx !== ctx) return;
+            if (opId !== this.hostAudioActiveOpId) {
+              this.hostAudioStats.staleRejectionsIgnored++;
+              return;
+            }
+            this.hostAudioStats.playDenied++;
+            this.hostAudioDesiredPlaying = false;
+            this.hostAudioPlayingOpId = null;
+            this.hostAudioPendingPlayOpId = null;
+            this.hostAudioState = "error";
+            this._logHostAudio(action, source, "failed", "play_denied", { wasPlaying: true, resumed: false, ctxGen: gen, opId });
+          });
+        }
+      } catch {
+        this.hostAudioStats.playDenied++;
+        this.hostAudioDesiredPlaying = false;
+        this.hostAudioPlayingOpId = null;
+        this.hostAudioPendingPlayOpId = null;
+        this.hostAudioState = "error";
+        this._logHostAudio(action, source, "failed", "play_denied", { wasPlaying: true, resumed: false, ctxGen: gen, opId });
+        return false;
+      }
+      if (isShow) this.hostAudioStats.showResumedPlaying++;
+      else this.hostAudioStats.interruptionResumedPlaying++;
+      this._logHostAudio(action, source, "resumed", isShow ? "wx.onShow" : "wx.onAudioInterruptionEnd", {
+        wasPlaying: true,
+        resumed: true,
+        ctxGen: gen,
+        opId,
+      });
+      return true;
+    }
+
+    if (isShow) this.hostAudioStats.showNoopStopped++;
+    else this.hostAudioStats.interruptionNoopEnd++;
+    this._logHostAudio(action, source, "noop", "was_not_playing", {
+      wasPlaying: false,
+      resumed: false,
+    });
+    return false;
+  }
+
+  handleWxAudioInterruptionBegin(rawEvent = {}, source = "wx-platform") {
+    return this._suspendHostAudio("interruption", source);
+  }
+
+  handleWxAudioInterruptionEnd(rawEvent = {}, source = "wx-platform") {
+    return this._resumeHostAudio("interruption", source);
+  }
+
+  handleHostAudioCommand(actionCode, sourceCode = 1, triggerSeq = 0) {
+    const source = sourceCode === 2 ? "csharp-hud-zone" : (sourceCode === 1 ? "csharp-touch-start" : "host-api");
+    if (actionCode === 1) return this.playHostAudio(source, triggerSeq).code;
+    if (actionCode === 2) return this.pauseHostAudio(source, triggerSeq).code;
+    if (actionCode === 3) return this.resumeHostAudio(source, triggerSeq).code;
+    if (actionCode === 4) return this.stopHostAudio(source, triggerSeq).code;
+    if (actionCode === 5) return this.destroyHostAudio(source, triggerSeq).code;
+    return -99;
   }
 
   loadSubpackage(name) {

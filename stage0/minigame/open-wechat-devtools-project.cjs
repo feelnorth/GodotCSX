@@ -16,7 +16,7 @@ const {
   runDevToolsCli,
 } = require('./wechat-devtools-lib.cjs');
 
-const DEFAULT_ACCEPTANCE = '.generated-checks/work-orders/stage1/stage1-010/implementation-02/acceptance.json';
+const DEFAULT_ACCEPTANCE = '.generated-checks/work-orders/stage1/stage1-011/implementation-03/acceptance.json';
 
 function parseArgs(argv) {
   const positional = [];
@@ -107,7 +107,7 @@ function openWeChatDevToolsProject(argv = process.argv.slice(2)) {
   const runId = `open-${crypto.randomUUID()}`;
   // P0 caller directory safety: NEVER wipe or write directly over --isolated-dir; always create a unique per-run subdirectory!
   const isolatedBaseDir = path.resolve(
-    options.isolatedDir || path.join(REPO_ROOT, '.generated-checks', 'work-orders', 'stage1', 'stage1-010', 'local-open')
+    options.isolatedDir || path.join(REPO_ROOT, '.generated-checks', 'work-orders', 'stage1', 'stage1-011', 'local-open')
   );
   const stagedDir = path.join(isolatedBaseDir, `staged-${runId}`);
   // Strictly stage into a fresh isolated copy; NEVER mutate the archived source package directory or pre-existing caller files.

@@ -166,7 +166,556 @@ function buildDiagnosticGameJsWrapper(originalGameJs, uniqueFileName, sessionTok
   const wrapperVersion = Number(options.wrapperVersion || 2);
   const flushMode = options.flushMode === 'urgent-all' ? 'urgent-all' : 'coalesced';
   const interactiveProbe = Boolean(options.interactiveProbe);
+  const audioProbe = Boolean(options.audioProbe);
   const probeCycles = Math.max(1, Number(options.probeCycles || 3));
+
+  if (wrapperVersion >= 5) {
+    const allowedStartupModes = new Set(['sequential', 'experimental-parallel', 'legacy-baseline']);
+    const startupMode = allowedStartupModes.has(options.startupMode) ? options.startupMode : 'sequential';
+    const v5Lines = [
+      "'use strict';",
+      `// STAGE1-011 R2 isolated diagnostic wrapper v5 (session=${sessionToken}, flushMode=${flushMode}, startupMode=${startupMode}, interactiveProbe=${interactiveProbe}, audioProbe=${audioProbe}, probeCycles=${probeCycles}). NOT part of acceptance package.`,
+      '(function installGodotCSXDiagnosticCaptureV5() {',
+      `  const diagFileName = ${JSON.stringify(uniqueFileName)};`,
+      `  const diagSession = ${JSON.stringify(sessionToken)};`,
+      `  const flushMode = ${JSON.stringify(flushMode)};`,
+      `  const startupMode = ${JSON.stringify(startupMode)};`,
+      `  const interactiveProbe = ${JSON.stringify(interactiveProbe)};`,
+      `  const audioProbe = ${JSON.stringify(audioProbe)};`,
+      `  const probeCycles = ${JSON.stringify(probeCycles)};`,
+      '  globalThis.__GODOTCSX_STARTUP_MODE__ = startupMode;',
+      '  const nowMono = function () {',
+      '    if (typeof performance !== "undefined" && typeof performance.now === "function") return performance.now();',
+      '    return Date.now();',
+      '  };',
+      '  const monoOrigin = nowMono();',
+      '  const records = [];',
+      '  const startedAt = new Date().toISOString();',
+      '  let flushTimer = null;',
+      '  let persistSyncCount = 0;',
+      '  let persistSyncTotalMs = 0;',
+      '  let persistSyncMaxMs = 0;',
+      '  let persistAtFirstFrame = null;',
+      '  let persistAtQueueFree = null;',
+      '  let periodicMemorySampleCount = 0;',
+      '  let firstFrameSeen = false;',
+      '  let queueFreeSeen = false;',
+      '  let probeStarted = false;',
+      '  let cbPlayCount = 0;',
+      '  let latestCbPlayGen = 0;',
+      '  function persistNow() {',
+      '    try {',
+      '      if (typeof wx === "undefined" || !wx.getFileSystemManager || !wx.env || !wx.env.USER_DATA_PATH) return;',
+      '      const t0 = nowMono();',
+      '      const fsMgr = wx.getFileSystemManager();',
+      '      const target = wx.env.USER_DATA_PATH + "/" + diagFileName;',
+      '      const payload = JSON.stringify({',
+      '        schema: 2,',
+      '        wrapperVersion: 5,',
+      '        session: diagSession,',
+      '        flushMode,',
+      '        startupMode,',
+      '        interactiveProbe,',
+      '        audioProbe,',
+      '        probeCycles,',
+      '        startedAt,',
+      '        updatedAt: new Date().toISOString(),',
+      '        count: records.length,',
+      '        periodicMemorySampleCount,',
+      '        libVersion: (wx.getAppBaseInfo && wx.getAppBaseInfo().SDKVersion) || (wx.getSystemInfoSync && wx.getSystemInfoSync().SDKVersion) || null,',
+      '        platform: (wx.getDeviceInfo && wx.getDeviceInfo().platform) || (wx.getSystemInfoSync && wx.getSystemInfoSync().platform) || null,',
+      '        captureOverhead: {',
+      '          flushMode,',
+      '          persistSyncCount,',
+      '          persistSyncTotalMs: Number(persistSyncTotalMs.toFixed(3)),',
+      '          persistSyncMaxMs: Number(persistSyncMaxMs.toFixed(3)),',
+      '          atFirstFrame: persistAtFirstFrame,',
+      '          atQueueFree: persistAtQueueFree,',
+      '        },',
+      '        records,',
+      '      });',
+      '      fsMgr.writeFileSync(target, payload, "utf8");',
+      '      const dt = Math.max(0, nowMono() - t0);',
+      '      persistSyncCount++;',
+      '      persistSyncTotalMs += dt;',
+      '      if (dt > persistSyncMaxMs) persistSyncMaxMs = dt;',
+      '    } catch {}',
+      '  }',
+      '  function scheduleFlush(immediate) {',
+      '    if (immediate) {',
+      '      if (flushTimer) { clearTimeout(flushTimer); flushTimer = null; }',
+      '      persistNow();',
+      '      return;',
+      '    }',
+      '    if (flushTimer) return;',
+      '    flushTimer = setTimeout(function () { flushTimer = null; persistNow(); }, 150);',
+      '  }',
+      '  const wxCaptured = {',
+      '    onTouchStart: [], onTouchMove: [], onTouchEnd: [], onTouchCancel: [],',
+      '    onHide: [], onShow: [],',
+      '    onAudioInterruptionBegin: [], onAudioInterruptionEnd: [],',
+      '  };',
+      '  if ((interactiveProbe || audioProbe) && typeof wx !== "undefined") {',
+      '    for (const pair of [',
+      '      ["onTouchStart", "offTouchStart"],',
+      '      ["onTouchMove", "offTouchMove"],',
+      '      ["onTouchEnd", "offTouchEnd"],',
+      '      ["onTouchCancel", "offTouchCancel"],',
+      '      ["onHide", "offHide"],',
+      '      ["onShow", "offShow"],',
+      '      ["onAudioInterruptionBegin", "offAudioInterruptionBegin"],',
+      '      ["onAudioInterruptionEnd", "offAudioInterruptionEnd"],',
+      '    ]) {',
+      '      const onName = pair[0];',
+      '      const offName = pair[1];',
+      '      const origOn = typeof wx[onName] === "function" ? wx[onName].bind(wx) : null;',
+      '      const origOff = typeof wx[offName] === "function" ? wx[offName].bind(wx) : null;',
+      '      try {',
+      '        Object.defineProperty(wx, onName, {',
+      '          configurable: true, writable: true,',
+      '          value: function (cb) {',
+      '            if (typeof cb === "function" && wxCaptured[onName].indexOf(cb) < 0) wxCaptured[onName].push(cb);',
+      '            if (origOn) return origOn(cb);',
+      '          },',
+      '        });',
+      '      } catch {}',
+      '      try {',
+      '        Object.defineProperty(wx, offName, {',
+      '          configurable: true, writable: true,',
+      '          value: function (cb) {',
+      '            wxCaptured[onName] = wxCaptured[onName].filter(function (f) { return f !== cb; });',
+      '            if (origOff) return origOff(cb);',
+      '          },',
+      '        });',
+      '      } catch {}',
+      '    }',
+      '  }',
+      '  function emitInjectedWx(apiName, payload) {',
+      '    const list = wxCaptured[apiName] ? wxCaptured[apiName].slice() : [];',
+      '    for (let i = 0; i < list.length; i++) {',
+      '      list[i](Object.assign({ __godotcsxSource: "event-injection" }, payload));',
+      '    }',
+      '  }',
+      '  function runInteractiveProbe() {',
+      '    if (probeStarted) return;',
+      '    probeStarted = true;',
+      '    const wait = function (ms) { return new Promise(function (resolve) { setTimeout(resolve, ms); }); };',
+      '    const waitForCbPlay = async function (prevCount, maxMs, minGen) {',
+      '      const deadline = nowMono() + maxMs;',
+      '      while (nowMono() < deadline) {',
+      '        if (cbPlayCount > prevCount && (!minGen || latestCbPlayGen >= minGen)) return true;',
+      '        await wait(25);',
+      '      }',
+      '      return cbPlayCount > prevCount && (!minGen || latestCbPlayGen >= minGen);',
+      '    };',
+      '    const getDpr = function () {',
+      '      const info = (typeof wx !== "undefined" && ((wx.getWindowInfo && wx.getWindowInfo()) || (wx.getSystemInfoSync && wx.getSystemInfoSync()))) || {};',
+      '      return Number(info.pixelRatio) > 0 ? Number(info.pixelRatio) : 1;',
+      '    };',
+      '    const tapCanvasPoint = async function (id, canvasX, canvasY) {',
+      '      const dpr = getDpr();',
+      '      const cx = Number((canvasX / dpr).toFixed(3));',
+      '      const cy = Number((canvasY / dpr).toFixed(3));',
+      '      emitInjectedWx("onTouchStart", { changedTouches: [{ identifier: id, x: cx, y: cy }] });',
+      '      await wait(40);',
+      '      emitInjectedWx("onTouchEnd", { changedTouches: [{ identifier: id, x: cx, y: cy }] });',
+      '    };',
+      '    (async function () {',
+      '      try {',
+      '        await wait(120);',
+      '        if (audioProbe && typeof globalThis.__godotcsxHostAudioCommand === "function") {',
+      '          globalThis.__godotcsxHostAudioCommand(1, 3, 0);',
+      '          await wait(40);',
+      '        }',
+      '        const cbBeforeFirst = cbPlayCount;',
+      '        // Step 1: Batched two-finger start -> primary release -> move -> cancel (fires ONLY first trigger_seq=1 PLAY).',
+      '        emitInjectedWx("onTouchStart", { changedTouches: [{ identifier: 10, x: 80, y: 60 }, { identifier: 20, x: 140, y: 90 }] });',
+      '        await wait(40);',
+      '        emitInjectedWx("onTouchEnd", { changedTouches: [{ identifier: 10, x: 80, y: 60 }] });',
+      '        await wait(40);',
+      '        emitInjectedWx("onTouchMove", { changedTouches: [{ identifier: 20, x: 180, y: 110 }] });',
+      '        await wait(40);',
+      '        emitInjectedWx("onTouchCancel", { changedTouches: [{ identifier: 20, x: 180, y: 110 }] });',
+      '        if (audioProbe) {',
+      '          // R4: Wait for unambiguous first-trigger cb_play BEFORE any retrigger, hide, or interruption!',
+      '          const gotFirst = await waitForCbPlay(cbBeforeFirst, 3500, 1);',
+      '          console.log("GODOTCSX_AUDIO_FIRST_TRIGGER_WAIT=" + (gotFirst ? "OBSERVED" : "TIMED_OUT") + " cb_play_count=" + cbPlayCount);',
+      '          await wait(120);',
+      '          // R4: Separate retrigger measurement (overlap_prevented=true, independent retrigger_api_latency_ms).',
+      '          const cbBeforeRetrigger = cbPlayCount;',
+      '          await tapCanvasPoint(300, 30, 12);',
+      '          await waitForCbPlay(cbBeforeRetrigger, 1200, 1);',
+      '          await wait(100);',
+      '        } else {',
+      '          await wait(80);',
+      '        }',
+      '        for (let cycle = 1; cycle <= probeCycles; cycle++) {',
+      '          if (audioProbe && cycle === 3) {',
+      '            await tapCanvasPoint(301, 30, 12);',
+      '            await wait(140);',
+      '            emitInjectedWx("onAudioInterruptionBegin", { cycle: 1 });',
+      '            await wait(80);',
+      '            emitInjectedWx("onAudioInterruptionEnd", { cycle: 1 });',
+      '            await wait(140);',
+      '            await tapCanvasPoint(302, 90, 12);',
+      '            await wait(80);',
+      '            await tapCanvasPoint(303, 30, 12);',
+      '            await wait(140);',
+      '            await tapCanvasPoint(304, 150, 12);',
+      '            await wait(80);',
+      '            emitInjectedWx("onAudioInterruptionBegin", { cycle: 2 });',
+      '            await wait(60);',
+      '            emitInjectedWx("onAudioInterruptionEnd", { cycle: 2 });',
+      '            await wait(80);',
+      '            const dpr = getDpr();',
+      '            emitInjectedWx("onTouchStart", { changedTouches: [{ identifier: 103, x: Number((150 / dpr).toFixed(3)), y: Number((12 / dpr).toFixed(3)) }] });',
+      '          } else if (cycle === 1) {',
+      '            emitInjectedWx("onTouchStart", { changedTouches: [{ identifier: 101, x: 40, y: 30 }, { identifier: 102, x: 100, y: 70 }] });',
+      '          } else {',
+      '            emitInjectedWx("onTouchStart", { changedTouches: [{ identifier: 100 + cycle, x: 40 * cycle, y: 30 * cycle }] });',
+      '          }',
+      '          await wait(50);',
+      '          emitInjectedWx("onHide", { mode: "back", cycle });',
+      '          await wait(120);',
+      '          emitInjectedWx("onShow", { scene: 1001, cycle });',
+      '          await wait(240);',
+      '          if (audioProbe && cycle === 3) {',
+      '            await tapCanvasPoint(203, 210, 12);',
+      '            await wait(80);',
+      '            const cbBeforeReload = cbPlayCount;',
+      '            await tapCanvasPoint(305, 30, 12);',
+      '            await waitForCbPlay(cbBeforeReload, 1500, 2);',
+      '            await wait(120);',
+      '            await tapCanvasPoint(306, 150, 12);',
+      '            await wait(60);',
+      '            await tapCanvasPoint(307, 210, 12);',
+      '            await wait(80);',
+      '          } else {',
+      '            emitInjectedWx("onTouchStart", { changedTouches: [{ identifier: 200 + cycle, x: 90 + 10 * cycle, y: 70 + 10 * cycle }] });',
+      '            await wait(40);',
+      '            emitInjectedWx("onTouchMove", { changedTouches: [{ identifier: 200 + cycle, x: 105 + 10 * cycle, y: 80 + 10 * cycle }] });',
+      '            await wait(40);',
+      '            emitInjectedWx("onTouchEnd", { changedTouches: [{ identifier: 200 + cycle, x: 105 + 10 * cycle, y: 80 + 10 * cycle }] });',
+      '            await wait(audioProbe ? 180 : 100);',
+      '          }',
+      '        }',
+      '        if (audioProbe) {',
+      '          console.log("GODOTCSX_AUDIO_PROBE=PASS session=" + diagSession + " source=event-injection");',
+      '        }',
+      '        console.log("GODOTCSX_EVENT_INJECTION_PROBE=PASS session=" + diagSession + " source=event-injection cycles=" + probeCycles);',
+      '      } catch (err) {',
+      '        console.error("GODOTCSX_EVENT_INJECTION_PROBE=FAIL " + (err && err.stack ? err.stack : String(err)));',
+      '      }',
+      '      persistNow();',
+      '    })();',
+      '  }',
+      '  function pushEntry(level, args) {',
+      '    const text = args.map(function (v) {',
+      '      if (v instanceof Error) return v.stack || v.message || String(v);',
+      '      if (typeof v === "object" && v !== null) { try { return JSON.stringify(v); } catch { return String(v); } }',
+      '      return String(v);',
+      '    }).join(" ");',
+      '    const tMono = Number((nowMono() - monoOrigin).toFixed(3));',
+      '    records.push({ level, text, t: Date.now(), tMono });',
+      '    if (text.includes("GODOTCSX_HOST_AUDIO ") && text.includes("action=cb_play ")) {',
+      '      cbPlayCount++;',
+      '      const gm = text.match(/\\bctx_gen=(\\d+)/);',
+      '      if (gm) latestCbPlayGen = Number(gm[1]);',
+      '    }',
+      '    if (text.includes("GODOTCSX_MEMORY_SAMPLE=")) periodicMemorySampleCount++;',
+      '    if (text.includes("GODOTCSX_FIRST_FRAME=PASS") && !firstFrameSeen) { firstFrameSeen = true; persistAtFirstFrame = { persistSyncCount, persistSyncTotalMs: Number(persistSyncTotalMs.toFixed(3)) }; }',
+      '    if (text.includes("GODOTCSX_CHECK_SUBSCENE_QUEUE_FREE=PASS") && !queueFreeSeen) { queueFreeSeen = true; persistAtQueueFree = { persistSyncCount, persistSyncTotalMs: Number(persistSyncTotalMs.toFixed(3)) }; }',
+      '    const isError = level === "error" || level === "wx.onError" || level === "wx.onUnhandledRejection" || /Error|FAIL|Exception|RuntimeError|TypeError|Uncaught/i.test(text);',
+      '    const isMilestone = /GODOTCSX_DIAG_HOOK_READY|GODOTCSX_PACKAGE_IDENTITY=|GODOTCSX_FIRST_FRAME=PASS|GODOTCSX_CHECK_SUBSCENE_QUEUE_FREE=PASS|GODOTCSX_STARTUP_TIMELINE=|GODOTCSX_AUDIO_FIRST_TRIGGER_WAIT=|GODOTCSX_AUDIO_PROBE=|GODOTCSX_EVENT_INJECTION_PROBE=|GODOTCSX_MEMORY_SAMPLE=/.test(text);',
+      '    const urgent = flushMode === "urgent-all" ? (/GODOTCSX_|Error|FAIL|Exception/i.test(text) || isError) : (isError || isMilestone);',
+      '    scheduleFlush(urgent);',
+      '    if (interactiveProbe && firstFrameSeen && queueFreeSeen && !probeStarted) {',
+      '      runInteractiveProbe();',
+      '    }',
+      '  }',
+      '  for (const level of ["log", "info", "warn", "error"]) {',
+      '    const orig = console[level] ? console[level].bind(console) : function () {};',
+      '    console[level] = function (...args) {',
+      '      pushEntry(level, args);',
+      '      return orig(...args);',
+      '    };',
+      '  }',
+      '  if (typeof wx !== "undefined") {',
+      '    if (typeof wx.onError === "function") {',
+      '      wx.onError(function (err) { pushEntry("wx.onError", [err && err.message ? err.message : err]); });',
+      '    }',
+      '    if (typeof wx.onUnhandledRejection === "function") {',
+      '      wx.onUnhandledRejection(function (res) { pushEntry("wx.onUnhandledRejection", [res && res.reason ? res.reason : res]); });',
+      '    }',
+      '  }',
+      '  pushEntry("diag", ["GODOTCSX_DIAG_HOOK_READY session=" + diagSession + " flushMode=" + flushMode + " startupMode=" + startupMode + " interactiveProbe=" + interactiveProbe + " audioProbe=" + audioProbe + " probeCycles=" + probeCycles + " wrapperVersion=5"]);',
+      '  persistNow();',
+      '})();',
+      originalGameJs,
+    ];
+    return v5Lines.join('\n');
+  }
+
+  if (wrapperVersion >= 4) {
+    const allowedStartupModes = new Set(['sequential', 'experimental-parallel', 'legacy-baseline']);
+    const startupMode = allowedStartupModes.has(options.startupMode) ? options.startupMode : 'sequential';
+    const v4Lines = [
+      "'use strict';",
+      `// STAGE1-011 isolated diagnostic wrapper v4 (session=${sessionToken}, flushMode=${flushMode}, startupMode=${startupMode}, interactiveProbe=${interactiveProbe}, audioProbe=${audioProbe}, probeCycles=${probeCycles}). NOT part of acceptance package.`,
+      '(function installGodotCSXDiagnosticCaptureV4() {',
+      `  const diagFileName = ${JSON.stringify(uniqueFileName)};`,
+      `  const diagSession = ${JSON.stringify(sessionToken)};`,
+      `  const flushMode = ${JSON.stringify(flushMode)};`,
+      `  const startupMode = ${JSON.stringify(startupMode)};`,
+      `  const interactiveProbe = ${JSON.stringify(interactiveProbe)};`,
+      `  const audioProbe = ${JSON.stringify(audioProbe)};`,
+      `  const probeCycles = ${JSON.stringify(probeCycles)};`,
+      '  globalThis.__GODOTCSX_STARTUP_MODE__ = startupMode;',
+      '  const nowMono = function () {',
+      '    if (typeof performance !== "undefined" && typeof performance.now === "function") return performance.now();',
+      '    return Date.now();',
+      '  };',
+      '  const monoOrigin = nowMono();',
+      '  const records = [];',
+      '  const startedAt = new Date().toISOString();',
+      '  let flushTimer = null;',
+      '  let persistSyncCount = 0;',
+      '  let persistSyncTotalMs = 0;',
+      '  let persistSyncMaxMs = 0;',
+      '  let persistAtFirstFrame = null;',
+      '  let persistAtQueueFree = null;',
+      '  let periodicMemorySampleCount = 0;',
+      '  let firstFrameSeen = false;',
+      '  let queueFreeSeen = false;',
+      '  let probeStarted = false;',
+      '  function persistNow() {',
+      '    try {',
+      '      if (typeof wx === "undefined" || !wx.getFileSystemManager || !wx.env || !wx.env.USER_DATA_PATH) return;',
+      '      const t0 = nowMono();',
+      '      const fsMgr = wx.getFileSystemManager();',
+      '      const target = wx.env.USER_DATA_PATH + "/" + diagFileName;',
+      '      const payload = JSON.stringify({',
+      '        schema: 2,',
+      '        wrapperVersion: 4,',
+      '        session: diagSession,',
+      '        flushMode,',
+      '        startupMode,',
+      '        interactiveProbe,',
+      '        audioProbe,',
+      '        probeCycles,',
+      '        startedAt,',
+      '        updatedAt: new Date().toISOString(),',
+      '        count: records.length,',
+      '        periodicMemorySampleCount,',
+      '        libVersion: (wx.getAppBaseInfo && wx.getAppBaseInfo().SDKVersion) || (wx.getSystemInfoSync && wx.getSystemInfoSync().SDKVersion) || null,',
+      '        platform: (wx.getDeviceInfo && wx.getDeviceInfo().platform) || (wx.getSystemInfoSync && wx.getSystemInfoSync().platform) || null,',
+      '        captureOverhead: {',
+      '          flushMode,',
+      '          persistSyncCount,',
+      '          persistSyncTotalMs: Number(persistSyncTotalMs.toFixed(3)),',
+      '          persistSyncMaxMs: Number(persistSyncMaxMs.toFixed(3)),',
+      '          atFirstFrame: persistAtFirstFrame,',
+      '          atQueueFree: persistAtQueueFree,',
+      '        },',
+      '        records,',
+      '      });',
+      '      fsMgr.writeFileSync(target, payload, "utf8");',
+      '      const dt = Math.max(0, nowMono() - t0);',
+      '      persistSyncCount++;',
+      '      persistSyncTotalMs += dt;',
+      '      if (dt > persistSyncMaxMs) persistSyncMaxMs = dt;',
+      '    } catch {}',
+      '  }',
+      '  function scheduleFlush(immediate) {',
+      '    if (immediate) {',
+      '      if (flushTimer) { clearTimeout(flushTimer); flushTimer = null; }',
+      '      persistNow();',
+      '      return;',
+      '    }',
+      '    if (flushTimer) return;',
+      '    flushTimer = setTimeout(function () { flushTimer = null; persistNow(); }, 150);',
+      '  }',
+      '  const wxCaptured = {',
+      '    onTouchStart: [], onTouchMove: [], onTouchEnd: [], onTouchCancel: [],',
+      '    onHide: [], onShow: [],',
+      '    onAudioInterruptionBegin: [], onAudioInterruptionEnd: [],',
+      '  };',
+      '  if ((interactiveProbe || audioProbe) && typeof wx !== "undefined") {',
+      '    for (const pair of [',
+      '      ["onTouchStart", "offTouchStart"],',
+      '      ["onTouchMove", "offTouchMove"],',
+      '      ["onTouchEnd", "offTouchEnd"],',
+      '      ["onTouchCancel", "offTouchCancel"],',
+      '      ["onHide", "offHide"],',
+      '      ["onShow", "offShow"],',
+      '      ["onAudioInterruptionBegin", "offAudioInterruptionBegin"],',
+      '      ["onAudioInterruptionEnd", "offAudioInterruptionEnd"],',
+      '    ]) {',
+      '      const onName = pair[0];',
+      '      const offName = pair[1];',
+      '      const origOn = typeof wx[onName] === "function" ? wx[onName].bind(wx) : null;',
+      '      const origOff = typeof wx[offName] === "function" ? wx[offName].bind(wx) : null;',
+      '      try {',
+      '        Object.defineProperty(wx, onName, {',
+      '          configurable: true, writable: true,',
+      '          value: function (cb) {',
+      '            if (typeof cb === "function" && wxCaptured[onName].indexOf(cb) < 0) wxCaptured[onName].push(cb);',
+      '            if (origOn) return origOn(cb);',
+      '          },',
+      '        });',
+      '      } catch {}',
+      '      try {',
+      '        Object.defineProperty(wx, offName, {',
+      '          configurable: true, writable: true,',
+      '          value: function (cb) {',
+      '            wxCaptured[onName] = wxCaptured[onName].filter(function (f) { return f !== cb; });',
+      '            if (origOff) return origOff(cb);',
+      '          },',
+      '        });',
+      '      } catch {}',
+      '    }',
+      '  }',
+      '  function emitInjectedWx(apiName, payload) {',
+      '    const list = wxCaptured[apiName] ? wxCaptured[apiName].slice() : [];',
+      '    for (let i = 0; i < list.length; i++) {',
+      '      list[i](Object.assign({ __godotcsxSource: "event-injection" }, payload));',
+      '    }',
+      '  }',
+      '  function runInteractiveProbe() {',
+      '    if (probeStarted) return;',
+      '    probeStarted = true;',
+      '    const wait = function (ms) { return new Promise(function (resolve) { setTimeout(resolve, ms); }); };',
+      '    const getDpr = function () {',
+      '      const info = (typeof wx !== "undefined" && ((wx.getWindowInfo && wx.getWindowInfo()) || (wx.getSystemInfoSync && wx.getSystemInfoSync()))) || {};',
+      '      return Number(info.pixelRatio) > 0 ? Number(info.pixelRatio) : 1;',
+      '    };',
+      '    const tapCanvasPoint = async function (id, canvasX, canvasY) {',
+      '      const dpr = getDpr();',
+      '      const cx = Number((canvasX / dpr).toFixed(3));',
+      '      const cy = Number((canvasY / dpr).toFixed(3));',
+      '      emitInjectedWx("onTouchStart", { changedTouches: [{ identifier: id, x: cx, y: cy }] });',
+      '      await wait(40);',
+      '      emitInjectedWx("onTouchEnd", { changedTouches: [{ identifier: id, x: cx, y: cy }] });',
+      '    };',
+      '    (async function () {',
+      '      try {',
+      '        await wait(120);',
+      '        if (audioProbe && typeof globalThis.__godotcsxHostAudioCommand === "function") {',
+      '          // Verify no-user-gesture block BEFORE any touchstart unlocks gesture.',
+      '          globalThis.__godotcsxHostAudioCommand(1, 3, 0);',
+      '          await wait(40);',
+      '        }',
+      '        // Batched two-finger start -> primary release -> move -> platform cancel (primary touch also triggers C# Play)',
+      '        emitInjectedWx("onTouchStart", { changedTouches: [{ identifier: 10, x: 80, y: 60 }, { identifier: 20, x: 140, y: 90 }] });',
+      '        await wait(40);',
+      '        emitInjectedWx("onTouchEnd", { changedTouches: [{ identifier: 10, x: 80, y: 60 }] });',
+      '        await wait(40);',
+      '        emitInjectedWx("onTouchMove", { changedTouches: [{ identifier: 20, x: 180, y: 110 }] });',
+      '        await wait(40);',
+      '        emitInjectedWx("onTouchCancel", { changedTouches: [{ identifier: 20, x: 180, y: 110 }] });',
+      '        await wait(audioProbe ? 220 : 80);',
+      '        for (let cycle = 1; cycle <= probeCycles; cycle++) {',
+      '          if (audioProbe && cycle === 3) {',
+      '            // Mid-sequence audio controls: repeat play (overlap_prevented), pause->play, interruption while playing, stop, interruption while stopped.',
+      '            await tapCanvasPoint(301, 30, 12);',
+      '            await wait(120);',
+      '            emitInjectedWx("onAudioInterruptionBegin", { cycle: 1 });',
+      '            await wait(80);',
+      '            emitInjectedWx("onAudioInterruptionEnd", { cycle: 1 });',
+      '            await wait(120);',
+      '            await tapCanvasPoint(302, 90, 12);',
+      '            await wait(80);',
+      '            await tapCanvasPoint(303, 30, 12);',
+      '            await wait(120);',
+      '            await tapCanvasPoint(304, 150, 12);',
+      '            await wait(80);',
+      '            emitInjectedWx("onAudioInterruptionBegin", { cycle: 2 });',
+      '            await wait(60);',
+      '            emitInjectedWx("onAudioInterruptionEnd", { cycle: 2 });',
+      '            await wait(80);',
+      '            // Hold finger 103 on STOP zone so audio remains STOPPED across Cycle 3 wx.onHide -> wx.onShow (must NOT auto-play!).',
+      '            const dpr = getDpr();',
+      '            emitInjectedWx("onTouchStart", { changedTouches: [{ identifier: 103, x: Number((150 / dpr).toFixed(3)), y: Number((12 / dpr).toFixed(3)) }] });',
+      '          } else if (cycle === 1) {',
+      '            emitInjectedWx("onTouchStart", { changedTouches: [{ identifier: 101, x: 40, y: 30 }, { identifier: 102, x: 100, y: 70 }] });',
+      '          } else {',
+      '            emitInjectedWx("onTouchStart", { changedTouches: [{ identifier: 100 + cycle, x: 40 * cycle, y: 30 * cycle }] });',
+      '          }',
+      '          await wait(50);',
+      '          emitInjectedWx("onHide", { mode: "back", cycle });',
+      '          await wait(120);',
+      '          emitInjectedWx("onShow", { scene: 1001, cycle });',
+      '          await wait(240);',
+      '          if (audioProbe && cycle === 3) {',
+      '            // Post-resume: DESTROY context -> reload PLAY -> verify play/timeupdate -> STOP -> final DESTROY (active_instances=0).',
+      '            await tapCanvasPoint(203, 210, 12);',
+      '            await wait(80);',
+      '            await tapCanvasPoint(305, 30, 12);',
+      '            await wait(240);',
+      '            await tapCanvasPoint(306, 150, 12);',
+      '            await wait(60);',
+      '            await tapCanvasPoint(307, 210, 12);',
+      '            await wait(80);',
+      '          } else {',
+      '            emitInjectedWx("onTouchStart", { changedTouches: [{ identifier: 200 + cycle, x: 90 + 10 * cycle, y: 70 + 10 * cycle }] });',
+      '            await wait(40);',
+      '            emitInjectedWx("onTouchMove", { changedTouches: [{ identifier: 200 + cycle, x: 105 + 10 * cycle, y: 80 + 10 * cycle }] });',
+      '            await wait(40);',
+      '            emitInjectedWx("onTouchEnd", { changedTouches: [{ identifier: 200 + cycle, x: 105 + 10 * cycle, y: 80 + 10 * cycle }] });',
+      '            await wait(audioProbe ? 180 : 100);',
+      '          }',
+      '        }',
+      '        if (audioProbe) {',
+      '          console.log("GODOTCSX_AUDIO_PROBE=PASS session=" + diagSession + " source=event-injection");',
+      '        }',
+      '        console.log("GODOTCSX_EVENT_INJECTION_PROBE=PASS session=" + diagSession + " source=event-injection cycles=" + probeCycles);',
+      '      } catch (err) {',
+      '        console.error("GODOTCSX_EVENT_INJECTION_PROBE=FAIL " + (err && err.stack ? err.stack : String(err)));',
+      '      }',
+      '      persistNow();',
+      '    })();',
+      '  }',
+      '  function pushEntry(level, args) {',
+      '    const text = args.map(function (v) {',
+      '      if (v instanceof Error) return v.stack || v.message || String(v);',
+      '      if (typeof v === "object" && v !== null) { try { return JSON.stringify(v); } catch { return String(v); } }',
+      '      return String(v);',
+      '    }).join(" ");',
+      '    const tMono = Number((nowMono() - monoOrigin).toFixed(3));',
+      '    records.push({ level, text, t: Date.now(), tMono });',
+      '    if (text.includes("GODOTCSX_MEMORY_SAMPLE=")) periodicMemorySampleCount++;',
+      '    if (text.includes("GODOTCSX_FIRST_FRAME=PASS") && !firstFrameSeen) { firstFrameSeen = true; persistAtFirstFrame = { persistSyncCount, persistSyncTotalMs: Number(persistSyncTotalMs.toFixed(3)) }; }',
+      '    if (text.includes("GODOTCSX_CHECK_SUBSCENE_QUEUE_FREE=PASS") && !queueFreeSeen) { queueFreeSeen = true; persistAtQueueFree = { persistSyncCount, persistSyncTotalMs: Number(persistSyncTotalMs.toFixed(3)) }; }',
+      '    const isError = level === "error" || level === "wx.onError" || level === "wx.onUnhandledRejection" || /Error|FAIL|Exception|RuntimeError|TypeError|Uncaught/i.test(text);',
+      '    const isMilestone = /GODOTCSX_DIAG_HOOK_READY|GODOTCSX_FIRST_FRAME=PASS|GODOTCSX_CHECK_SUBSCENE_QUEUE_FREE=PASS|GODOTCSX_STARTUP_TIMELINE=|GODOTCSX_AUDIO_PROBE=|GODOTCSX_EVENT_INJECTION_PROBE=|GODOTCSX_MEMORY_SAMPLE=/.test(text);',
+      '    const urgent = flushMode === "urgent-all" ? (/GODOTCSX_|Error|FAIL|Exception/i.test(text) || isError) : (isError || isMilestone);',
+      '    scheduleFlush(urgent);',
+      '    if (interactiveProbe && firstFrameSeen && queueFreeSeen && !probeStarted) {',
+      '      runInteractiveProbe();',
+      '    }',
+      '  }',
+      '  for (const level of ["log", "info", "warn", "error"]) {',
+      '    const orig = console[level] ? console[level].bind(console) : function () {};',
+      '    console[level] = function (...args) {',
+      '      pushEntry(level, args);',
+      '      return orig(...args);',
+      '    };',
+      '  }',
+      '  if (typeof wx !== "undefined") {',
+      '    if (typeof wx.onError === "function") {',
+      '      wx.onError(function (err) { pushEntry("wx.onError", [err && err.message ? err.message : err]); });',
+      '    }',
+      '    if (typeof wx.onUnhandledRejection === "function") {',
+      '      wx.onUnhandledRejection(function (res) { pushEntry("wx.onUnhandledRejection", [res && res.reason ? res.reason : res]); });',
+      '    }',
+      '  }',
+      '  pushEntry("diag", ["GODOTCSX_DIAG_HOOK_READY session=" + diagSession + " flushMode=" + flushMode + " startupMode=" + startupMode + " interactiveProbe=" + interactiveProbe + " audioProbe=" + audioProbe + " probeCycles=" + probeCycles + " wrapperVersion=4"]);',
+      '  persistNow();',
+      '})();',
+      originalGameJs,
+    ];
+    return v4Lines.join('\n');
+  }
 
   if (wrapperVersion >= 3) {
     const allowedStartupModes = new Set(['sequential', 'experimental-parallel', 'legacy-baseline']);
@@ -981,7 +1530,83 @@ function preflightMiniGamePackage({
   }
   assert(subSceneText.includes('script_path = "res://managed/CollectibleNode.cs"'), 'PCK scenes/collectible_item.tscn missing converted script binding for CollectibleNode.cs');
 
-  // 6. Budgets (MB).
+  // 6. Optional audio asset check (STAGE1-011 self-authored WAV cue or custom local audio file; backward compatible with 008/009/010).
+  let audioAsset = {
+    present: false,
+    path: null,
+    sourceKind: 'legacy-absent',
+    rawBytes: 0,
+    rawMB: 0,
+    sha256: null,
+  };
+  if (packageManifest.audioAsset && packageManifest.audioAsset.present) {
+    const relAudio = String(packageManifest.audioAsset.path || '');
+    assert(relAudio.length > 0, 'package-manifest.json audioAsset.path must be non-empty when present=true');
+    const diskAudioPath = path.join(resolvedPkgDir, ...relAudio.split('/'));
+    assert(fs.existsSync(diskAudioPath) && fs.statSync(diskAudioPath).isFile(), `Missing declared audioAsset on disk: ${relAudio}`);
+    const audioBytes = fs.readFileSync(diskAudioPath);
+    assert.equal(audioBytes.length, packageManifest.audioAsset.rawBytes, `audioAsset byte size mismatch for ${relAudio}`);
+    assert.equal(sha256(audioBytes), String(packageManifest.audioAsset.sha256 || '').toLowerCase(), `audioAsset SHA-256 mismatch for ${relAudio}`);
+    if (relAudio.toLowerCase().endsWith('.wav')) {
+      assert.equal(audioBytes.subarray(0, 4).toString('ascii'), 'RIFF', `audioAsset ${relAudio} is not a valid RIFF WAV file`);
+      assert.equal(audioBytes.subarray(8, 12).toString('ascii'), 'WAVE', `audioAsset ${relAudio} is missing WAVE header`);
+    }
+    audioAsset = {
+      present: true,
+      path: relAudio,
+      sourceKind: packageManifest.audioAsset.sourceKind || 'unknown',
+      rawBytes: audioBytes.length,
+      rawMB: bytesToMB(audioBytes.length, 3),
+      sha256: sha256(audioBytes),
+    };
+  }
+
+  // 6b. Optional embedded runtime package identity verification (STAGE1-011 R2+).
+  const pkgIdentityPath = path.join(resolvedPkgDir, 'code', 'package-identity.js');
+  let runtimePayloadFingerprint = null;
+  let packageIdentityEmbedded = false;
+  if (fs.existsSync(pkgIdentityPath)) {
+    const idText = fs.readFileSync(pkgIdentityPath, 'utf8');
+    const idMatch = idText.match(/const PACKAGE_IDENTITY = (\{[^\n]+\});/);
+    assert(idMatch, 'code/package-identity.js is malformed: missing PACKAGE_IDENTITY JSON payload');
+    const embeddedId = JSON.parse(idMatch[1]);
+    const expectedPayloadFp = computePackageFingerprint(diskFiles.filter(f => f.path !== 'code/package-identity.js'));
+    assert.equal(
+      String(embeddedId.runtimePayloadFingerprint || '').toLowerCase(),
+      expectedPayloadFp,
+      'code/package-identity.js runtimePayloadFingerprint disagrees with on-disk package payload'
+    );
+    assert.equal(
+      String(embeddedId.wasmDecompressedSha256 || '').toLowerCase(),
+      sha256(decompressedWasmBytes),
+      'code/package-identity.js wasmDecompressedSha256 disagrees with package WASM'
+    );
+    assert.equal(
+      String(embeddedId.pckSha256 || '').toLowerCase(),
+      sha256(pkgPckBytes),
+      'code/package-identity.js pckSha256 disagrees with package PCK'
+    );
+    assert.equal(embeddedId.variant, expectedVariant, 'code/package-identity.js variant mismatch');
+    assert.equal(embeddedId.moduleProfile || 'default', expectedModuleProfile, 'code/package-identity.js moduleProfile mismatch');
+    if (audioAsset.present) {
+      assert.equal(
+        String(embeddedId.audioAssetSha256 || '').toLowerCase(),
+        audioAsset.sha256.toLowerCase(),
+        'code/package-identity.js audioAssetSha256 disagrees with package audio asset'
+      );
+    }
+    if (packageManifest.runtimePayloadFingerprint) {
+      assert.equal(
+        packageManifest.runtimePayloadFingerprint.toLowerCase(),
+        expectedPayloadFp,
+        'package-manifest.json runtimePayloadFingerprint disagrees with on-disk package payload'
+      );
+    }
+    runtimePayloadFingerprint = expectedPayloadFp;
+    packageIdentityEmbedded = true;
+  }
+
+  // 7. Budgets (MB).
   const sizeSummary = summarizePackageSizes(diskFiles, budgets);
   assert(sizeSummary.budgets.mainPackagePassed, `Main package ${sizeSummary.mainPackageMB.toFixed(3)} MB exceeds ${budgets.mainPackageMB.toFixed(2)} MB`);
   assert(sizeSummary.budgets.godotSubpackagePassed, `godot subpackage ${sizeSummary.godotSubpackageMB.toFixed(3)} MB exceeds ${budgets.godotSubpackageMB.toFixed(2)} MB`);
@@ -1004,6 +1629,8 @@ function preflightMiniGamePackage({
     miniGameHost: true,
     packageGeneratedAt: packageManifest.generatedAt || buildManifest.createdAt || null,
     packageFingerprint,
+    runtimePayloadFingerprint,
+    packageIdentityEmbedded,
     appIdKind: classifyAppId(projectConfig.appid),
     aotModules: buildManifest.aotModules,
     entries: {
@@ -1033,6 +1660,7 @@ function preflightMiniGamePackage({
         'res://managed/MyCSharpNode.cs',
       ],
     },
+    audioAsset,
     wasmRawBytes: webWasmBytes.length,
     wasmRawMB: bytesToMB(webWasmBytes.length, 3),
     wasmBrotliBytes: pkgWasmBrBytes.length,
@@ -1147,14 +1775,13 @@ function stageIsolatedDevToolsProject({
     path.join(stage1Root, 'stage1-007'),
     path.join(stage1Root, 'stage1-008'),
     path.join(stage1Root, 'stage1-009'),
-    path.join(stage1Root, 'stage1-010', 'implementation-01'),
-    path.join(stage1Root, 'stage1-010', 'review-01'),
+    path.join(stage1Root, 'stage1-010'),
   ];
-  const stage1010Dir = path.join(stage1Root, 'stage1-010');
-  if (fs.existsSync(stage1010Dir)) {
-    for (const entry of fs.readdirSync(stage1010Dir, { withFileTypes: true })) {
-      if (entry.isDirectory() && /^review-/i.test(entry.name)) {
-        protectedStageDirs.push(path.join(stage1010Dir, entry.name));
+  const stage1011Dir = path.join(stage1Root, 'stage1-011');
+  if (fs.existsSync(stage1011Dir)) {
+    for (const entry of fs.readdirSync(stage1011Dir, { withFileTypes: true })) {
+      if (entry.isDirectory() && (/^(?:review|recheck|verification)-/i.test(entry.name) || /^implementation-0[12]$/i.test(entry.name))) {
+        protectedStageDirs.push(path.join(stage1011Dir, entry.name));
       }
     }
   }
@@ -1662,6 +2289,12 @@ function verifyWeChatRuntimeLog({
     || meta.diagnosticFileFound !== undefined
     || meta.automatorConnected !== undefined;
 
+  const hasDiagHookInLines = lines.some(l => l.includes('GODOTCSX_DIAG_HOOK_READY') || l.includes('GODOTCSX_DIAG_CAPS='));
+  const hasEventInjectionInLines = lines.some(
+    l => l.includes('source=event-injection') || l.includes('GODOTCSX_EVENT_INJECTION_PROBE=') || l.includes('GODOTCSX_AUDIO_PROBE=')
+  );
+  const isDiagnosticLog = isDiagnosticCapture || hasDiagHookInLines;
+
   if (targetEnvironment === 'wechat-devtools') {
     if (meta.platform != null) {
       assert.equal(String(meta.platform).toLowerCase(), 'devtools', `Expected platform='devtools' for wechat-devtools log, got '${meta.platform}'`);
@@ -1677,6 +2310,7 @@ function verifyWeChatRuntimeLog({
       'GODOTCSX_DIAG_HOOK_READY',
       'GODOTCSX_DIAG_CAPS=',
       'GODOTCSX_EVENT_INJECTION_PROBE=',
+      'GODOTCSX_AUDIO_PROBE=',
       'source=event-injection',
       'source=chrome-worker-simulation',
     ];
@@ -1686,6 +2320,7 @@ function verifyWeChatRuntimeLog({
       0,
       `Rejected IDE/event-injection log lines submitted as physical device '${targetEnvironment}' evidence (matched: ${physicalSpoofHits.join(', ')})`
     );
+    assert(!isDiagnosticLog, `Rejected simulator/diagnostic capture submitted as '${targetEnvironment}' physical device evidence`);
     const forbiddenPhysicalSources = new Set(['event-injection', 'chrome-worker-simulation']);
     if (meta.touchEvidence && typeof meta.touchEvidence.source === 'string') {
       assert(
@@ -1894,13 +2529,19 @@ function verifyWeChatRuntimeLog({
     (wrapperOpts && wrapperOpts.interactiveProbe === true)
     || meta.kind === 'diagnostic-copy-event-injection-probe'
   );
+  const isAudioProbeCapture = Boolean(wrapperOpts && wrapperOpts.audioProbe === true);
+  const isEventInjectionLog = Boolean(isInteractiveProbeCapture || hasEventInjectionInLines);
+  const isAudioProbeLog = Boolean(isAudioProbeCapture || lines.some(l => l.includes('GODOTCSX_AUDIO_PROBE=')));
+  const effectiveCaptureKind = isEventInjectionLog
+    ? 'diagnostic-copy-event-injection-probe'
+    : (isDiagnosticLog ? 'diagnostic-copy-console-mirror' : (meta.kind || 'standard'));
   const isPlainDiagnosticCapture = Boolean(
     isDiagnosticCapture
     && !isInteractiveProbeCapture
     && ((wrapperOpts && wrapperOpts.interactiveProbe === false) || meta.kind === 'diagnostic-copy-console-mirror')
   );
   if (wrapperOpts) {
-    assert.equal(hookReadyEntries.length, 1, 'Diagnostic v2/v3 capture must contain exactly one GODOTCSX_DIAG_HOOK_READY header');
+    assert.equal(hookReadyEntries.length, 1, 'Diagnostic v2/v3/v4/v5 capture must contain exactly one GODOTCSX_DIAG_HOOK_READY header');
     const hdr = hookReadyEntries[0].kv;
     if (hdr.flushMode !== undefined && wrapperOpts.flushMode !== undefined) {
       assert.equal(hdr.flushMode, String(wrapperOpts.flushMode), `Header flushMode '${hdr.flushMode}' disagrees with diagnosticWrapperOptions '${wrapperOpts.flushMode}'`);
@@ -1911,12 +2552,26 @@ function verifyWeChatRuntimeLog({
     if (hdr.interactiveProbe !== undefined) {
       assert.equal(hdr.interactiveProbe, String(Boolean(wrapperOpts.interactiveProbe)), `Header interactiveProbe '${hdr.interactiveProbe}' disagrees with diagnosticWrapperOptions`);
     }
+    if (hdr.audioProbe !== undefined) {
+      assert.equal(hdr.audioProbe, String(Boolean(wrapperOpts.audioProbe)), `Header audioProbe '${hdr.audioProbe}' disagrees with diagnosticWrapperOptions`);
+    }
   }
   if (isPlainDiagnosticCapture) {
     assert(
-      !lines.some(l => l.includes('source=event-injection') || l.includes('GODOTCSX_EVENT_INJECTION_PROBE=')),
+      !lines.some(l => l.includes('source=event-injection') || l.includes('GODOTCSX_EVENT_INJECTION_PROBE=') || l.includes('GODOTCSX_AUDIO_PROBE=')),
       'Cross-session splicing detected: plain diagnostic boot capture (interactiveProbe=false) contains event-injection probe events'
     );
+  }
+  // Reject metadata overrides claiming manual/automation sources when raw lines contain event-injection markers!
+  if (isEventInjectionLog) {
+    const claimedTouchSrc = meta.touchEvidence && meta.touchEvidence.source;
+    if (claimedTouchSrc && claimedTouchSrc !== 'event-injection') {
+      assert.fail(`Contradictory touchEvidence.source='${claimedTouchSrc}' on log containing event-injection markers`);
+    }
+    const claimedLifeSrc = meta.lifecycleEvidence && meta.lifecycleEvidence.source;
+    if (claimedLifeSrc && claimedLifeSrc !== 'event-injection') {
+      assert.fail(`Contradictory lifecycleEvidence.source='${claimedLifeSrc}' on log containing event-injection markers`);
+    }
   }
   if (records.length > 1) {
     let firstT = null;
@@ -2015,25 +2670,106 @@ function verifyWeChatRuntimeLog({
   });
   const runtimeAot = verifyAotRuntime(cleanedAotLines, preflight.aotModules, variant, { requireModuleLines: true });
 
-  // 10. Touch, background/foreground lifecycle, and startup timeline verified strictly from real log chains.
+  // 10. Runtime package identity, touch, background/foreground lifecycle, audio adaptation, and startup timeline verified strictly from real log chains.
   // Metadata flags NEVER substitute for verified log chains; interactive probes enforce full configured cycles and completion markers.
   const parsedTimeline = parseTouchAndLifecycleTimeline(lines);
+  const parsedAudio = parseAudioTimeline(lines);
   const audioDriver = parsedTimeline.audioDriver;
-  let audioPlaybackStatus = 'not_verified';
-  if (meta.audioEvidence && typeof meta.audioEvidence === 'object') {
-    if (meta.audioEvidence.playbackStatus === 'failed' || (meta.audioEvidence.playbackVerified === false && meta.audioEvidence.playbackStatus === 'failed')) {
-      assert.fail(`Audio playback verification failed: ${JSON.stringify(meta.audioEvidence)}`);
-    }
-    const claimsAudioPlayback = meta.audioEvidence.playbackStatus === 'passed' || meta.audioEvidence.playbackVerified === true;
-    if (claimsAudioPlayback) {
-      assert(
-        audioDriver && audioDriver.toLowerCase() !== 'dummy',
-        `Contradictory audioEvidence: audio driver '${audioDriver || 'unknown'}' (Dummy) cannot prove real audio playback`
+  const audioCapabilities = parsedAudio.audioCapabilities;
+
+  // R6: Ignore self-declared meta.requireRuntimeIdentity completely!
+  // Whenever preflight carries runtimePayloadFingerprint (STAGE1-011+ packages), ALL input formats
+  // (JSON or plain-text) MUST contain exactly one matching GODOTCSX_PACKAGE_IDENTITY marker.
+  // Legacy preflights without runtimePayloadFingerprint (009/010) may ONLY replay legacy DevTools
+  // diagnostic captures and CANNOT enter physical device or manual acceptance slots.
+  assert(
+    parsedAudio.packageIdentities.length <= 1,
+    `Cross-session log splicing detected: found ${parsedAudio.packageIdentities.length} GODOTCSX_PACKAGE_IDENTITY markers`
+  );
+  if (preflight.runtimePayloadFingerprint) {
+    assert.equal(
+      parsedAudio.packageIdentities.length,
+      1,
+      'Runtime log is missing required GODOTCSX_PACKAGE_IDENTITY package binding marker for package with runtimePayloadFingerprint'
+    );
+  } else {
+    assert(
+      targetEnvironment === 'wechat-devtools' && isDiagnosticLog,
+      `Legacy preflight without runtimePayloadFingerprint may only replay legacy DevTools diagnostic captures; refusing '${targetEnvironment}' / manual acceptance slot`
+    );
+  }
+  let verifiedPackageIdentity = null;
+  if (parsedAudio.packageIdentities.length === 1) {
+    const idObj = parsedAudio.packageIdentities[0].identity;
+    assert(idObj && typeof idObj === 'object', 'Malformed GODOTCSX_PACKAGE_IDENTITY JSON');
+    assert(
+      typeof idObj.sessionId === 'string' && idObj.sessionId.trim().length >= 8,
+      'GODOTCSX_PACKAGE_IDENTITY missing valid sessionId'
+    );
+    if (preflight.runtimePayloadFingerprint) {
+      assert.equal(
+        String(idObj.runtimePayloadFingerprint || '').toLowerCase(),
+        preflight.runtimePayloadFingerprint.toLowerCase(),
+        'GODOTCSX_PACKAGE_IDENTITY runtimePayloadFingerprint does not match preflight package'
       );
-      audioPlaybackStatus = 'passed';
     }
+    assert.equal(
+      String(idObj.wasmDecompressedSha256 || '').toLowerCase(),
+      preflight.hashes.wasmDecompressedSha256.toLowerCase(),
+      'GODOTCSX_PACKAGE_IDENTITY wasmDecompressedSha256 does not match preflight package'
+    );
+    assert.equal(
+      String(idObj.pckSha256 || '').toLowerCase(),
+      preflight.hashes.pckSha256.toLowerCase(),
+      'GODOTCSX_PACKAGE_IDENTITY pckSha256 does not match preflight package'
+    );
+    if (preflight.audioAsset && preflight.audioAsset.present) {
+      assert.equal(
+        String(idObj.audioAssetSha256 || '').toLowerCase(),
+        preflight.audioAsset.sha256.toLowerCase(),
+        'GODOTCSX_PACKAGE_IDENTITY audioAssetSha256 does not match preflight package'
+      );
+    }
+    assert.equal(idObj.variant, variant, `GODOTCSX_PACKAGE_IDENTITY variant '${idObj.variant}' mismatches expected '${variant}'`);
+    assert.equal(
+      idObj.moduleProfile || 'default',
+      preflight.moduleProfile,
+      `GODOTCSX_PACKAGE_IDENTITY moduleProfile '${idObj.moduleProfile}' mismatches preflight '${preflight.moduleProfile}'`
+    );
+    if (idObj.platform != null) {
+      const idPlat = String(idObj.platform).trim().toLowerCase();
+      if (targetEnvironment === 'wechat-devtools') {
+        assert.equal(idPlat, 'devtools', `GODOTCSX_PACKAGE_IDENTITY platform '${idPlat}' mismatches targetEnvironment 'wechat-devtools'`);
+      } else if (targetEnvironment === 'android-device') {
+        assert.equal(idPlat, 'android', `GODOTCSX_PACKAGE_IDENTITY platform '${idPlat}' mismatches targetEnvironment 'android-device'`);
+      } else {
+        assert.equal(idPlat, 'ios', `GODOTCSX_PACKAGE_IDENTITY platform '${idPlat}' mismatches targetEnvironment '${targetEnvironment}'`);
+      }
+      if (meta.platform != null) {
+        assert.equal(
+          idPlat,
+          String(meta.platform).trim().toLowerCase(),
+          `GODOTCSX_PACKAGE_IDENTITY platform '${idPlat}' contradicts metadata platform '${meta.platform}'`
+        );
+      }
+    }
+    if (idObj.sdkVersion && meta.baseLibVersion) {
+      assert.equal(
+        String(idObj.sdkVersion).trim(),
+        String(meta.baseLibVersion).trim(),
+        `GODOTCSX_PACKAGE_IDENTITY sdkVersion '${idObj.sdkVersion}' contradicts metadata baseLibVersion '${meta.baseLibVersion}'`
+      );
+    }
+    if (idObj.bootedAt && !Number.isNaN(Date.parse(idObj.bootedAt)) && preflight.packageGeneratedAt && !Number.isNaN(Date.parse(preflight.packageGeneratedAt))) {
+      assert(
+        Date.parse(idObj.bootedAt) >= Date.parse(preflight.packageGeneratedAt) - 5000,
+        `Stale GODOTCSX_PACKAGE_IDENTITY bootedAt (${idObj.bootedAt}) predates package generatedAt (${preflight.packageGeneratedAt})`
+      );
+    }
+    verifiedPackageIdentity = idObj;
   }
 
+  // Evaluate touch & resume chains BEFORE host audio so we can bind C# audio triggers to the exact MyCSharpNode instance!
   const touchEvidence = (meta.touchEvidence && typeof meta.touchEvidence === 'object') ? meta.touchEvidence : null;
   const lifecycleEvidence = (meta.lifecycleEvidence && typeof meta.lifecycleEvidence === 'object') ? meta.lifecycleEvidence : null;
 
@@ -2076,8 +2812,8 @@ function verifyWeChatRuntimeLog({
   const batchProbe = isInteractiveProbeCapture && Number(wrapperOpts?.wrapperVersion) >= 3;
 
   let touchChainResult = null;
-  if (isInteractiveProbeCapture || claimsTouchPassed || hasTouchLines || Boolean(touchEvidence && touchEvidence.requireChain)) {
-    const claimedSource = isInteractiveProbeCapture
+  if (isInteractiveProbeCapture || isEventInjectionLog || claimsTouchPassed || hasTouchLines || Boolean(touchEvidence && touchEvidence.requireChain)) {
+    const claimedSource = isEventInjectionLog
       ? 'event-injection'
       : (touchEvidence && typeof touchEvidence.source === 'string'
         ? touchEvidence.source
@@ -2085,27 +2821,27 @@ function verifyWeChatRuntimeLog({
     touchChainResult = verifyTouchSceneChain(lines, {
       expectedInputSource: claimedSource,
       requireBatchedProbe: batchProbe,
-      requireAllPhases: isInteractiveProbeCapture || Boolean(touchEvidence && touchEvidence.requireAllPhases !== false),
-      requirePrimarySwitch: isInteractiveProbeCapture || Boolean(touchEvidence && touchEvidence.requirePrimarySwitch),
+      requireAllPhases: isEventInjectionLog || Boolean(touchEvidence && touchEvidence.requireAllPhases !== false),
+      requirePrimarySwitch: isEventInjectionLog || Boolean(touchEvidence && touchEvidence.requirePrimarySwitch),
       disallowSimulatedSources: targetEnvironment !== 'wechat-devtools',
     });
   }
 
   let resumeChainResult = null;
-  if (isInteractiveProbeCapture || claimsLifecyclePassed || hasLifecycleLines || Boolean(lifecycleEvidence && lifecycleEvidence.requireChain)) {
-    const claimedLifecycleSource = isInteractiveProbeCapture
+  if (isInteractiveProbeCapture || isEventInjectionLog || claimsLifecyclePassed || hasLifecycleLines || Boolean(lifecycleEvidence && lifecycleEvidence.requireChain)) {
+    const claimedLifecycleSource = isEventInjectionLog
       ? 'event-injection'
       : (lifecycleEvidence && typeof lifecycleEvidence.source === 'string'
         ? lifecycleEvidence.source
         : (targetEnvironment !== 'wechat-devtools' ? 'manual-lifecycle' : null));
-    const requiredCycles = isInteractiveProbeCapture
+    const requiredCycles = isEventInjectionLog
       ? Math.max(1, Number((wrapperOpts && wrapperOpts.probeCycles) || (lifecycleEvidence && lifecycleEvidence.minCycles) || 3))
       : Math.max(1, Number((lifecycleEvidence && lifecycleEvidence.minCycles) || 1));
     resumeChainResult = verifyBackgroundResumeChain(lines, {
       minCycles: requiredCycles,
       requireContinuedFrames: batchProbe,
-      requireHoldTouchCancelOnHide: isInteractiveProbeCapture || Boolean(lifecycleEvidence && lifecycleEvidence.requireHoldTouchCancelOnHide),
-      requirePostResumeTouch: isInteractiveProbeCapture || Boolean(lifecycleEvidence ? lifecycleEvidence.requirePostResumeTouch !== false : true),
+      requireHoldTouchCancelOnHide: isEventInjectionLog || Boolean(lifecycleEvidence && lifecycleEvidence.requireHoldTouchCancelOnHide),
+      requirePostResumeTouch: isEventInjectionLog || Boolean(lifecycleEvidence ? lifecycleEvidence.requirePostResumeTouch !== false : true),
       expectedSource: claimedLifecycleSource,
       disallowSimulatedSources: targetEnvironment !== 'wechat-devtools',
     });
@@ -2125,9 +2861,144 @@ function verifyWeChatRuntimeLog({
     );
   }
 
+  // Separate Godot engine mixer output from WeChat host independent audio API, callbacks, progress & human audible confirmation.
+  let audioPlaybackStatus = 'not_verified';
+  let godotMixerAudioStatus = audioDriver && audioDriver.toLowerCase() === 'dummy'
+    ? 'unavailable_dummy_driver'
+    : 'not_verified';
+
+  const audioMeta = (meta.audioEvidence && typeof meta.audioEvidence === 'object') ? meta.audioEvidence : null;
+  if (audioMeta) {
+    if (audioMeta.playbackStatus === 'failed' || (audioMeta.playbackVerified === false && audioMeta.playbackStatus === 'failed')) {
+      assert.fail(`Audio playback verification failed: ${JSON.stringify(audioMeta)}`);
+    }
+    const claimsGodotMixerPassed = audioMeta.godotMixerStatus === 'passed'
+      || audioMeta.playbackStatus === 'passed'
+      || audioMeta.playbackVerified === true;
+    if (claimsGodotMixerPassed) {
+      assert(
+        audioDriver && audioDriver.toLowerCase() !== 'dummy',
+        `Contradictory audioEvidence: audio driver '${audioDriver || 'unknown'}' (Dummy) cannot prove real Godot mixer audio playback`
+      );
+      audioPlaybackStatus = 'passed';
+      godotMixerAudioStatus = 'passed';
+    }
+  }
+
+  const claimsHostAudioPassed = Boolean(
+    audioMeta && (audioMeta.hostAudioStatus === 'passed' || audioMeta.wechatHostAudioApiStatus === 'passed')
+  );
+  const hasHostAudioEvidenceLines = parsedAudio.csharpAudioEvents.length > 0
+    || parsedAudio.hostAudioEvents.some(e => e.action === 'play' || e.action === 'load' || e.action === 'cb_play');
+  const hasCSharpSourceHostLines = parsedAudio.hostAudioEvents.some(
+    e => e.source === 'csharp-touch-start' || e.source === 'csharp-hud-zone'
+  );
+  const expectedPlayerInstanceId = touchChainResult?.playerInstanceId
+    ?? resumeChainResult?.instanceIds?.MyCSharpNode
+    ?? null;
+
+  let hostAudioChainResult = null;
+  if (isAudioProbeLog || claimsHostAudioPassed || hasHostAudioEvidenceLines || Boolean(audioMeta && audioMeta.requireHostAudioChain)) {
+    const strictAudioGate = Boolean(isAudioProbeLog || claimsHostAudioPassed || (audioMeta && audioMeta.requireHostAudioChain));
+    hostAudioChainResult = verifyHostAudioChain(lines, {
+      requireCapabilities: isAudioProbeLog || Boolean(audioCapabilities),
+      requireCSharpTrigger: strictAudioGate || parsedAudio.csharpAudioEvents.length > 0 || hasCSharpSourceHostLines,
+      requireCallbacks: strictAudioGate,
+      requireLifecycleTransitions: isAudioProbeLog || Boolean(audioMeta && audioMeta.requireLifecycleTransitions),
+      requireInterruptionLifecycle: isAudioProbeLog || Boolean(audioMeta && audioMeta.requireInterruptionLifecycle),
+      requireNoGestureBlock: isAudioProbeLog || Boolean(audioMeta && audioMeta.requireNoGestureBlock),
+      requireFinalDestroy: isAudioProbeLog || Boolean(audioMeta && audioMeta.requireFinalDestroy),
+      requireUnambiguousFirstTrigger: Boolean(
+        (isAudioProbeLog && Number(wrapperOpts?.wrapperVersion) >= 5)
+        || (audioMeta && audioMeta.requireUnambiguousFirstTrigger)
+      ),
+      disallowSimulatedSources: targetEnvironment !== 'wechat-devtools',
+      expectedPlayerInstanceId,
+      isEventInjection: isEventInjectionLog,
+      allowPartialNonPassing: !strictAudioGate,
+    });
+  }
+
+  if (isAudioProbeLog) {
+    assert(parsedAudio.audioProbeMarker, 'Audio probe capture missing GODOTCSX_AUDIO_PROBE=PASS completion marker');
+    assert.equal(parsedAudio.audioProbeMarker.kv.source, 'event-injection', `Unexpected audio probe source: ${parsedAudio.audioProbeMarker.kv.source}`);
+    if (meta.runId) {
+      assert.equal(parsedAudio.audioProbeMarker.kv.session, meta.runId, `Audio probe session '${parsedAudio.audioProbeMarker.kv.session}' mismatches runId '${meta.runId}'`);
+    }
+  }
+
+  let wechatHostAudioApiCallStatus = hostAudioChainResult ? hostAudioChainResult.apiCallStatus : 'not_recorded';
+  let wechatHostAudioCallbackStatus = hostAudioChainResult ? hostAudioChainResult.callbackStatus : 'not_recorded';
+  let wechatHostAudioProgressStatus = hostAudioChainResult ? hostAudioChainResult.progressStatus : 'not_recorded';
+  let wechatHostAudioApiStatus = 'not_recorded';
+  if (hostAudioChainResult) {
+    if (hostAudioChainResult.status === 'passed') {
+      wechatHostAudioApiStatus = isEventInjectionLog || isAudioProbeLog ? 'event_injection_passed' : 'passed';
+    } else {
+      wechatHostAudioApiStatus = hostAudioChainResult.status;
+    }
+  } else if (audioCapabilities && audioCapabilities.hostAudioBackend === 'unavailable') {
+    wechatHostAudioApiStatus = 'unavailable';
+    wechatHostAudioApiCallStatus = 'unavailable';
+    wechatHostAudioCallbackStatus = 'unavailable';
+    wechatHostAudioProgressStatus = 'unavailable';
+  } else if (claimsHostAudioPassed) {
+    assert.fail('Metadata-only hostAudioStatus=passed cannot pass without verified C# -> host audio log chain');
+  }
+
+  // Strict human audible confirmation gate: NEVER satisfied by Dummy, API presence, callbacks, Worker, diagnostic/event-injection, or host-only logs!
+  const humanConf = (meta.audibleConfirmation && typeof meta.audibleConfirmation === 'object')
+    ? meta.audibleConfirmation
+    : (audioMeta && audioMeta.humanAudibleConfirmation && typeof audioMeta.humanAudibleConfirmation === 'object'
+      ? audioMeta.humanAudibleConfirmation
+      : null);
+  let audibleHumanConfirmationStatus = 'blocked_pending_human_confirmation';
+  if (humanConf) {
+    if (humanConf.heardAudio === true || humanConf.status === 'confirmed' || humanConf.status === 'passed') {
+      assert(
+        !isDiagnosticLog && !isEventInjectionLog && !isAudioProbeLog,
+        'Rejected audible confirmation claim on automated/diagnostic/event-injection capture: human audible confirmation requires real manual/device listening.'
+      );
+      assert.strictEqual(
+        humanConf.operatorConfirmed,
+        true,
+        'Audible confirmation requires explicit operatorConfirmed === true'
+      );
+      assert(
+        typeof humanConf.confirmedAt === 'string' && !isTemplatePlaceholder(humanConf.confirmedAt) && !Number.isNaN(Date.parse(humanConf.confirmedAt)),
+        'Audible confirmation requires a valid ISO-8601 confirmedAt timestamp'
+      );
+      assert(
+        typeof humanConf.cueDescription === 'string' && humanConf.cueDescription.trim().length > 0 && !isTemplatePlaceholder(humanConf.cueDescription),
+        'Audible confirmation requires a non-empty operator cueDescription'
+      );
+      assert(
+        wechatHostAudioApiStatus === 'passed'
+        && hostAudioChainResult
+        && hostAudioChainResult.sceneTriggerCorrelationStatus === 'correlated'
+        && hostAudioChainResult.playCallbackCount > 0,
+        'Audible confirmation cannot pass without verified C#-triggered host audio playback and valid active-context onPlay callback in the same session log'
+      );
+      audibleHumanConfirmationStatus = 'confirmed';
+    } else if (humanConf.heardAudio === false && humanConf.operatorConfirmed === true) {
+      assert(
+        !isDiagnosticLog && !isEventInjectionLog && !isAudioProbeLog,
+        'Rejected human audible report on automated/diagnostic/event-injection capture: operator listening confirmation only applies to real manual/device sessions.'
+      );
+      if (humanConf.confirmedAt !== undefined && humanConf.confirmedAt !== null) {
+        assert(
+          typeof humanConf.confirmedAt === 'string' && !isTemplatePlaceholder(humanConf.confirmedAt) && !Number.isNaN(Date.parse(humanConf.confirmedAt)),
+          'Negative audible confirmation requires a valid ISO-8601 confirmedAt timestamp'
+        );
+      }
+      // R7: Record operator "not heard" cleanly as failed while evaluating boot, touch, resume, and host audio API independently!
+      audibleHumanConfirmationStatus = 'failed';
+    }
+  }
+
   // Interactive event-injection probe must emit matching completion marker AFTER the final touch & lifecycle events.
-  if (isInteractiveProbeCapture) {
-    const expectedCycles = Math.max(1, Number((wrapperOpts && wrapperOpts.probeCycles) || 3));
+  if (isInteractiveProbeCapture || isEventInjectionLog) {
+    const expectedCycles = Math.max(1, Number((wrapperOpts && wrapperOpts.probeCycles) || (hookReadyEntries[0]?.kv?.probeCycles) || 3));
     const completionMatches = [];
     for (let i = 0; i < lines.length; i++) {
       if (lines[i].includes('GODOTCSX_EVENT_INJECTION_PROBE=PASS')) {
@@ -2197,6 +3068,34 @@ function verifyWeChatRuntimeLog({
     backgroundResumeStatus = resumeChainResult.dominantSource === 'event-injection' ? 'event_injection_passed' : 'passed';
   }
 
+  // Record explicit checklist gaps for manual/physical sessions (never inflate partial manual checks into full checklist pass).
+  const manualChecklistGaps = [];
+  if (!isDiagnosticLog && !isEventInjectionLog) {
+    if (!touchChainResult) manualChecklistGaps.push('touch_interaction_not_recorded');
+    else {
+      if (!touchChainResult.sawPrimarySwitch) manualChecklistGaps.push('multi_touch_primary_switch_not_observed');
+      if (touchChainResult.totalCancels === 0) manualChecklistGaps.push('touchcancel_not_observed');
+    }
+    if (!resumeChainResult) manualChecklistGaps.push('background_resume_not_recorded');
+    else {
+      if (resumeChainResult.completedCycles < 3) manualChecklistGaps.push(`resume_cycles_lt_3:${resumeChainResult.completedCycles}`);
+      if (resumeChainResult.holdTouchCancelCount < 1) manualChecklistGaps.push('hold_touch_cancel_on_hide_not_observed');
+    }
+    if (!hostAudioChainResult || hostAudioChainResult.status !== 'passed') {
+      manualChecklistGaps.push(`host_audio_not_passed:${wechatHostAudioApiStatus}`);
+    } else {
+      if (hostAudioChainResult.progressStatus !== 'passed') manualChecklistGaps.push('audio_timeupdate_progress_not_observed');
+      if (hostAudioChainResult.firstTriggerTimingStatus !== 'measured') {
+        manualChecklistGaps.push(`first_trigger_timing_${hostAudioChainResult.firstTriggerTimingStatus}`);
+      }
+    }
+    if (audibleHumanConfirmationStatus === 'failed') {
+      manualChecklistGaps.push('human_audible_confirmation_failed');
+    } else if (audibleHumanConfirmationStatus !== 'confirmed') {
+      manualChecklistGaps.push('human_audible_confirmation_pending');
+    }
+  }
+
   // 11. Memory in MB — explicitly separate baseline-only memory from periodic runtime sampling!
   const memoryBaselineValues = lines
     .map(line => { const m = line.match(/GODOTCSX_MEMORY_BASELINE=(\d+)/); return m ? Number(m[1]) : null; })
@@ -2231,9 +3130,11 @@ function verifyWeChatRuntimeLog({
     deviceInfo: meta.deviceInfo || null,
     baseLibVersion: meta.baseLibVersion || null,
     sourcePackageFingerprint: preflight.packageFingerprint,
+    runtimePayloadFingerprint: preflight.runtimePayloadFingerprint || null,
+    packageIdentity: verifiedPackageIdentity,
     wasmDecompressedSha256: preflight.hashes.wasmDecompressedSha256,
     pckSha256: preflight.hashes.pckSha256,
-    captureKind: meta.kind || 'standard',
+    captureKind: effectiveCaptureKind,
     completionStatus: meta.completionStatus || 'complete',
     diagnosticDiskVerified,
     realHostMarkerCount: REAL_MINIGAME_HOST_MARKERS.length,
@@ -2243,14 +3144,28 @@ function verifyWeChatRuntimeLog({
     fatalCount: 0,
     runtimeAot,
     nativeEntryVerified,
+    bootStatus: 'passed',
     audioDriver,
     audioPlaybackStatus,
+    godotMixerAudioStatus,
+    wechatHostAudioApiCallStatus,
+    wechatHostAudioCallbackStatus,
+    wechatHostAudioProgressStatus,
+    wechatHostAudioApiStatus,
+    audibleHumanConfirmationStatus,
+    firstTriggerTimingStatus: hostAudioChainResult ? hostAudioChainResult.firstTriggerTimingStatus : 'not_measured',
+    firstTriggerApiLatencyMs: hostAudioChainResult ? hostAudioChainResult.firstTriggerApiLatencyMs : null,
+    retriggerApiLatencyMs: hostAudioChainResult ? hostAudioChainResult.retriggerApiLatencyMs : null,
+    audioCapabilities,
+    hostAudioChain: hostAudioChainResult,
     touchStatus,
     touchSource,
     touchChain: touchChainResult,
+    resumeStatus: backgroundResumeStatus,
     backgroundResumeStatus,
     backgroundResumeSource,
     resumeChain: resumeChainResult,
+    manualChecklistGaps,
     startupTimeline: startupTimelineResult,
     memoryBaselineMB,
     memoryPeriodicSampleCount: memoryPeriodicSamples.length,
@@ -2953,6 +3868,683 @@ function verifyStartupTimeline(lines, { requireTimeline = true } = {}) {
   return tl;
 }
 
+function parseAudioTimeline(lines) {
+  let audioCapabilities = null;
+  let audioDriver = null;
+  const packageIdentities = [];
+  const csharpAudioEvents = [];
+  const hostAudioEvents = [];
+  let audioProbeMarker = null;
+  let firstTriggerWaitMarker = null;
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = String(lines[i] || '');
+    if (line.includes('GODOTCSX_PACKAGE_IDENTITY=')) {
+      const raw = line.slice(line.indexOf('GODOTCSX_PACKAGE_IDENTITY=') + 'GODOTCSX_PACKAGE_IDENTITY='.length).trim();
+      let parsed = null;
+      try { parsed = JSON.parse(raw); } catch {}
+      packageIdentities.push({ lineIndex: i, identity: parsed, raw });
+    } else if (line.includes('GODOTCSX_AUDIO_CAPABILITIES=')) {
+      const raw = line.slice(line.indexOf('GODOTCSX_AUDIO_CAPABILITIES=') + 'GODOTCSX_AUDIO_CAPABILITIES='.length);
+      try { audioCapabilities = JSON.parse(raw); } catch {}
+    } else if (line.includes('GODOTCSX_AUDIO_DRIVER=name=')) {
+      const m = line.match(/GODOTCSX_AUDIO_DRIVER=name=([^\s]+)/);
+      if (m) audioDriver = m[1];
+    } else if (line.includes('GODOTCSX_CSHARP_AUDIO ')) {
+      const kv = parseKvTokens(line.slice(line.indexOf('GODOTCSX_CSHARP_AUDIO ')));
+      csharpAudioEvents.push({
+        lineIndex: i,
+        script: kv.script || null,
+        instance: Number(kv.instance),
+        frame: Number(kv.frame),
+        action: kv.action || null,
+        trigger: kv.trigger || null,
+        seq: Number(kv.seq),
+        result: Number(kv.result),
+      });
+    } else if (line.includes('GODOTCSX_HOST_AUDIO ')) {
+      const kv = parseKvTokens(line.slice(line.indexOf('GODOTCSX_HOST_AUDIO ')));
+      hostAudioEvents.push({
+        lineIndex: i,
+        seq: Number(kv.seq),
+        action: kv.action || null,
+        source: kv.source || null,
+        status: kv.status || null,
+        reason: kv.reason || null,
+        state: kv.state || null,
+        activeInstances: Number(kv.active_instances),
+        overlapPrevented: kv.overlap_prevented === 'true',
+        wasPlaying: kv.was_playing !== undefined ? kv.was_playing === 'true' : null,
+        resumed: kv.resumed !== undefined ? kv.resumed === 'true' : null,
+        triggerSeq: kv.trigger_seq !== undefined ? Number(kv.trigger_seq) : null,
+        opId: kv.op_id !== undefined ? Number(kv.op_id) : null,
+        ctxGen: kv.ctx_gen !== undefined ? Number(kv.ctx_gen) : null,
+        currentGen: kv.current_gen !== undefined ? Number(kv.current_gen) : null,
+        cb: kv.cb || null,
+        latencyMs: kv.latency_ms !== undefined ? Number(kv.latency_ms) : null,
+        firstTriggerStatus: kv.first_trigger_status || null,
+        firstTriggerApiLatencyMs: kv.first_trigger_api_latency_ms !== undefined ? Number(kv.first_trigger_api_latency_ms) : null,
+        retriggerApiLatencyMs: kv.retrigger_api_latency_ms !== undefined ? Number(kv.retrigger_api_latency_ms) : null,
+        firstTriggerMs: kv.first_trigger_ms !== undefined ? Number(kv.first_trigger_ms) : null,
+        currentTime: kv.current_time !== undefined ? Number(kv.current_time) : null,
+        duration: kv.duration !== undefined ? Number(kv.duration) : null,
+        src: kv.src || null,
+        errCode: kv.err_code !== undefined ? kv.err_code : null,
+        audibleVerified: kv.audible_verified,
+      });
+    } else if (line.includes('GODOTCSX_AUDIO_FIRST_TRIGGER_WAIT=')) {
+      const m = line.match(/GODOTCSX_AUDIO_FIRST_TRIGGER_WAIT=([^\s]+)/);
+      firstTriggerWaitMarker = { lineIndex: i, status: m ? m[1] : null, kv: parseKvTokens(line.slice(line.indexOf('GODOTCSX_AUDIO_FIRST_TRIGGER_WAIT='))) };
+    } else if (line.includes('GODOTCSX_AUDIO_PROBE=PASS')) {
+      audioProbeMarker = {
+        lineIndex: i,
+        kv: parseKvTokens(line.slice(line.indexOf('GODOTCSX_AUDIO_PROBE=PASS'))),
+      };
+    }
+  }
+
+  return {
+    audioCapabilities,
+    audioDriver,
+    packageIdentities,
+    csharpAudioEvents,
+    hostAudioEvents,
+    audioProbeMarker,
+    firstTriggerWaitMarker,
+  };
+}
+
+function expectedAudioCommandForTouchPos(x, y) {
+  if (y >= 0.0 && y < 28.0 && x >= 0.0 && x < 240.0) {
+    return {
+      trigger: 'hud_zone',
+      hostSource: 'csharp-hud-zone',
+      action: x < 60.0 ? 'play' : (x < 120.0 ? 'pause' : (x < 180.0 ? 'stop' : 'destroy')),
+    };
+  }
+  if (y >= 420.0 && y < 560.0 && x >= 0.0 && x < 880.0) {
+    return {
+      trigger: 'hud_zone',
+      hostSource: 'csharp-hud-zone',
+      action: x < 220.0 ? 'play' : (x < 440.0 ? 'pause' : (x < 660.0 ? 'stop' : 'destroy')),
+    };
+  }
+  return {
+    trigger: 'touch_start',
+    hostSource: 'csharp-touch-start',
+    action: 'play',
+  };
+}
+
+function matchesAudioResultCode(action, hostStatus, result) {
+  if (!Number.isFinite(result)) return false;
+  if (action === 'play') {
+    if (hostStatus === 'playing') return result === 1;
+    if (hostStatus === 'blocked') return result === -2;
+    if (hostStatus === 'deferred') return result === -6;
+    if (hostStatus === 'unavailable') return result === -1;
+    if (hostStatus === 'failed') return result < 0;
+    return false;
+  }
+  if (action === 'pause') {
+    if (hostStatus === 'paused') return result === 2;
+    if (hostStatus === 'noop') return result === 0;
+    if (hostStatus === 'failed') return result < 0;
+    return false;
+  }
+  if (action === 'resume') {
+    if (hostStatus === 'playing') return result === 3;
+    if (hostStatus === 'noop') return result === 0;
+    if (hostStatus === 'blocked') return result === -2;
+    if (hostStatus === 'deferred') return result === -6;
+    if (hostStatus === 'failed') return result < 0;
+    return false;
+  }
+  if (action === 'stop') {
+    if (hostStatus === 'stopped') return result === 4;
+    if (hostStatus === 'noop') return result === 0;
+    if (hostStatus === 'failed') return result < 0;
+    return false;
+  }
+  if (action === 'destroy') {
+    if (hostStatus === 'destroyed') return result === 5;
+    if (hostStatus === 'noop') return result === 0;
+    if (hostStatus === 'failed') return result < 0;
+    return false;
+  }
+  return false;
+}
+
+function verifyHostAudioChain(lines, {
+  requireCapabilities = true,
+  requireCSharpTrigger = true,
+  requireCallbacks = true,
+  requireProgress = false,
+  requireLifecycleTransitions = false,
+  requireInterruptionLifecycle = false,
+  requireNoGestureBlock = false,
+  requireFinalDestroy = false,
+  requireUnambiguousFirstTrigger = false,
+  disallowSimulatedSources = false,
+  expectedPlayerInstanceId = null,
+  isEventInjection = false,
+  allowPartialNonPassing = false,
+} = {}) {
+  const parsed = parseAudioTimeline(lines);
+  const { audioCapabilities, audioDriver, csharpAudioEvents, hostAudioEvents } = parsed;
+  const touchParsed = parseTouchAndLifecycleTimeline(lines);
+  const csharpTouches = touchParsed.csharpTouches;
+
+  if (requireCapabilities) {
+    assert(audioCapabilities && typeof audioCapabilities === 'object', 'Missing GODOTCSX_AUDIO_CAPABILITIES JSON marker');
+    assert(audioCapabilities.beforeAdaptation && audioCapabilities.afterAdaptation, 'GODOTCSX_AUDIO_CAPABILITIES missing before/after adaptation snapshots');
+  }
+  assert(hostAudioEvents.length > 0, 'Missing GODOTCSX_HOST_AUDIO events');
+
+  // 1. Structural, context-generation lifecycle, progress ownership (R8), and error/recovery verification across ALL GODOTCSX_HOST_AUDIO lines.
+  let maxActiveInstances = 0;
+  const createdCtxGens = new Set();
+  let activeCtxGen = null;
+  let errorCount = 0;
+  let unrecoveredError = false;
+  let lastErrorEvent = null;
+  let recoveredFromErrorCount = 0;
+  let playAttemptAfterError = false;
+  const validPlayCallbacks = [];
+  const activePlayByGen = new Map();
+  const validProgressCallbacks = [];
+  const positiveProgressCallbacks = [];
+  let unattributedTimeUpdateCount = 0;
+  let malformedTimeUpdateCount = 0;
+  let maxObservedCurrentTime = null;
+
+  for (let i = 0; i < hostAudioEvents.length; i++) {
+    const ev = hostAudioEvents[i];
+    assert.equal(ev.seq, i + 1, `Out-of-order GODOTCSX_HOST_AUDIO seq: expected ${i + 1}, got ${ev.seq}`);
+    assert(Number.isFinite(ev.activeInstances) && ev.activeInstances >= 0 && ev.activeInstances <= 1,
+      `Host audio leaked or exceeded single active instance at seq=${ev.seq}: active_instances=${ev.activeInstances}`);
+    if (ev.activeInstances > maxActiveInstances) maxActiveInstances = ev.activeInstances;
+    assert.equal(
+      ev.audibleVerified,
+      'false',
+      `Host audio automated log at seq=${ev.seq} illegally claimed audible_verified=${ev.audibleVerified} (only human confirmation can verify audible sound)`
+    );
+    if (disallowSimulatedSources) {
+      assert(
+        ev.source !== 'event-injection' && ev.source !== 'chrome-worker-simulation',
+        `Rejected simulated audio source '${ev.source}' on physical device at seq=${ev.seq}`
+      );
+    }
+
+    if (ev.action === 'load' && ev.status === 'loaded') {
+      assert(Number.isFinite(ev.ctxGen) && ev.ctxGen > 0, `Host audio load at seq=${ev.seq} missing valid positive ctx_gen`);
+      createdCtxGens.add(ev.ctxGen);
+      activeCtxGen = ev.ctxGen;
+    } else if (ev.action === 'destroy' && ev.status === 'destroyed') {
+      if (Number.isFinite(ev.ctxGen) && activeCtxGen !== null) {
+        assert.equal(ev.ctxGen, activeCtxGen, `Host audio destroy at seq=${ev.seq} targeted ctx_gen=${ev.ctxGen} != active ctx_gen=${activeCtxGen}`);
+      }
+      if (activeCtxGen !== null) activePlayByGen.delete(activeCtxGen);
+      activeCtxGen = null;
+    } else if (ev.action === 'late_callback_ignored') {
+      assert(
+        activeCtxGen === null || ev.ctxGen !== activeCtxGen,
+        `late_callback_ignored at seq=${ev.seq} claimed active ctx_gen=${activeCtxGen}`
+      );
+    } else if (ev.action && ev.action.startsWith('cb_')) {
+      assert(
+        Number.isFinite(ev.ctxGen) && createdCtxGens.has(ev.ctxGen) && ev.ctxGen === activeCtxGen,
+        `Host audio callback '${ev.action}' at seq=${ev.seq} referenced unrelated or inactive ctx_gen=${ev.ctxGen} (active=${activeCtxGen})`
+      );
+      if (ev.action === 'cb_error') {
+        errorCount++;
+        unrecoveredError = true;
+        playAttemptAfterError = false;
+        lastErrorEvent = ev;
+        activePlayByGen.delete(ev.ctxGen);
+      } else if (ev.action === 'cb_ended' || ev.action === 'cb_stop') {
+        activePlayByGen.delete(ev.ctxGen);
+      } else if (ev.action === 'cb_play') {
+        assert.equal(ev.status, 'playing', `cb_play at seq=${ev.seq} has unexpected status '${ev.status}'`);
+        // Correlate cb_play to either an earlier play/resume on the same ctx_gen OR a legitimate synchronous play/resume right after!
+        const hasPriorPlay = hostAudioEvents.slice(0, i).some(
+          p => (p.action === 'play' || p.action === 'resume' || p.action === 'show_resume' || p.action === 'interruption_end')
+            && (p.status === 'playing' || p.status === 'resumed')
+            && p.ctxGen === ev.ctxGen
+            && (ev.opId === null || p.opId === null || p.opId === ev.opId)
+        );
+        let hasImmediateSyncPlay = false;
+        if (!hasPriorPlay) {
+          for (let j = i + 1; j < hostAudioEvents.length; j++) {
+            const nxt = hostAudioEvents[j];
+            if (nxt.action === 'destroy' || (nxt.action === 'load' && nxt.status === 'loaded')) break;
+            if ((nxt.action === 'play' || nxt.action === 'resume' || nxt.action === 'show_resume' || nxt.action === 'interruption_end')
+              && (nxt.status === 'playing' || nxt.status === 'resumed')
+              && nxt.ctxGen === ev.ctxGen
+              && (ev.opId === null || nxt.opId === null || nxt.opId === ev.opId)) {
+              hasImmediateSyncPlay = true;
+              break;
+            }
+            if (!nxt.action || !nxt.action.startsWith('cb_')) break;
+          }
+        }
+        assert(
+          hasPriorPlay || hasImmediateSyncPlay,
+          `Host audio cb_play at seq=${ev.seq} (ctx_gen=${ev.ctxGen}) has no correlated play/resume request on that context`
+        );
+        validPlayCallbacks.push(ev);
+        activePlayByGen.set(ev.ctxGen, { opId: ev.opId, lastCurrentTime: 0, cbPlayIndex: i });
+        if (unrecoveredError && (playAttemptAfterError || hasImmediateSyncPlay)) {
+          unrecoveredError = false;
+          playAttemptAfterError = false;
+          recoveredFromErrorCount++;
+        }
+      } else if (ev.action === 'cb_timeupdate') {
+        // R8: Valid playback progress requires finite current_time>=0 & duration>0, ownership by the active valid cb_play
+        // on the same ctx_gen & op_id, and non-decreasing progression above 0.
+        const hasValidFields = Number.isFinite(ev.currentTime)
+          && ev.currentTime >= 0
+          && Number.isFinite(ev.duration)
+          && ev.duration > 0
+          && ev.currentTime <= ev.duration + 0.5;
+        if (!hasValidFields) {
+          malformedTimeUpdateCount++;
+        } else {
+          const activePlay = activePlayByGen.get(ev.ctxGen) || null;
+          const opMatches = Boolean(
+            activePlay
+            && (activePlay.opId !== null
+              ? (ev.opId !== null && ev.opId === activePlay.opId)
+              : ev.opId === null)
+          );
+          if (!opMatches) {
+            unattributedTimeUpdateCount++;
+          } else {
+            validProgressCallbacks.push(ev);
+            if (ev.currentTime >= activePlay.lastCurrentTime) {
+              if (ev.currentTime > 0) {
+                positiveProgressCallbacks.push(ev);
+                if (maxObservedCurrentTime === null || ev.currentTime > maxObservedCurrentTime) {
+                  maxObservedCurrentTime = ev.currentTime;
+                }
+              }
+              activePlay.lastCurrentTime = ev.currentTime;
+            }
+          }
+        }
+      }
+    } else {
+      if (ev.action === 'stop' && ev.status === 'stopped' && Number.isFinite(ev.ctxGen)) {
+        activePlayByGen.delete(ev.ctxGen);
+      }
+      if (ev.status === 'failed') {
+        errorCount++;
+        unrecoveredError = true;
+        playAttemptAfterError = false;
+        lastErrorEvent = ev;
+      } else if ((ev.action === 'play' || ev.action === 'resume' || ev.action === 'show_resume' || ev.action === 'interruption_end')
+        && (ev.status === 'playing' || ev.status === 'resumed')) {
+        if (unrecoveredError) {
+          playAttemptAfterError = true;
+        }
+      }
+    }
+  }
+
+  assert(
+    !unrecoveredError,
+    `Unrecovered host audio error detected at seq=${lastErrorEvent?.seq} (action=${lastErrorEvent?.action}, status=${lastErrorEvent?.status}, reason=${lastErrorEvent?.reason}, err_code=${lastErrorEvent?.errCode ?? 'none'})`
+  );
+
+  // 2. Strict 3-way correlation: primary GODOTCSX_CSHARP_TOUCH <-> GODOTCSX_CSHARP_AUDIO <-> GODOTCSX_HOST_AUDIO.
+  const hostCSharpCommands = hostAudioEvents.filter(
+    h => (h.source === 'csharp-touch-start' || h.source === 'csharp-hud-zone') && h.action !== 'load'
+  );
+  const matchedHostSeqs = new Set();
+  const consumedTouchLineIndices = new Set();
+  let correlatedCSharpTriggers = 0;
+
+  if (csharpAudioEvents.length > 0 || hostCSharpCommands.length > 0 || requireCSharpTrigger) {
+    if (hostCSharpCommands.length > 0 && csharpAudioEvents.length === 0) {
+      assert.fail(
+        `Host audio events claimed C# trigger source (${hostCSharpCommands.map(h => `${h.source}:seq=${h.seq}`).slice(0, 3).join(', ')}) with zero GODOTCSX_CSHARP_AUDIO events`
+      );
+    }
+    if (requireCSharpTrigger) {
+      assert(csharpAudioEvents.length > 0, 'Missing GODOTCSX_CSHARP_AUDIO events triggered by C# scene');
+    }
+    if (csharpAudioEvents.length > 0) {
+      const playerInstanceId = expectedPlayerInstanceId ?? csharpAudioEvents[0].instance;
+      if (expectedPlayerInstanceId !== null) {
+        assert.equal(
+          csharpAudioEvents[0].instance,
+          expectedPlayerInstanceId,
+          `Foreign C# audio instance=${csharpAudioEvents[0].instance} disagrees with scene MyCSharpNode instance=${expectedPlayerInstanceId}`
+        );
+      }
+      if (csharpTouches.length === 0) {
+        assert.fail('GODOTCSX_CSHARP_AUDIO events present without correlating primary GODOTCSX_CSHARP_TOUCH scene events');
+      }
+      for (let i = 0; i < csharpAudioEvents.length; i++) {
+        const cs = csharpAudioEvents[i];
+        assert.equal(cs.script, 'MyCSharpNode', `Unexpected audio trigger script: ${cs.script}`);
+        assert.equal(cs.instance, playerInstanceId, `Foreign or mismatched MyCSharpNode instance on C# audio seq=${cs.seq}: ${cs.instance} != ${playerInstanceId}`);
+        assert.equal(cs.seq, i + 1, `Out-of-order GODOTCSX_CSHARP_AUDIO seq: expected ${i + 1}, got ${cs.seq}`);
+
+        // Correlate with the immediately preceding unconsumed primary touch start on the SAME instance & frame.
+        let matchedTouch = null;
+        for (let tIdx = csharpTouches.length - 1; tIdx >= 0; tIdx--) {
+          const t = csharpTouches[tIdx];
+          if (t.lineIndex >= cs.lineIndex) continue;
+          if (t.phase !== 'start' || t.index !== t.primary) continue;
+          if (consumedTouchLineIndices.has(t.lineIndex)) continue;
+          if (t.instance === cs.instance && t.frame === cs.frame) {
+            matchedTouch = t;
+            break;
+          }
+        }
+        assert(
+          matchedTouch,
+          `C# audio trigger seq=${cs.seq} (instance=${cs.instance}, frame=${cs.frame}, action=${cs.action}) has no correlated primary GODOTCSX_CSHARP_TOUCH start`
+        );
+        consumedTouchLineIndices.add(matchedTouch.lineIndex);
+        if (matchedTouch.pos) {
+          const expectedCmd = expectedAudioCommandForTouchPos(matchedTouch.pos[0], matchedTouch.pos[1]);
+          assert.equal(
+            cs.action,
+            expectedCmd.action,
+            `C# audio action mismatch at seq=${cs.seq}: touch pos=${matchedTouch.pos} expects '${expectedCmd.action}', got '${cs.action}'`
+          );
+          assert.equal(
+            cs.trigger,
+            expectedCmd.trigger,
+            `C# audio trigger mismatch at seq=${cs.seq}: touch pos=${matchedTouch.pos} expects '${expectedCmd.trigger}', got '${cs.trigger}'`
+          );
+        }
+
+        const expectedHostSource = cs.trigger === 'hud_zone' ? 'csharp-hud-zone' : 'csharp-touch-start';
+        const candidateHosts = hostAudioEvents.filter(
+          h => h.triggerSeq === cs.seq && h.source === expectedHostSource && h.action !== 'load' && h.lineIndex < cs.lineIndex
+        );
+        if (cs.result >= 0) {
+          assert.equal(
+            candidateHosts.length,
+            1,
+            `C# audio trigger seq=${cs.seq} (action=${cs.action}, source=${expectedHostSource}) expected exactly 1 correlated GODOTCSX_HOST_AUDIO event, found ${candidateHosts.length}`
+          );
+          const matchedHost = candidateHosts[0];
+          assert.equal(
+            matchedHost.action,
+            cs.action,
+            `C# audio action '${cs.action}' at seq=${cs.seq} disagrees with host action '${matchedHost.action}' (host seq=${matchedHost.seq})`
+          );
+          assert(
+            matchesAudioResultCode(cs.action, matchedHost.status, cs.result),
+            `C# audio result=${cs.result} at seq=${cs.seq} disagrees with host action='${matchedHost.action}' status='${matchedHost.status}'`
+          );
+          matchedHostSeqs.add(matchedHost.seq);
+          correlatedCSharpTriggers++;
+        } else if (candidateHosts.length === 1) {
+          const matchedHost = candidateHosts[0];
+          assert.equal(
+            matchedHost.action,
+            cs.action,
+            `C# failed audio action '${cs.action}' at seq=${cs.seq} disagrees with host action '${matchedHost.action}'`
+          );
+          assert(
+            matchesAudioResultCode(cs.action, matchedHost.status, cs.result),
+            `C# failed audio result=${cs.result} at seq=${cs.seq} disagrees with host status='${matchedHost.status}'`
+          );
+          matchedHostSeqs.add(matchedHost.seq);
+        } else {
+          // Load failure returns negative code before logging a play line.
+          const priorLoadFail = hostAudioEvents.some(
+            h => h.action === 'load' && (h.status === 'failed' || h.status === 'unavailable') && h.source === expectedHostSource && h.lineIndex < cs.lineIndex
+          );
+          assert(priorLoadFail, `C# negative audio result=${cs.result} at seq=${cs.seq} had no correlated host error/block/load-failure event`);
+        }
+      }
+
+      // Reverse check: every host C# command must correspond to a real C# audio event!
+      for (const hc of hostCSharpCommands) {
+        assert(
+          matchedHostSeqs.has(hc.seq),
+          `Uncorrelated GODOTCSX_HOST_AUDIO command at seq=${hc.seq} (source=${hc.source}, action=${hc.action}, trigger_seq=${hc.triggerSeq}) has no matching GODOTCSX_CSHARP_AUDIO`
+        );
+      }
+      if (requireCSharpTrigger) {
+        assert(correlatedCSharpTriggers > 0, 'No successful C# -> host audio trigger observed');
+      }
+    }
+  }
+
+  const playEvents = hostAudioEvents.filter(e => e.action === 'play' && e.status === 'playing');
+  const canplayCallbacks = hostAudioEvents.filter(e => e.action === 'cb_canplay');
+  const playCallbacks = validPlayCallbacks;
+  const timeUpdateCallbacks = hostAudioEvents.filter(e => e.action === 'cb_timeupdate');
+  const pauseEvents = hostAudioEvents.filter(e => e.action === 'pause' && e.status === 'paused');
+  const stopEvents = hostAudioEvents.filter(e => e.action === 'stop' && e.status === 'stopped');
+  const destroyEvents = hostAudioEvents.filter(e => e.action === 'destroy' && e.status === 'destroyed');
+  const endedCallbacks = hostAudioEvents.filter(e => e.action === 'cb_ended');
+  const lateCallbacksIgnored = hostAudioEvents.filter(e => e.action === 'late_callback_ignored');
+  const staleCallbacksIgnored = hostAudioEvents.filter(e => e.action === 'stale_callback_ignored');
+  const staleRejectionsIgnored = hostAudioEvents.filter(e => e.action === 'stale_rejection_ignored');
+  const overlapPreventedEvents = hostAudioEvents.filter(e => e.overlapPrevented);
+  const noGestureBlockedEvents = hostAudioEvents.filter(e => e.status === 'blocked' && e.reason === 'no_user_gesture');
+  const hideWhilePlaying = hostAudioEvents.filter(e => e.action === 'hide_suspend' && e.wasPlaying === true && e.status === 'paused');
+  const showResumedPlaying = hostAudioEvents.filter(e => e.action === 'show_resume' && e.wasPlaying === true && e.resumed === true && e.status === 'resumed');
+  const hideWhileStopped = hostAudioEvents.filter(e => e.action === 'hide_suspend' && e.wasPlaying === false && e.status === 'noop');
+  const showNoopStopped = hostAudioEvents.filter(e => e.action === 'show_resume' && e.wasPlaying === false && e.resumed === false && e.status === 'noop');
+  const intBeginPlaying = hostAudioEvents.filter(e => e.action === 'interruption_begin' && e.wasPlaying === true && e.status === 'paused');
+  const intEndPlaying = hostAudioEvents.filter(e => e.action === 'interruption_end' && e.wasPlaying === true && e.resumed === true && e.status === 'resumed');
+  const intBeginStopped = hostAudioEvents.filter(e => e.action === 'interruption_begin' && e.wasPlaying === false && e.status === 'noop');
+  const intEndStopped = hostAudioEvents.filter(e => e.action === 'interruption_end' && e.wasPlaying === false && e.resumed === false && e.status === 'noop');
+
+  if (!allowPartialNonPassing) {
+    assert(playEvents.length > 0, 'No successful host audio play event observed');
+  }
+  if (requireCallbacks) {
+    assert(playCallbacks.length > 0, 'Host audio play was invoked but no valid active-context InnerAudioContext onPlay callback (cb_play) was observed');
+  }
+  if (requireNoGestureBlock) {
+    assert(noGestureBlockedEvents.length > 0, 'Missing pre-gesture no_user_gesture block event');
+  }
+  if (requireLifecycleTransitions) {
+    assert(overlapPreventedEvents.length > 0, 'Missing repeat-trigger overlap_prevented=true event');
+    assert(pauseEvents.length > 0, 'Missing pause transition in host audio lifecycle');
+    const resumeAfterPause = playEvents.some(e => e.lineIndex > pauseEvents[0].lineIndex)
+      || hostAudioEvents.some(e => e.action === 'resume' && e.status === 'playing' && e.lineIndex > pauseEvents[0].lineIndex);
+    assert(resumeAfterPause, 'Missing resume/play transition after pause');
+    assert(stopEvents.length > 0, 'Missing stop transition in host audio lifecycle');
+    assert(hideWhilePlaying.length > 0 && showResumedPlaying.length > 0, 'Missing hide/show suspend+resume cycle while playing (was_playing=true -> resumed=true)');
+    assert(hideWhileStopped.length > 0 && showNoopStopped.length > 0, 'Missing hide/show noop cycle while stopped (was_playing=false -> resumed=false)');
+  }
+  if (requireInterruptionLifecycle) {
+    assert(intBeginPlaying.length > 0 && intEndPlaying.length > 0, 'Missing audio interruption suspend+resume while playing');
+    assert(intBeginStopped.length > 0 && intEndStopped.length > 0, 'Missing audio interruption noop while stopped');
+  }
+  if (requireFinalDestroy) {
+    assert(destroyEvents.length > 0, 'Missing destroy transition in host audio lifecycle');
+    const reloadedPlays = playEvents.filter(e => e.lineIndex > destroyEvents[0].lineIndex);
+    assert(reloadedPlays.length > 0, 'Missing post-destroy reload & play verification');
+    const hasReloadCbPlay = reloadedPlays.some(rp =>
+      playCallbacks.some(
+        cb => cb.ctxGen === rp.ctxGen && (cb.lineIndex > rp.lineIndex || (cb.opId !== null && rp.opId !== null && cb.opId === rp.opId))
+      )
+    );
+    assert(hasReloadCbPlay, 'Missing valid cb_play callback on post-destroy reloaded context');
+    const lastHostAudio = hostAudioEvents[hostAudioEvents.length - 1];
+    assert.equal(lastHostAudio.activeInstances, 0, `Host audio context was not destroyed cleanly at end of sequence (active_instances=${lastHostAudio.activeInstances})`);
+  }
+
+  // 3. R4 Unambiguous First-Trigger API Callback Latency vs Separate Retrigger Latency.
+  let firstTriggerTimingStatus = 'not_measured';
+  let firstTriggerApiLatencyMs = null;
+  let retriggerApiLatencyMs = null;
+
+  const firstPlayEvt = playEvents[0] || null;
+  const firstCbPlayEvt = playCallbacks[0] || null;
+  if (firstPlayEvt) {
+    if (!firstCbPlayEvt) {
+      firstTriggerTimingStatus = 'timed_out';
+    } else {
+      const isSyncFirstCb = firstCbPlayEvt.lineIndex < firstPlayEvt.lineIndex
+        && firstCbPlayEvt.ctxGen === firstPlayEvt.ctxGen
+        && (firstCbPlayEvt.opId === null || firstPlayEvt.opId === null || firstCbPlayEvt.opId === firstPlayEvt.opId);
+      if (isSyncFirstCb) {
+        const rawLat = firstCbPlayEvt.firstTriggerApiLatencyMs ?? firstCbPlayEvt.firstTriggerMs ?? firstCbPlayEvt.latencyMs;
+        if (firstCbPlayEvt.firstTriggerStatus && firstCbPlayEvt.firstTriggerStatus !== 'measured') {
+          firstTriggerTimingStatus = firstCbPlayEvt.firstTriggerStatus;
+        } else if (Number.isFinite(rawLat)) {
+          firstTriggerTimingStatus = 'measured';
+          firstTriggerApiLatencyMs = rawLat;
+        }
+      } else if (firstCbPlayEvt.lineIndex > firstPlayEvt.lineIndex) {
+        const between = hostAudioEvents.filter(
+          e => e.lineIndex > firstPlayEvt.lineIndex && e.lineIndex < firstCbPlayEvt.lineIndex
+        );
+        const sawRetriggerBeforeFirstCb = between.some(e => e.action === 'play' && e.status === 'playing');
+        const sawErrorBeforeFirstCb = between.some(e => e.action === 'cb_error' || e.status === 'failed');
+        const sawCancelBeforeFirstCb = between.some(
+          e => e.action === 'pause' || e.action === 'stop' || e.action === 'destroy'
+            || (e.action === 'hide_suspend' && e.status === 'paused')
+            || (e.action === 'interruption_begin' && e.status === 'paused')
+        );
+        if (sawRetriggerBeforeFirstCb) {
+          firstTriggerTimingStatus = 'ambiguous_retriggered';
+        } else if (sawErrorBeforeFirstCb) {
+          firstTriggerTimingStatus = 'failed';
+        } else if (sawCancelBeforeFirstCb) {
+          firstTriggerTimingStatus = 'cancelled';
+        } else if (firstCbPlayEvt.ctxGen !== firstPlayEvt.ctxGen) {
+          firstTriggerTimingStatus = 'cancelled';
+        } else if (firstCbPlayEvt.firstTriggerStatus && firstCbPlayEvt.firstTriggerStatus !== 'measured') {
+          firstTriggerTimingStatus = firstCbPlayEvt.firstTriggerStatus;
+        } else {
+          const rawLat = firstCbPlayEvt.firstTriggerApiLatencyMs ?? firstCbPlayEvt.firstTriggerMs ?? firstCbPlayEvt.latencyMs;
+          if (Number.isFinite(rawLat)) {
+            firstTriggerTimingStatus = 'measured';
+            firstTriggerApiLatencyMs = rawLat;
+          }
+        }
+      }
+    }
+  }
+
+  // Separately measure retrigger API callback latency (from overlap_prevented=true play -> next cb_play).
+  const explicitRetriggerCb = playCallbacks.find(cb => Number.isFinite(cb.retriggerApiLatencyMs));
+  if (explicitRetriggerCb) {
+    retriggerApiLatencyMs = explicitRetriggerCb.retriggerApiLatencyMs;
+  } else {
+    for (const rp of overlapPreventedEvents) {
+      const nextCb = playCallbacks.find(
+        cb => cb.ctxGen === rp.ctxGen
+          && (cb.lineIndex > rp.lineIndex || (cb.opId !== null && rp.opId !== null && cb.opId === rp.opId))
+          && Number.isFinite(cb.latencyMs)
+      );
+      if (nextCb) {
+        const betweenRp = hostAudioEvents.filter(e => e.lineIndex > rp.lineIndex && e.lineIndex < nextCb.lineIndex);
+        if (!betweenRp.some(e => e.action === 'play' || e.action === 'destroy' || e.action === 'stop' || e.action === 'pause')) {
+          retriggerApiLatencyMs = nextCb.latencyMs;
+          break;
+        }
+      }
+    }
+  }
+
+  if (requireUnambiguousFirstTrigger) {
+    assert.equal(
+      firstTriggerTimingStatus,
+      'measured',
+      `First-trigger API callback latency is not unambiguously measured (status='${firstTriggerTimingStatus}'; retrigger or interruption overlapped first play before cb_play)`
+    );
+    assert(
+      Number.isFinite(firstTriggerApiLatencyMs),
+      'First-trigger API callback latency value must be finite when firstTriggerTimingStatus=measured'
+    );
+  }
+
+  // 4. Granular status separation (R2 & R8).
+  const apiCallStatus = playEvents.length > 0
+    ? 'passed'
+    : (noGestureBlockedEvents.length > 0 ? 'blocked_no_gesture' : 'not_called');
+  const callbackStatus = playCallbacks.length > 0 ? 'passed' : 'missing_callback';
+  const progressStatus = positiveProgressCallbacks.length > 0 ? 'passed' : 'not_observed';
+  if (requireProgress) {
+    assert.equal(
+      progressStatus,
+      'passed',
+      `Host audio playback progress not verified (validTimeUpdates=${validProgressCallbacks.length}, positiveProgress=${positiveProgressCallbacks.length}, malformed=${malformedTimeUpdateCount}, unattributed=${unattributedTimeUpdateCount})`
+    );
+  }
+  const sceneTriggerCorrelationStatus = correlatedCSharpTriggers > 0 ? 'correlated' : 'missing_scene_trigger';
+
+  let overallStatus = 'passed';
+  if (apiCallStatus !== 'passed') {
+    overallStatus = 'incomplete';
+  } else if (callbackStatus !== 'passed') {
+    overallStatus = 'api_called_only';
+  } else if (sceneTriggerCorrelationStatus !== 'correlated') {
+    overallStatus = 'host_only_no_scene_trigger';
+  }
+  if (!allowPartialNonPassing) {
+    assert.equal(
+      overallStatus,
+      'passed',
+      `Host audio chain incomplete (status=${overallStatus}, api=${apiCallStatus}, callback=${callbackStatus}, sceneTrigger=${sceneTriggerCorrelationStatus})`
+    );
+  }
+
+  return {
+    status: overallStatus,
+    apiCallStatus,
+    callbackStatus,
+    progressStatus,
+    sceneTriggerCorrelationStatus,
+    audioDriver,
+    hostAudioBackend: audioCapabilities?.hostAudioBackend || 'wx.createInnerAudioContext',
+    godotMixerAvailable: false,
+    audibleConfirmedByHuman: false,
+    isEventInjection: Boolean(isEventInjection),
+    maxActiveInstances,
+    finalActiveInstances: hostAudioEvents[hostAudioEvents.length - 1].activeInstances,
+    csharpTriggerCount: csharpAudioEvents.length,
+    correlatedCSharpTriggers,
+    hostAudioEventCount: hostAudioEvents.length,
+    playCount: playEvents.length,
+    canplayCallbackCount: canplayCallbacks.length,
+    playCallbackCount: playCallbacks.length,
+    timeUpdateCallbackCount: timeUpdateCallbacks.length,
+    validProgressCallbackCount: validProgressCallbacks.length,
+    positiveProgressCallbackCount: positiveProgressCallbacks.length,
+    malformedTimeUpdateCount,
+    unattributedTimeUpdateCount,
+    maxObservedCurrentTime,
+    pauseCount: pauseEvents.length,
+    stopCount: stopEvents.length,
+    destroyCount: destroyEvents.length,
+    endedCallbackCount: endedCallbacks.length,
+    errorCount,
+    recoveredFromErrorCount,
+    lateCallbacksIgnoredCount: lateCallbacksIgnored.length,
+    staleCallbacksIgnoredCount: staleCallbacksIgnored.length,
+    staleRejectionsIgnoredCount: staleRejectionsIgnored.length,
+    overlapPreventedCount: overlapPreventedEvents.length,
+    noGestureBlockedCount: noGestureBlockedEvents.length,
+    hideWhilePlayingCount: hideWhilePlaying.length,
+    showResumedPlayingCount: showResumedPlaying.length,
+    hideWhileStoppedCount: hideWhileStopped.length,
+    showNoopStoppedCount: showNoopStopped.length,
+    interruptionWhilePlayingCount: Math.min(intBeginPlaying.length, intEndPlaying.length),
+    interruptionWhileStoppedCount: Math.min(intBeginStopped.length, intEndStopped.length),
+    firstTriggerTimingStatus,
+    firstTriggerLatencyKind: 'api_callback_latency_not_human_audible',
+    firstTriggerApiLatencyMs,
+    firstTriggerLatencyMs: firstTriggerApiLatencyMs,
+    retriggerApiLatencyMs,
+  };
+}
+
 function scrubStagedAppId(stagedDir) {
   const resolved = path.resolve(stagedDir);
   const configPath = path.join(resolved, 'project.config.json');
@@ -3001,6 +4593,7 @@ module.exports = {
   CHROME_SIMULATION_INDICATORS,
   VALID_TARGET_ENVIRONMENTS,
   buildDiagnosticGameJsWrapper,
+  canonicalizePath,
   isPlaceholderAppId,
   classifyAppId,
   redactSensitiveText,
@@ -3018,8 +4611,10 @@ module.exports = {
   runDevToolsCli,
   detectConnectedDevices,
   parseTouchAndLifecycleTimeline,
+  parseAudioTimeline,
   verifyTouchSceneChain,
   verifyBackgroundResumeChain,
+  verifyHostAudioChain,
   verifyStartupTimeline,
   verifyWeChatRuntimeLog,
 };

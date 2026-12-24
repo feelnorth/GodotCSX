@@ -560,7 +560,556 @@ async function main() {
     /No cryptographically secure random source/
   );
 
-  console.log('PASS: mini-game host boots the Godot module, reads the PCK, enforces CSPRNG entropy, adapts touch input, and handles getter-only canvas and non-configurable host globals.');
+  // STAGE1-011: Verify self-authored WAV cue + WeChat host independent audio capabilities, gesture gate,
+  // missing API, missing file, play denied (sync & async), single-instance overlap prevention,
+  // pause/resume/stop/ended, hide/show & audio-interruption distinction (was_playing=true vs false),
+  // listener cleanup, post-destroy late-callback ignore, and post-destroy reload.
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const cuePath = path.resolve(__dirname, '../minigame/assets/stage1-test-cue.wav');
+  assert(fs.existsSync(cuePath), 'Self-authored stage1-test-cue.wav must exist');
+  const wavBuf = fs.readFileSync(cuePath);
+  assert.equal(wavBuf.subarray(0, 4).toString('ascii'), 'RIFF');
+  assert.equal(wavBuf.subarray(8, 12).toString('ascii'), 'WAVE');
+  assert.equal(wavBuf.readUInt16LE(20), 1, 'WAV cue must be uncompressed PCM');
+  assert(wavBuf.length > 44 && wavBuf.length < 65536, 'WAV cue must be compact and non-empty');
+
+  // 1) Missing wx.createInnerAudioContext: safe boot & explicit unavailable status.
+  const noAudioLogs = [];
+  const noAudioPlatform = {
+    wx: { ...touchLifecycleApi },
+    WXWebAssembly: wasm,
+    WebAssembly,
+    AudioContext: function FakePartialAudioContext() {},
+  };
+  const noAudioHost = new Stage0MiniGameHost(noAudioPlatform);
+  const origNoAudioLog = noAudioHost.log.bind(noAudioHost);
+  noAudioHost.log = msg => { noAudioLogs.push(String(msg)); origNoAudioLog(msg); };
+  noAudioHost.configureGlobals();
+  assert.equal(noAudioHost.audioCapabilities.beforeAdaptation.hasAudioContext, true);
+  assert.equal(noAudioHost.audioCapabilities.beforeAdaptation.hasAudioWorkletNode, false);
+  assert.equal(noAudioHost.audioCapabilities.afterAdaptation.hasAudioContext, false);
+  assert.equal(noAudioHost.audioCapabilities.partialAudioContextHidden, true);
+  assert.equal(noAudioHost.audioCapabilities.godotExpectedDriver, 'Dummy');
+  assert.equal(noAudioHost.audioCapabilities.hostAudioBackend, 'unavailable');
+  assert(noAudioLogs.some(l => l.startsWith('GODOTCSX_AUDIO_CAPABILITIES=')));
+  noAudioHost.handleWxTouch('touchstart', { changedTouches: [{ identifier: 1, x: 10, y: 10 }] }, 'unit-test');
+  const missingApiRes = noAudioHost.playHostAudio('unit-test', 1);
+  assert.equal(missingApiRes.ok, false);
+  assert.equal(missingApiRes.reason, 'missing_api');
+  assert.equal(noAudioHost.hostAudioState, 'unavailable');
+  assert(noAudioLogs.some(l => l.includes('GODOTCSX_HOST_AUDIO ') && l.includes('status=unavailable') && l.includes('reason=missing_api') && l.includes('audible_verified=false')));
+
+  // 2) Full InnerAudioContext mock verifying all lifecycle & failure transitions.
+  const createdContexts = [];
+  const audioInterruptBindings = { begin: [], end: [] };
+  let existingFiles = new Set(['assets/stage1-test-cue.wav']);
+  let denyNextPlayMode = null; // null | 'throw' | 'reject'
+
+  function createMockInnerAudioContext() {
+    const callbacks = {
+      onCanplay: [],
+      onPlay: [],
+      onPause: [],
+      onStop: [],
+      onEnded: [],
+      onTimeUpdate: [],
+      onError: [],
+    };
+    const staleSavedCallbacks = [];
+    const ctx = {
+      id: createdContexts.length + 1,
+      src: '',
+      autoplay: false,
+      loop: false,
+      obeyMuteSwitch: true,
+      currentTime: 0,
+      duration: 0.6,
+      playCalls: 0,
+      pauseCalls: 0,
+      stopCalls: 0,
+      seekCalls: 0,
+      destroyCalls: 0,
+      destroyed: false,
+      callbacks,
+      staleSavedCallbacks,
+      play() {
+        ctx.playCalls++;
+        if (denyNextPlayMode === 'throw') {
+          denyNextPlayMode = null;
+          throw new Error('NotAllowedError: play denied synchronously');
+        }
+        if (denyNextPlayMode === 'reject') {
+          denyNextPlayMode = null;
+          return Promise.reject(new Error('NotAllowedError: play denied asynchronously'));
+        }
+        for (const fn of callbacks.onCanplay.slice()) fn();
+        for (const fn of callbacks.onPlay.slice()) fn();
+        ctx.currentTime = 0.25;
+        for (const fn of callbacks.onTimeUpdate.slice()) fn();
+      },
+      pause() {
+        ctx.pauseCalls++;
+        for (const fn of callbacks.onPause.slice()) fn();
+      },
+      stop() {
+        ctx.stopCalls++;
+        ctx.currentTime = 0;
+        for (const fn of callbacks.onStop.slice()) fn();
+      },
+      seek(t) {
+        ctx.seekCalls++;
+        ctx.currentTime = t;
+      },
+      destroy() {
+        ctx.destroyCalls++;
+        ctx.destroyed = true;
+      },
+      emitEnded() {
+        for (const fn of callbacks.onEnded.slice()) fn();
+      },
+      emitError(err) {
+        for (const fn of callbacks.onError.slice()) fn(err);
+      },
+    };
+    for (const [onName, offName] of [
+      ['onCanplay', 'offCanplay'],
+      ['onPlay', 'offPlay'],
+      ['onPause', 'offPause'],
+      ['onStop', 'offStop'],
+      ['onEnded', 'offEnded'],
+      ['onTimeUpdate', 'offTimeUpdate'],
+      ['onError', 'offError'],
+    ]) {
+      ctx[onName] = fn => {
+        callbacks[onName].push(fn);
+        staleSavedCallbacks.push({ name: onName, fn });
+      };
+      ctx[offName] = fn => {
+        callbacks[onName] = callbacks[onName].filter(f => f !== fn);
+      };
+    }
+    createdContexts.push(ctx);
+    return ctx;
+  }
+
+  const audioApi = {
+    ...touchLifecycleApi,
+    getFileSystemManager() {
+      return {
+        accessSync(filePath) {
+          if (!existingFiles.has(filePath)) {
+            const e = new Error(`accessSync:fail no such file or directory ${filePath}`);
+            e.errMsg = e.message;
+            throw e;
+          }
+        },
+        readFile({ success }) { success({ data: new Uint8Array([1, 2]).buffer }); },
+      };
+    },
+    createInnerAudioContext: () => createMockInnerAudioContext(),
+    onAudioInterruptionBegin(cb) { audioInterruptBindings.begin.push(cb); },
+    offAudioInterruptionBegin(cb) { audioInterruptBindings.begin = audioInterruptBindings.begin.filter(f => f !== cb); },
+    onAudioInterruptionEnd(cb) { audioInterruptBindings.end.push(cb); },
+    offAudioInterruptionEnd(cb) { audioInterruptBindings.end = audioInterruptBindings.end.filter(f => f !== cb); },
+  };
+  const audioPlatform = { wx: audioApi, WXWebAssembly: wasm, WebAssembly };
+  const audioLogs = [];
+  const audioHost = new Stage0MiniGameHost(audioPlatform);
+  const origAudioLog = audioHost.log.bind(audioHost);
+  audioHost.log = msg => { audioLogs.push(String(msg)); origAudioLog(msg); };
+  audioHost.configureGlobals();
+  assert.equal(audioHost.audioCapabilities.hostAudioBackend, 'wx.createInnerAudioContext');
+  assert.equal(typeof audioPlatform.__godotcsxHostAudioCommand, 'function');
+
+  // 2a) Without user gesture -> MUST block cleanly and create 0 contexts!
+  const noGestureRes = audioHost.playHostAudio('csharp-touch-start', 1);
+  assert.equal(noGestureRes.ok, false);
+  assert.equal(noGestureRes.reason, 'no_user_gesture');
+  assert.equal(audioHost.hostAudioStats.playBlockedNoGesture, 1);
+  assert.equal(createdContexts.length, 0);
+
+  // 2b) Missing audio file after user gesture -> fails cleanly without creating context!
+  audioHost.handleWxTouch('touchstart', { changedTouches: [{ identifier: 50, x: 40, y: 40 }] }, 'unit-test');
+  audioHost.handleWxTouch('touchend', { changedTouches: [{ identifier: 50, x: 40, y: 40 }] }, 'unit-test');
+  const missingFileRes = audioHost.loadHostAudio('unit-test', 'assets/does-not-exist.wav');
+  assert.equal(missingFileRes.ok, false);
+  assert.equal(missingFileRes.reason, 'missing_audio_file');
+  assert.equal(createdContexts.length, 0);
+  // Restore valid cue path.
+  audioHost.hostAudioSrc = 'assets/stage1-test-cue.wav';
+
+  // 2c) Play via C# command bridge -> single context created, onPlay & onTimeUpdate observed, audible_verified=false!
+  assert.equal(audioPlatform.__godotcsxHostAudioCommand(1, 1, 1), 1);
+  assert.equal(createdContexts.length, 1);
+  assert.equal(audioHost.hostAudioState, 'playing');
+  assert.equal(audioHost.hostAudioStats.playCallbacks, 1);
+  assert.equal(audioHost.hostAudioStats.timeUpdateCallbacks, 1);
+  assert(audioHost.hostAudioFirstTriggerLatencyMs !== null && audioHost.hostAudioFirstTriggerLatencyMs >= 0);
+  assert.equal(audioInterruptBindings.begin.length, 1, 'onAudioInterruptionBegin bound once');
+  assert.equal(audioInterruptBindings.end.length, 1, 'onAudioInterruptionEnd bound once');
+
+  // 2d) Repeat trigger while playing -> NO overlap, NO second context, single instance restarted!
+  assert.equal(audioPlatform.__godotcsxHostAudioCommand(1, 1, 2), 1);
+  assert.equal(createdContexts.length, 1, 'Repeat trigger must reuse single InnerAudioContext');
+  assert.equal(audioHost.hostAudioStats.overlapPrevented, 1);
+  assert.equal(audioHost.hostAudioStats.maxActiveInstances, 1);
+  assert(audioLogs.some(l => l.includes('GODOTCSX_HOST_AUDIO ') && l.includes('overlap_prevented=true') && l.includes('active_instances=1')));
+
+  // 2e) Hide/Show while PLAYING -> suspends & resumes cleanly (was_playing=true -> resumed=true).
+  const ctx1 = createdContexts[0];
+  const playsBeforeHide = ctx1.playCalls;
+  audioHost.handleWxHide({ mode: 'back' }, 'unit-test');
+  assert.equal(audioHost.hostAudioState, 'paused_by_hide');
+  assert.equal(audioHost.hostAudioStats.hideSuspendedPlaying, 1);
+  audioHost.handleWxShow({ scene: 1001 }, 'unit-test');
+  assert.equal(audioHost.hostAudioState, 'playing');
+  assert.equal(audioHost.hostAudioStats.showResumedPlaying, 1);
+  assert.equal(ctx1.playCalls, playsBeforeHide + 1);
+
+  // 2f) Audio interruption while PLAYING -> suspends & resumes cleanly.
+  const playsBeforeInt = ctx1.playCalls;
+  audioInterruptBindings.begin[0]({ __godotcsxSource: 'unit-test' });
+  assert.equal(audioHost.hostAudioState, 'paused_by_interruption');
+  assert.equal(audioHost.hostAudioStats.interruptionSuspendedPlaying, 1);
+  audioInterruptBindings.end[0]({ __godotcsxSource: 'unit-test' });
+  assert.equal(audioHost.hostAudioState, 'playing');
+  assert.equal(audioHost.hostAudioStats.interruptionResumedPlaying, 1);
+  assert.equal(ctx1.playCalls, playsBeforeInt + 1);
+
+  // 2g) User Pause -> Resume -> Stop, then hide/show AND interruption while STOPPED must NOT auto-play!
+  assert.equal(audioPlatform.__godotcsxHostAudioCommand(2, 2, 3), 2);
+  assert.equal(audioHost.hostAudioState, 'paused');
+  assert.equal(audioPlatform.__godotcsxHostAudioCommand(3, 2, 4), 3);
+  assert.equal(audioHost.hostAudioState, 'playing');
+  assert.equal(audioPlatform.__godotcsxHostAudioCommand(4, 2, 5), 4);
+  assert.equal(audioHost.hostAudioState, 'stopped');
+
+  const playsWhileStopped = ctx1.playCalls;
+  audioHost.handleWxHide({ mode: 'back' }, 'unit-test');
+  audioHost.handleWxShow({ scene: 1001 }, 'unit-test');
+  assert.equal(ctx1.playCalls, playsWhileStopped, 'Show after hide while stopped must NEVER auto-play');
+  assert.equal(audioHost.hostAudioState, 'stopped');
+  assert(audioLogs.some(l => l.includes('action=show_resume') && l.includes('was_playing=false') && l.includes('resumed=false')));
+
+  audioInterruptBindings.begin[0]({ __godotcsxSource: 'unit-test' });
+  audioInterruptBindings.end[0]({ __godotcsxSource: 'unit-test' });
+  assert.equal(ctx1.playCalls, playsWhileStopped, 'AudioInterruptionEnd while stopped must NEVER auto-play');
+  assert(audioLogs.some(l => l.includes('action=interruption_end') && l.includes('was_playing=false') && l.includes('resumed=false')));
+
+  // 2h) Play denied (sync throw AND async rejection) -> fails gracefully without crashing.
+  denyNextPlayMode = 'throw';
+  const deniedSync = audioHost.playHostAudio('unit-test', 6);
+  assert.equal(deniedSync.ok, false);
+  assert.equal(deniedSync.reason, 'play_denied');
+  assert.equal(audioHost.hostAudioState, 'error');
+  denyNextPlayMode = 'reject';
+  audioHost.playHostAudio('unit-test', 7);
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(audioHost.hostAudioStats.playDenied, 2);
+  assert.equal(audioHost.hostAudioState, 'error');
+
+  // 2i) Destroy unbinds ALL per-context listeners, keeps host-scoped interruption hooks bound (R10), ignores late post-destroy callbacks, and allows clean reload!
+  assert.equal(audioPlatform.__godotcsxHostAudioCommand(5, 2, 8), 5);
+  assert.equal(ctx1.destroyed, true);
+  assert.equal(audioHost.hostAudioCtx, null);
+  assert.equal(audioHost.hostAudioState, 'destroyed');
+  assert.equal(audioInterruptBindings.begin.length, 1, 'R10: destroyHostAudio must keep host-scoped onAudioInterruptionBegin bound');
+  assert.equal(audioInterruptBindings.end.length, 1, 'R10: destroyHostAudio must keep host-scoped onAudioInterruptionEnd bound');
+  for (const [name, list] of Object.entries(ctx1.callbacks)) {
+    assert.equal(list.length, 0, `destroy must unbind ${name}`);
+  }
+  // Fire late stale callbacks from destroyed ctx1 -> MUST be ignored without mutating state!
+  for (const saved of ctx1.staleSavedCallbacks.filter(s => s.name === 'onPlay' || s.name === 'onEnded')) {
+    saved.fn();
+  }
+  assert.equal(audioHost.hostAudioState, 'destroyed');
+  assert(audioHost.hostAudioStats.lateCallbacksIgnored >= 2, 'Late callbacks after destroy must be ignored and counted');
+  assert(audioLogs.some(l => l.includes('action=late_callback_ignored') && l.includes('status=ignored') && l.includes('reason=destroyed_context')));
+
+  // Reload & play after destroy works cleanly with a new context, single active instance, and NO duplicate interruption listeners!
+  assert.equal(audioPlatform.__godotcsxHostAudioCommand(1, 2, 9), 1);
+  assert.equal(createdContexts.length, 2);
+  assert.equal(audioHost.hostAudioState, 'playing');
+  assert.equal(audioHost.hostAudioStats.maxActiveInstances, 1);
+  assert.equal(audioInterruptBindings.begin.length, 1, 'reload must not duplicate onAudioInterruptionBegin');
+  assert.equal(audioInterruptBindings.end.length, 1, 'reload must not duplicate onAudioInterruptionEnd');
+  createdContexts[1].emitEnded();
+  assert.equal(audioHost.hostAudioState, 'ended');
+  assert.equal(audioPlatform.__godotcsxHostAudioCommand(5, 2, 10), 5);
+  assert.equal(audioHost.hostAudioCtx, null);
+  assert.equal(audioHost.hostAudioStats.destroyedContexts, 2);
+  // Explicit host-level disposal unbinds host interruption hooks cleanly.
+  audioHost.disposeHostAudio('unit-test');
+  assert.equal(audioInterruptBindings.begin.length, 0, 'disposeHostAudio must unbind onAudioInterruptionBegin');
+  assert.equal(audioInterruptBindings.end.length, 0, 'disposeHostAudio must unbind onAudioInterruptionEnd');
+  assert(audioLogs.filter(l => l.includes('GODOTCSX_HOST_AUDIO ')).every(l => l.includes('audible_verified=false')));
+
+  // --- STAGE1-011 R3 & R4 Audio State Machine Overlap, Stale Callback/Rejection, Fault & First-Trigger Isolation Tests ---
+  function runR3Trace(steps, { failMethod = null, missingMethod = null } = {}) {
+    let playCount = 0;
+    let pauseCount = 0;
+    let stopCount = 0;
+    let destroyCount = 0;
+    let playing = false;
+    const cbs = { onPlay: [], onPause: [], onStop: [], onEnded: [], onTimeUpdate: [], onError: [], onCanplay: [] };
+    const intH = { begin: [], end: [] };
+    const ctx = {
+      src: '', autoplay: false, loop: false, obeyMuteSwitch: true, currentTime: 0, duration: 0.6,
+      play() {
+        playCount++;
+        playing = true;
+      },
+      pause() {
+        if (failMethod === 'pause') throw new Error('pause boom');
+        pauseCount++;
+        playing = false;
+      },
+      stop() {
+        if (failMethod === 'stop') throw new Error('stop boom');
+        stopCount++;
+        playing = false;
+      },
+      seek() {},
+      destroy() {
+        if (failMethod === 'destroy') throw new Error('destroy boom');
+        destroyCount++;
+        playing = false;
+      },
+    };
+    if (missingMethod) delete ctx[missingMethod];
+    for (const [onN, offN] of [['onCanplay', 'offCanplay'], ['onPlay', 'offPlay'], ['onPause', 'offPause'], ['onStop', 'offStop'], ['onEnded', 'offEnded'], ['onTimeUpdate', 'offTimeUpdate'], ['onError', 'offError']]) {
+      ctx[onN] = fn => cbs[onN].push(fn);
+      ctx[offN] = fn => { cbs[onN] = cbs[onN].filter(f => f !== fn); };
+    }
+    const api = {
+      ...touchLifecycleApi,
+      getFileSystemManager: () => ({ accessSync() {}, readFile({ success }) { success({ data: new Uint8Array([1]).buffer }); } }),
+      createInnerAudioContext: () => ctx,
+      onAudioInterruptionBegin: cb => intH.begin.push(cb),
+      offAudioInterruptionBegin: cb => { intH.begin = intH.begin.filter(f => f !== cb); },
+      onAudioInterruptionEnd: cb => intH.end.push(cb),
+      offAudioInterruptionEnd: cb => { intH.end = intH.end.filter(f => f !== cb); },
+    };
+    const plat = { wx: api, WXWebAssembly: wasm, WebAssembly };
+    const h = new Stage0MiniGameHost(plat);
+    const logs = [];
+    const orig = h.log.bind(h);
+    h.log = m => { logs.push(String(m)); orig(m); };
+    h.configureGlobals();
+    h.handleWxTouch('touchstart', { changedTouches: [{ identifier: 1, x: 50, y: 50 }] }, 'unit-test');
+    h.handleWxTouch('touchend', { changedTouches: [{ identifier: 1, x: 50, y: 50 }] }, 'unit-test');
+    h.playHostAudio('csharp-touch-start', 1);
+    for (const fn of cbs.onPlay.slice()) fn();
+
+    let lastResult = null;
+    for (const step of steps) {
+      if (step === 'hide') h.handleWxHide({}, 'unit-test');
+      else if (step === 'show') h.handleWxShow({}, 'unit-test');
+      else if (step === 'begin') intH.begin.slice().forEach(fn => fn({ __godotcsxSource: 'unit-test' }));
+      else if (step === 'end') intH.end.slice().forEach(fn => fn({ __godotcsxSource: 'unit-test' }));
+      else if (step === 'pause') lastResult = h.pauseHostAudio('csharp-hud-zone', 2);
+      else if (step === 'play') lastResult = h.playHostAudio('csharp-hud-zone', 3);
+      else if (step === 'stop') lastResult = h.stopHostAudio('csharp-hud-zone', 4);
+      else if (step === 'destroy') lastResult = h.destroyHostAudio('csharp-hud-zone', 5);
+      else if (step === 'cb_play') cbs.onPlay.slice().forEach(fn => fn());
+      else if (step === 'cb_pause') cbs.onPause.slice().forEach(fn => fn());
+      else if (step === 'cb_timeupdate') cbs.onTimeUpdate.slice().forEach(fn => fn());
+      else throw new Error(`Unknown R3 trace step: ${step}`);
+    }
+    return {
+      host: h,
+      state: h.hostAudioState,
+      playing,
+      playCount,
+      pauseCount,
+      stopCount,
+      destroyCount,
+      activeInstances: h._activeHostAudioCount(),
+      lastResult,
+      logs,
+    };
+  }
+
+  // All 12 lifecycle overlap / duplicate / user-intent / stale-callback sequences from R3 review:
+  for (const [steps, expectPlaying, expectState] of [
+    [['hide', 'show'], true, 'playing'],
+    [['begin', 'end'], true, 'playing'],
+    [['hide', 'begin', 'show', 'end'], true, 'playing'],
+    [['begin', 'hide', 'end', 'show'], true, 'playing'],
+    [['hide', 'begin', 'end', 'show'], true, 'playing'],
+    [['begin', 'hide', 'show', 'end'], true, 'playing'],
+    [['begin', 'begin', 'end'], true, 'playing'],
+    [['begin', 'pause', 'end'], false, 'paused'],
+    [['begin', 'play', 'end'], true, 'playing'],
+    [['stop', 'hide', 'show'], false, 'stopped'],
+    [['stop', 'cb_play', 'hide', 'show'], false, 'stopped'],
+    [['pause', 'play', 'cb_pause', 'hide', 'show'], true, 'playing'],
+  ]) {
+    const r = runR3Trace(steps);
+    assert.equal(r.playing, expectPlaying, `R3 trace [${steps.join(' ')}]: playing=${r.playing} != ${expectPlaying}`);
+    assert.equal(r.state, expectState, `R3 trace [${steps.join(' ')}]: state=${r.state} != ${expectState}`);
+  }
+  // Never play while still hidden after interruption ends!
+  const midHide = runR3Trace(['hide', 'begin', 'end']);
+  assert.equal(midHide.playing, false, 'Audio must NOT resume in background when interruption ends while still hidden');
+  assert.equal(midHide.state, 'paused_by_hide');
+  // Never play while still interrupted after returning to foreground!
+  const midInt = runR3Trace(['begin', 'hide', 'show']);
+  assert.equal(midInt.playing, false, 'Audio must NOT resume when show occurs while interruption is still active');
+  assert.equal(midInt.state, 'paused_by_interruption');
+  // Throwing & missing pause / stop / destroy MUST return ok:false and never fake active_instances=0 on failed destroy!
+  for (const [method, failType] of [['pause', 'throw'], ['stop', 'throw'], ['destroy', 'throw'], ['pause', 'missing'], ['stop', 'missing'], ['destroy', 'missing']]) {
+    const r = runR3Trace([method], failType === 'throw' ? { failMethod: method } : { missingMethod: method });
+    assert.equal(r.lastResult.ok, false, `R3 fault ${failType}_${method} must return ok:false`);
+    if (method === 'destroy') {
+      assert.equal(r.state, 'destroy_failed');
+      assert(r.activeInstances >= 1, `R3 fault ${failType}_destroy must keep active_instances>=1`);
+    } else {
+      assert.equal(r.state, 'error');
+    }
+  }
+
+  // Same-context stale async rejection MUST NOT corrupt subsequent valid play!
+  let rejectFirstPlay = null;
+  let playAttempt = 0;
+  const staleRejCbs = { onPlay: [], onPause: [], onStop: [], onEnded: [], onTimeUpdate: [], onError: [], onCanplay: [] };
+  const staleRejCtx = {
+    src: '', autoplay: false, loop: false, obeyMuteSwitch: true, currentTime: 0, duration: 0.6,
+    play() {
+      playAttempt++;
+      if (playAttempt === 1) {
+        return new Promise((_, reject) => { rejectFirstPlay = reject; });
+      }
+      staleRejCbs.onPlay.forEach(fn => fn());
+      return Promise.resolve();
+    },
+    pause() {}, stop() {}, seek() {}, destroy() {},
+  };
+  for (const [onN, offN] of [['onCanplay', 'offCanplay'], ['onPlay', 'offPlay'], ['onPause', 'offPause'], ['onStop', 'offStop'], ['onEnded', 'offEnded'], ['onTimeUpdate', 'offTimeUpdate'], ['onError', 'offError']]) {
+    staleRejCtx[onN] = fn => staleRejCbs[onN].push(fn);
+    staleRejCtx[offN] = fn => { staleRejCbs[onN] = staleRejCbs[onN].filter(f => f !== fn); };
+  }
+  const staleRejHost = new Stage0MiniGameHost({
+    wx: {
+      ...touchLifecycleApi,
+      getFileSystemManager: () => ({ accessSync() {}, readFile({ success }) { success({ data: new Uint8Array([1]).buffer }); } }),
+      createInnerAudioContext: () => staleRejCtx,
+    },
+    WXWebAssembly: wasm,
+    WebAssembly,
+  });
+  staleRejHost.configureGlobals();
+  staleRejHost.handleWxTouch('touchstart', { changedTouches: [{ identifier: 1, x: 50, y: 50 }] }, 'unit-test');
+  staleRejHost.handleWxTouch('touchend', { changedTouches: [{ identifier: 1, x: 50, y: 50 }] }, 'unit-test');
+  staleRejHost.playHostAudio('csharp-touch-start', 1); // op 1 (will reject late)
+  staleRejHost.playHostAudio('csharp-touch-start', 2); // op 2 (retriggers before op 1 cb_play -> firstTrigger becomes ambiguous_retriggered!)
+  assert.equal(staleRejHost.hostAudioFirstTrigger.status, 'ambiguous_retriggered', 'R4: retrigger before first cb_play must mark firstTrigger=ambiguous_retriggered');
+  assert.equal(staleRejHost.hostAudioFirstTriggerLatencyMs, null, 'R4: ambiguous retrigger must NOT fabricate firstTriggerLatencyMs');
+  assert(staleRejHost.hostAudioLastRetriggerLatencyMs !== null && staleRejHost.hostAudioLastRetriggerLatencyMs >= 0, 'R4: separate retrigger latency recorded independently');
+  rejectFirstPlay(new Error('late rejection from op 1'));
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(staleRejHost.hostAudioState, 'playing', 'Stale rejection from superseded op 1 must NOT corrupt active op 2 playing state');
+  assert.equal(staleRejHost.hostAudioStats.staleRejectionsIgnored, 1);
+
+  // --- STAGE1-011 R10: Host-scoped Interruption Across Destroy/Recreate & Bounded Reuse on Failed Destroy ---
+  function runR10Scenario(events, { failDestroy = false } = {}) {
+    const hooks = { begin: new Set(), end: new Set() };
+    let plays = 0;
+    let created = 0;
+    const api = {
+      createCanvas() { return {}; },
+      loadSubpackage() {},
+      getFileSystemManager() { return { accessSync() {}, readFile({ success }) { success({ data: new Uint8Array([1]).buffer }); } }; },
+      createInnerAudioContext() {
+        created++;
+        return {
+          play() { plays++; },
+          pause() {},
+          stop() {},
+          seek() {},
+          destroy() { if (failDestroy) throw new Error('test-destroy'); },
+        };
+      },
+      onAudioInterruptionBegin: fn => hooks.begin.add(fn),
+      onAudioInterruptionEnd: fn => hooks.end.add(fn),
+      offAudioInterruptionBegin: fn => hooks.begin.delete(fn),
+      offAudioInterruptionEnd: fn => hooks.end.delete(fn),
+    };
+    const h = new Stage0MiniGameHost({ wx: api, WXWebAssembly: WebAssembly, WebAssembly });
+    h.log = () => {};
+    h.handleWxTouch('touchstart', { changedTouches: [{ identifier: 1, x: 40, y: 40 }] }, 'unit-test');
+    h.handleWxTouch('touchend', { changedTouches: [{ identifier: 1, x: 40, y: 40 }] }, 'unit-test');
+    const trace = [];
+    for (const event of events) {
+      let res;
+      if (hooks[event]) {
+        for (const fn of [...hooks[event]]) fn({});
+      } else {
+        res = h[`${event}HostAudio`]('unit-test');
+      }
+      trace.push({
+        event,
+        plays,
+        created,
+        status: res?.code,
+        interrupted: h.hostAudioInterrupted,
+        active: h._activeHostAudioCount(),
+        endHandlers: hooks.end.size,
+        state: h.hostAudioState,
+      });
+    }
+    return trace;
+  }
+
+  // R10-1: destroyDuringInterruption (play -> begin -> destroy -> end -> play -> play)
+  const r10Gap = runR10Scenario(['play', 'begin', 'destroy', 'end', 'play', 'play']);
+  assert.equal(r10Gap[2].status, 5);
+  assert.equal(r10Gap[2].active, 0);
+  assert.equal(r10Gap[2].endHandlers, 1, 'R10: destroy during interruption must keep interruptionEnd listener bound');
+  assert.equal(r10Gap[3].interrupted, false, 'R10: interruptionEnd after destroy must clear hostAudioInterrupted');
+  assert.equal(r10Gap[4].status, 1, 'R10: first play after destroy+end must succeed (not -6)');
+  assert.equal(r10Gap[4].plays, 2, 'R10: ctx.play() must actually execute after interruption ends');
+  assert.equal(r10Gap[5].status, 1);
+  assert.equal(r10Gap[5].plays, 3);
+  assert.equal(r10Gap[5].created, 2);
+  assert.equal(r10Gap[5].active, 1);
+
+  // R10-2: recreateBeforeEnd (play -> begin -> destroy -> play -> end)
+  const r10Recreate = runR10Scenario(['play', 'begin', 'destroy', 'play', 'end']);
+  assert.equal(r10Recreate[2].endHandlers, 1);
+  assert.equal(r10Recreate[3].status, -6, 'R10: play while still interrupted must defer (-6)');
+  assert.equal(r10Recreate[3].plays, 1);
+  assert.equal(r10Recreate[4].interrupted, false);
+  assert.equal(r10Recreate[4].plays, 2, 'R10: interruptionEnd resumes deferred play cleanly');
+  assert.equal(r10Recreate[4].state, 'playing');
+
+  // R10-3: failedDestroy (play -> destroy(throw) -> play -> destroy(throw) -> play)
+  const r10Failed = runR10Scenario(['play', 'destroy', 'play', 'destroy', 'play'], { failDestroy: true });
+  assert.equal(r10Failed[1].status, -9);
+  assert.equal(r10Failed[1].state, 'destroy_failed');
+  assert.equal(r10Failed[1].endHandlers, 1, 'R10: failed destroy must NOT lose interruptionEnd listener');
+  assert.equal(r10Failed[1].active, 1);
+  assert.equal(r10Failed[2].status, 1, 'R10: subsequent play reuses un-destroyed context');
+  assert.equal(r10Failed[2].created, 1, 'R10: failed destroy must not leak unbounded new contexts');
+  assert.equal(r10Failed[2].active, 1);
+  assert.equal(r10Failed[3].status, -9);
+  assert.equal(r10Failed[3].endHandlers, 1);
+  assert.equal(r10Failed[4].status, 1);
+  assert.equal(r10Failed[4].plays, 3);
+  assert.equal(r10Failed[4].created, 1, 'R10: repeated failed destroys keep created=1 and active=1');
+  assert.equal(r10Failed[4].active, 1);
+
+  // R10-4: earlyInterruption before first load (begin -> play -> end)
+  const r10Early = runR10Scenario(['begin', 'play', 'end']);
+  assert.equal(r10Early[0].interrupted, true);
+  assert.equal(r10Early[1].status, -6);
+  assert.equal(r10Early[1].plays, 0);
+  assert.equal(r10Early[2].interrupted, false);
+  assert.equal(r10Early[2].plays, 1);
+  assert.equal(r10Early[2].state, 'playing');
+
+  console.log('PASS: mini-game host boots the Godot module, reads the PCK, enforces CSPRNG entropy, adapts touch input, manages independent WeChat audio lifecycle (including R3 overlaps/faults/stale callbacks, R4 isolated first-trigger timing, and R10 host-scoped interruption/failed-destroy reuse), and handles getter-only canvas and non-configurable host globals.');
 }
 
 main().catch(error => {

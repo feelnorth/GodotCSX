@@ -136,6 +136,26 @@ function makeValidRealDevToolsLog(preflight, overrides = {}) {
   const variant = preflight.variant;
   const runtimeVariant = variant === 'interpreter' ? 'INTERPRETER' : 'AOT';
   const lines = [];
+  const targetEnv = overrides.targetEnvironment || 'wechat-devtools';
+  const plat = overrides.platform !== undefined
+    ? overrides.platform
+    : (targetEnv === 'android-device' ? 'android' : (targetEnv.startsWith('ios-') ? 'ios' : 'devtools'));
+  const baseLib = overrides.baseLibVersion || '3.7.0';
+  if (preflight.runtimePayloadFingerprint) {
+    lines.push(`GODOTCSX_PACKAGE_IDENTITY=${JSON.stringify({
+      schema: 1,
+      sessionId: `sess-009-${crypto.randomBytes(6).toString('hex')}`,
+      runtimePayloadFingerprint: preflight.runtimePayloadFingerprint,
+      wasmDecompressedSha256: preflight.hashes.wasmDecompressedSha256,
+      pckSha256: preflight.hashes.pckSha256,
+      audioAssetSha256: preflight.audioAsset?.present ? preflight.audioAsset.sha256 : null,
+      variant,
+      moduleProfile: preflight.moduleProfile,
+      platform: plat,
+      sdkVersion: baseLib,
+      bootedAt: new Date(Date.now() + 30_000).toISOString(),
+    })}`);
+  }
   for (const m of REAL_MINIGAME_HOST_MARKERS) lines.push(m);
   for (const m of getRequiredStage1Markers(variant)) {
     if (m === 'GODOTCSX_CHECK_HOT_RELOAD=PASS') lines.push('GODOTCSX_CHECK_HOT_RELOAD=PASS result=42');

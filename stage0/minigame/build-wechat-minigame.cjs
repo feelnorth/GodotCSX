@@ -70,6 +70,8 @@ function parseArgs(argv) {
     aotStrip: false,
     buildManifestPath: null,
     noBuildManifest: false,
+    audioFilePath: null,
+    noAudioCue: false,
     maxMainPackageMB: 4.0,
     maxGodotSubpackageMB: 5.0,
     maxTotalPackageMB: 30.0,
@@ -82,6 +84,10 @@ function parseArgs(argv) {
       options.noBuildManifest = true;
     } else if (arg === '--build-manifest') {
       options.buildManifestPath = argv[++i];
+    } else if (arg === '--audio-file') {
+      options.audioFilePath = argv[++i];
+    } else if (arg === '--no-audio-cue') {
+      options.noAudioCue = true;
     } else if (arg === '--max-main-mb') {
       options.maxMainPackageMB = Number(argv[++i]);
     } else if (arg === '--max-godot-subpackage-mb') {
@@ -276,6 +282,40 @@ function buildWeChatMiniGamePackage(sourceDirArg, packageDirArg, options = {}) {
   }
   fs.writeFileSync(path.join(packageDirectory, 'code/godot.runtime.js'), runtime);
 
+  // Bundle self-authored non-music test audio cue (or explicitly supplied local audio file) in main package assets/.
+  let audioAsset = {
+    present: false,
+    path: 'assets/stage1-test-cue.wav',
+    sourceKind: 'missing',
+    rawBytes: 0,
+    rawMB: 0,
+    sha256: null,
+  };
+  if (!options.noAudioCue) {
+    const defaultCuePath = path.join(__dirname, 'assets', 'stage1-test-cue.wav');
+    const chosenAudioSource = options.audioFilePath ? path.resolve(options.audioFilePath) : defaultCuePath;
+    if (options.audioFilePath && (!fs.existsSync(chosenAudioSource) || !fs.statSync(chosenAudioSource).isFile())) {
+      fs.rmSync(packageDirectory, { recursive: true, force: true });
+      throw new Error(`Requested local --audio-file not found: ${chosenAudioSource}`);
+    }
+    if (fs.existsSync(chosenAudioSource) && fs.statSync(chosenAudioSource).isFile()) {
+      const ext = path.extname(chosenAudioSource).toLowerCase() || '.wav';
+      const relAudioPath = `assets/stage1-test-cue${ext}`;
+      const dstAudioPath = path.join(packageDirectory, ...relAudioPath.split('/'));
+      fs.mkdirSync(path.dirname(dstAudioPath), { recursive: true });
+      fs.copyFileSync(chosenAudioSource, dstAudioPath);
+      const audioBytes = fs.readFileSync(dstAudioPath);
+      audioAsset = {
+        present: true,
+        path: relAudioPath,
+        sourceKind: options.audioFilePath ? 'custom-local-file' : 'self-authored-pcm-wav',
+        rawBytes: audioBytes.length,
+        rawMB: toMB(audioBytes.length),
+        sha256: sha256(audioBytes),
+      };
+    }
+  }
+
   const projectConfigPath = path.join(packageDirectory, 'project.config.json');
   const projectConfig = JSON.parse(fs.readFileSync(projectConfigPath, 'utf8'));
   projectConfig.appid = appId;
@@ -284,6 +324,7 @@ function buildWeChatMiniGamePackage(sourceDirArg, packageDirArg, options = {}) {
   };
   fs.writeFileSync(projectConfigPath, `${JSON.stringify(projectConfig, null, 2)}\n`);
 
+  const generatedAt = new Date().toISOString();
   const excludedPackageFiles = new Set(['package-manifest.json', 'README.md', 'chrome-host.raw.json', 'chrome-minigame.raw.json']);
   const sourceFileNames = hasRuntimeJsInput ? [...requiredInputs, 'godot.runtime.js'] : [...requiredInputs];
   const sourceFiles = sourceFileNames.map(name => {
@@ -296,28 +337,58 @@ function buildWeChatMiniGamePackage(sourceDirArg, packageDirArg, options = {}) {
     };
   });
 
-  const packageFiles = [];
-  function enumerate(directory) {
-    for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
-      const file = path.join(directory, entry.name);
-      if (entry.isDirectory()) {
-        enumerate(file);
-      } else {
-        const rel = path.relative(packageDirectory, file).split(path.sep).join('/');
-        if (!excludedPackageFiles.has(rel)) {
-          const bytes = fs.readFileSync(file);
-          packageFiles.push({
-            path: rel,
-            rawBytes: bytes.length,
-            rawMB: toMB(bytes.length),
-            sha256: sha256(bytes),
-          });
+  function collectPackageFiles(extraExcluded = new Set()) {
+    const collected = [];
+    function enumerate(directory) {
+      for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+        const file = path.join(directory, entry.name);
+        if (entry.isDirectory()) {
+          enumerate(file);
+        } else {
+          const rel = path.relative(packageDirectory, file).split(path.sep).join('/');
+          if (!excludedPackageFiles.has(rel) && !extraExcluded.has(rel)) {
+            const bytes = fs.readFileSync(file);
+            collected.push({
+              path: rel,
+              rawBytes: bytes.length,
+              rawMB: toMB(bytes.length),
+              sha256: sha256(bytes),
+            });
+          }
         }
       }
     }
+    enumerate(packageDirectory);
+    collected.sort((a, b) => a.path.localeCompare(b.path));
+    return collected;
   }
-  enumerate(packageDirectory);
-  packageFiles.sort((a, b) => a.path.localeCompare(b.path));
+
+  // Embed deterministic runtime package identity module (code/package-identity.js) binding the exact payload
+  // fingerprint, WASM/PCK/audio SHA-256, variant, moduleProfile, and build creation timestamp (never volatile
+  // packaging wall-clock time) so repackaging identical inputs remains 100% deterministic while raw console/vConsole
+  // exports carry verifiable package provenance without manual editing (R1).
+  const payloadFilesBeforeIdentity = collectPackageFiles(new Set(['code/package-identity.js']));
+  const runtimePayloadFingerprint = sha256(
+    Buffer.from(payloadFilesBeforeIdentity.map(item => `${item.path}:${item.rawBytes}:${item.sha256.toLowerCase()}`).join('\n'), 'utf8')
+  );
+  const packageIdentityPayload = {
+    schema: 1,
+    buildCreatedAt: (buildManifest && buildManifest.createdAt) || null,
+    variant,
+    moduleProfile,
+    runtimePayloadFingerprint,
+    wasmDecompressedSha256: decompressedWasmSha,
+    pckSha256: sha256(rawPckBytes),
+    audioAssetPath: audioAsset.present ? audioAsset.path : null,
+    audioAssetSha256: audioAsset.present ? audioAsset.sha256 : null,
+  };
+  fs.writeFileSync(
+    path.join(packageDirectory, 'code/package-identity.js'),
+    `'use strict';\nconst PACKAGE_IDENTITY = ${JSON.stringify(packageIdentityPayload)};\nif (typeof module === 'object' && module.exports) { module.exports = PACKAGE_IDENTITY; } else { globalThis.__GODOTCSX_PACKAGE_IDENTITY__ = PACKAGE_IDENTITY; }\n`,
+    'utf8'
+  );
+
+  const packageFiles = collectPackageFiles();
   const packageFingerprint = sha256(
     Buffer.from(packageFiles.map(item => `${item.path}:${item.rawBytes}:${item.sha256.toLowerCase()}`).join('\n'), 'utf8')
   );
@@ -351,13 +422,14 @@ function buildWeChatMiniGamePackage(sourceDirArg, packageDirArg, options = {}) {
 
   const manifest = {
     unitStandard: 'MB (1 MB = 1,048,576 bytes)',
-    generatedAt: new Date().toISOString(),
+    generatedAt,
     variant,
     moduleProfile,
     aotStrip,
     miniGameHost: buildManifest ? Boolean(buildManifest.miniGameHost) : true,
     buildManifest: buildManifestFile ? path.relative(workspace, buildManifestFile).split(path.sep).join('/') : null,
     packageFingerprint,
+    runtimePayloadFingerprint,
     wasmDecompressedSha256: decompressedWasmSha,
     wasmDecompressedMatchesRaw: true,
     sourceFiles,
@@ -392,6 +464,7 @@ function buildWeChatMiniGamePackage(sourceDirArg, packageDirArg, options = {}) {
       pckSha256: sha256(rawPckBytes),
     },
     measurementExcludes: [...excludedPackageFiles, 'IDE-generated files'],
+    audioAsset,
     systemRandomSource: 'wx.getRandomValues | wx.getUserCryptoManager().getRandomValues | native crypto.getRandomValues',
     graphicsCanvas: 'wx.createCanvas() / WebGL2 context',
     validation: { chrome: 'pending', wechatDeveloperTools: 'pending', iosDevice: 'pending', androidDevice: 'pending' },

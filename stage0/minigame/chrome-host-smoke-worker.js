@@ -28,7 +28,11 @@ const wxListeners = {
   hide: [],
   show: [],
   resize: [],
+  audioInterruptionBegin: [],
+  audioInterruptionEnd: [],
 };
+const mockAudioContexts = [];
+let cueAssetVerified = false;
 const FATAL_PATTERN = /GODOTCSX_\S*=FAIL|Unsupported Mono import|RuntimeError:|out of sync/;
 
 for (const level of ['log', 'warn', 'error']) {
@@ -57,7 +61,7 @@ onmessage = async ({ data }) => {
   const aotStrip = Boolean(data.aotStrip);
   const route = String(data.route || (aotStrip ? 'net10-aot-strip-eh-js' : 'net10-aot-eh-js'));
   const timeoutMs = Math.max(5000, Number(data.timeoutMs || 60000));
-  const requestedHostProfile = ['auto', 'legacy-009', 'stage1-010'].includes(data.hostProfile) ? data.hostProfile : 'auto';
+  const requestedHostProfile = ['auto', 'legacy-009', 'stage1-010', 'stage1-011'].includes(data.hostProfile) ? data.hostProfile : 'auto';
   const runtimeVariant = /(?:^|-)aot(?:-|$)/.test(route) ? 'AOT' : 'INTERPRETER';
 
   report.route = route;
@@ -81,6 +85,12 @@ onmessage = async ({ data }) => {
     },
     getFileSystemManager() {
       return {
+        accessSync(filePath) {
+          if (filePath === 'assets/stage1-test-cue.wav' && cueAssetVerified) return;
+          const err = new Error(`accessSync:fail no such file or directory ${filePath}`);
+          err.errMsg = err.message;
+          throw err;
+        },
         readFile({ filePath, success, fail }) {
           fetch(`/__stage0/mini-game-pack?path=${encodeURIComponent(filePath)}`)
             .then(response => {
@@ -92,6 +102,81 @@ onmessage = async ({ data }) => {
         },
       };
     },
+    createInnerAudioContext() {
+      const listeners = {
+        onCanplay: [],
+        onPlay: [],
+        onPause: [],
+        onStop: [],
+        onEnded: [],
+        onTimeUpdate: [],
+        onError: [],
+      };
+      const savedCallbacks = [];
+      const ctx = {
+        id: mockAudioContexts.length + 1,
+        src: '',
+        autoplay: false,
+        loop: false,
+        obeyMuteSwitch: true,
+        currentTime: 0,
+        duration: 0.6,
+        destroyed: false,
+        listeners,
+        savedCallbacks,
+        play() {
+          if (ctx.destroyed) return;
+          setTimeout(() => {
+            if (ctx.destroyed) return;
+            for (const fn of listeners.onCanplay.slice()) fn();
+            for (const fn of listeners.onPlay.slice()) fn();
+          }, 6);
+          setTimeout(() => {
+            if (ctx.destroyed) return;
+            ctx.currentTime = 0.25;
+            for (const fn of listeners.onTimeUpdate.slice()) fn();
+          }, 18);
+        },
+        pause() {
+          if (ctx.destroyed) return;
+          for (const fn of listeners.onPause.slice()) fn();
+        },
+        stop() {
+          if (ctx.destroyed) return;
+          ctx.currentTime = 0;
+          for (const fn of listeners.onStop.slice()) fn();
+        },
+        seek(pos) {
+          ctx.currentTime = Number(pos) || 0;
+        },
+        destroy() {
+          ctx.destroyed = true;
+        },
+      };
+      for (const [onName, offName] of [
+        ['onCanplay', 'offCanplay'],
+        ['onPlay', 'offPlay'],
+        ['onPause', 'offPause'],
+        ['onStop', 'offStop'],
+        ['onEnded', 'offEnded'],
+        ['onTimeUpdate', 'offTimeUpdate'],
+        ['onError', 'offError'],
+      ]) {
+        ctx[onName] = fn => {
+          listeners[onName].push(fn);
+          savedCallbacks.push({ name: onName, fn });
+        };
+        ctx[offName] = fn => {
+          listeners[onName] = listeners[onName].filter(f => f !== fn);
+        };
+      }
+      mockAudioContexts.push(ctx);
+      return ctx;
+    },
+    onAudioInterruptionBegin(callback) { wxListeners.audioInterruptionBegin.push(callback); },
+    offAudioInterruptionBegin(callback) { wxListeners.audioInterruptionBegin = wxListeners.audioInterruptionBegin.filter(fn => fn !== callback); },
+    onAudioInterruptionEnd(callback) { wxListeners.audioInterruptionEnd.push(callback); },
+    offAudioInterruptionEnd(callback) { wxListeners.audioInterruptionEnd = wxListeners.audioInterruptionEnd.filter(fn => fn !== callback); },
     onTouchStart(callback) { registeredTouchStart = callback; wxListeners.touchstart.push(callback); },
     offTouchStart(callback) {
       if (registeredTouchStart === callback) registeredTouchStart = undefined;
@@ -150,12 +235,18 @@ onmessage = async ({ data }) => {
   const hostSupportsStage1010 = (host.activeTouches instanceof Map)
     && typeof host.handleWxTouch === 'function'
     && typeof host.handleWxHide === 'function';
+  const hostSupportsStage1011 = hostSupportsStage1010
+    && typeof host.playHostAudio === 'function'
+    && typeof host.destroyHostAudio === 'function';
   const effectiveHostProfile = requestedHostProfile === 'legacy-009'
     ? 'legacy-009'
     : (requestedHostProfile === 'stage1-010'
       ? 'stage1-010'
-      : (hostSupportsStage1010 ? 'stage1-010' : 'legacy-009'));
+      : (requestedHostProfile === 'stage1-011'
+        ? 'stage1-011'
+        : (hostSupportsStage1011 ? 'stage1-011' : (hostSupportsStage1010 ? 'stage1-010' : 'legacy-009'))));
   report.hostSupportsStage1010 = hostSupportsStage1010;
+  report.hostSupportsStage1011 = hostSupportsStage1011;
   report.effectiveHostProfile = effectiveHostProfile;
 
   const scriptMarkers = [
@@ -232,6 +323,28 @@ onmessage = async ({ data }) => {
     if (requestedHostProfile === 'stage1-010' && !hostSupportsStage1010) {
       throw new Error('Requested hostProfile=stage1-010, but packaged code/runtime.js does not expose STAGE1-010 activeTouches/handleWxTouch/handleWxHide.');
     }
+    if (requestedHostProfile === 'stage1-011' && !hostSupportsStage1011) {
+      throw new Error('Requested hostProfile=stage1-011, but packaged code/runtime.js does not expose STAGE1-011 playHostAudio/destroyHostAudio.');
+    }
+    if (effectiveHostProfile === 'stage1-011') {
+      const cueResp = await fetch('assets/stage1-test-cue.wav');
+      if (cueResp.ok) {
+        const cueBytes = new Uint8Array(await cueResp.arrayBuffer());
+        cueAssetVerified = cueBytes.length > 44
+          && cueBytes[0] === 0x52 && cueBytes[1] === 0x49 && cueBytes[2] === 0x46 && cueBytes[3] === 0x46;
+      }
+      if (!cueAssetVerified) {
+        throw new Error('STAGE1-011 mini-game package missing valid assets/stage1-test-cue.wav');
+      }
+      const idResp = await fetch('code/package-identity.js');
+      if (idResp.ok) {
+        const idSrc = await idResp.text();
+        const idMatch = idSrc.match(/const PACKAGE_IDENTITY = (\{[^\n]+\});/);
+        if (idMatch) {
+          host.packageIdentity = JSON.parse(idMatch[1]);
+        }
+      }
+    }
     await host.boot();
     report.checks.engineStarted = Boolean(host.module);
     report.checks.subpackageGodot = hasMarker('GODOTCSX_SUBPACKAGE_GODOT=PASS');
@@ -244,7 +357,7 @@ onmessage = async ({ data }) => {
     globalThis.crypto.getRandomValues(random);
     report.checks.randomValuesFromPlatform = random.some(value => value !== 0);
 
-    if (effectiveHostProfile !== 'stage1-010') {
+    if (effectiveHostProfile !== 'stage1-010' && effectiveHostProfile !== 'stage1-011') {
       const touches = [];
       const onTouch = event => touches.push(event.changedTouches?.[0]);
       host.addListener(host.canvas, 'touchstart', onTouch);
@@ -286,9 +399,9 @@ onmessage = async ({ data }) => {
       await new Promise(resolve => setTimeout(resolve, 50));
     }
 
-    // STAGE1-010: Only drive and enforce 010 batched touch + cancel + 3-cycle resume + startup timeline
-    // when running under effectiveHostProfile === 'stage1-010' (keeps legacy 009 packages backward compatible!).
-    if (effectiveHostProfile === 'stage1-010') {
+    // STAGE1-010 / STAGE1-011: Drive batched touch + cancel + 3-cycle resume + startup timeline (and STAGE1-011 audio lifecycle)
+    // while keeping legacy-009 and archived stage1-010 packages 100% backward compatible!
+    if (effectiveHostProfile === 'stage1-010' || effectiveHostProfile === 'stage1-011') {
       const emitWx = (channel, payload) => {
         for (const cb of (wxListeners[channel] || []).slice()) {
           cb(Object.assign({ __godotcsxSource: 'chrome-worker-simulation' }, payload));
@@ -299,7 +412,17 @@ onmessage = async ({ data }) => {
           await new Promise(resolve => nativeRequestAnimationFrame(resolve));
         }
       };
+      const waitMs = ms => new Promise(resolve => setTimeout(resolve, ms));
+      const tapZone = async (id, x, y) => {
+        emitWx('touchstart', { changedTouches: [{ identifier: id, x, y }] });
+        await waitFrames(1);
+        emitWx('touchend', { changedTouches: [{ identifier: id, x, y }] });
+      };
       if (report.fatalEvents.length === 0 && hasMarker('GODOTCSX_CHECK_SUBSCENE_QUEUE_FREE=PASS')) {
+        if (effectiveHostProfile === 'stage1-011') {
+          // Verify pre-gesture audio trigger is blocked before any touchstart unlocks user gesture.
+          host.playHostAudio('chrome-worker-simulation', 0);
+        }
         // Basic coordinate adaptation probe after scene scripts are ready so host -> Godot -> C# stays 1-to-1.
         const touches = [];
         const onTouch = event => touches.push(event.changedTouches?.[0]);
@@ -313,6 +436,13 @@ onmessage = async ({ data }) => {
           && touches[0].clientY === 41
           && host.activeTouches.size === 0;
         console.log(`GODOTCSX_MINIGAME_TOUCH=${report.checks.touchCoordinatesAdapted ? 'PASS' : 'FAIL'}`);
+        if (effectiveHostProfile === 'stage1-011') {
+          const cbDeadline = performance.now() + 800;
+          while (performance.now() < cbDeadline && !hasMarker('action=cb_play ')) {
+            await waitMs(15);
+          }
+          await waitMs(25);
+        }
         await waitFrames(1);
 
         // Simultaneous batched two-finger start -> partial release -> move -> explicit platform touchcancel
@@ -326,9 +456,27 @@ onmessage = async ({ data }) => {
         await waitFrames(2);
 
         // 3 consecutive hide/show cycles: Cycle 1 holds two batched fingers across wx.onHide; Cycles 2-3 hold one finger;
-        // every cycle verifies cancel cleanup -> show -> post-resume frames -> post-resume tap!
+        // in stage1-011, Cycle 3 holds on STOP zone to verify hide/show while stopped + destroy/late-callback/reload cleanup!
         for (let cycle = 1; cycle <= 3; cycle++) {
-          if (cycle === 1) {
+          if (effectiveHostProfile === 'stage1-011' && cycle === 3) {
+            await tapZone(301, 30, 12);
+            await waitMs(35);
+            emitWx('audioInterruptionBegin', { cycle: 1 });
+            await waitFrames(1);
+            emitWx('audioInterruptionEnd', { cycle: 1 });
+            await waitMs(35);
+            await tapZone(302, 90, 12);
+            await waitFrames(1);
+            await tapZone(303, 30, 12);
+            await waitMs(35);
+            await tapZone(304, 150, 12);
+            await waitFrames(1);
+            emitWx('audioInterruptionBegin', { cycle: 2 });
+            await waitFrames(1);
+            emitWx('audioInterruptionEnd', { cycle: 2 });
+            await waitFrames(1);
+            emitWx('touchstart', { changedTouches: [{ identifier: 103, x: 150, y: 12 }] });
+          } else if (cycle === 1) {
             emitWx('touchstart', { changedTouches: [{ identifier: 101, x: 40, y: 30 }, { identifier: 102, x: 100, y: 70 }] });
           } else {
             emitWx('touchstart', { changedTouches: [{ identifier: 100 + cycle, x: 40 * cycle, y: 30 * cycle }] });
@@ -338,10 +486,29 @@ onmessage = async ({ data }) => {
           await waitFrames(2);
           emitWx('show', { scene: 1001, cycle });
           await waitFrames(5);
-          emitWx('touchstart', { changedTouches: [{ identifier: 200 + cycle, x: 90 + 10 * cycle, y: 70 + 10 * cycle }] });
-          emitWx('touchmove', { changedTouches: [{ identifier: 200 + cycle, x: 105 + 10 * cycle, y: 80 + 10 * cycle }] });
-          emitWx('touchend', { changedTouches: [{ identifier: 200 + cycle, x: 105 + 10 * cycle, y: 80 + 10 * cycle }] });
-          await waitFrames(2);
+          if (effectiveHostProfile === 'stage1-011' && cycle === 3) {
+            const ctxBeforeDestroy = mockAudioContexts[mockAudioContexts.length - 1];
+            await tapZone(203, 210, 12);
+            await waitFrames(1);
+            // Fire late stale callback on destroyed mock context to prove post-destroy guard in live WASM Worker!
+            if (ctxBeforeDestroy) {
+              for (const saved of ctxBeforeDestroy.savedCallbacks.filter(s => s.name === 'onPlay')) {
+                saved.fn();
+              }
+            }
+            await tapZone(305, 30, 12);
+            await waitMs(40);
+            await tapZone(306, 150, 12);
+            await waitFrames(1);
+            await tapZone(307, 210, 12);
+            await waitFrames(2);
+          } else {
+            emitWx('touchstart', { changedTouches: [{ identifier: 200 + cycle, x: 90 + 10 * cycle, y: 70 + 10 * cycle }] });
+            emitWx('touchmove', { changedTouches: [{ identifier: 200 + cycle, x: 105 + 10 * cycle, y: 80 + 10 * cycle }] });
+            emitWx('touchend', { changedTouches: [{ identifier: 200 + cycle, x: 105 + 10 * cycle, y: 80 + 10 * cycle }] });
+            await waitMs(effectiveHostProfile === 'stage1-011' ? 35 : 0);
+            await waitFrames(2);
+          }
         }
         sampleWorkerMemory();
       }
@@ -368,6 +535,23 @@ onmessage = async ({ data }) => {
       const audioLine = postSimMessages.find(v => v.startsWith('GODOTCSX_AUDIO_DRIVER='));
       report.audioDriver = audioLine ? (audioLine.match(/name=([^\s]+)/)?.[1] || null) : null;
       report.checks.startupTimelineRecorded = Boolean(report.startupTimeline && report.startupTimeline.milestonesMs && report.startupTimeline.milestonesMs.firstFrameMs != null);
+
+      if (effectiveHostProfile === 'stage1-011') {
+        const capsLine = postSimMessages.find(v => v.startsWith('GODOTCSX_AUDIO_CAPABILITIES='));
+        report.audioCapabilities = capsLine ? JSON.parse(capsLine.slice('GODOTCSX_AUDIO_CAPABILITIES='.length)) : null;
+        report.hostAudioFirstTriggerStatus = host.hostAudioFirstTrigger ? host.hostAudioFirstTrigger.status : null;
+        report.hostAudioFirstTriggerLatencyMs = host.hostAudioFirstTriggerLatencyMs;
+        report.hostAudioLastRetriggerLatencyMs = host.hostAudioLastRetriggerLatencyMs ?? null;
+        report.checks.hostAudioLifecycleSimulated = Boolean(report.audioCapabilities)
+          && postSimMessages.some(v => v.includes('GODOTCSX_CSHARP_AUDIO script=MyCSharpNode'))
+          && postSimMessages.some(v => v.includes('GODOTCSX_HOST_AUDIO ') && v.includes('reason=no_user_gesture'))
+          && postSimMessages.some(v => v.includes('GODOTCSX_HOST_AUDIO ') && v.includes('action=cb_play'))
+          && postSimMessages.some(v => v.includes('GODOTCSX_HOST_AUDIO ') && v.includes('overlap_prevented=true'))
+          && postSimMessages.some(v => v.includes('GODOTCSX_HOST_AUDIO ') && v.includes('action=show_resume') && v.includes('was_playing=true') && v.includes('resumed=true'))
+          && postSimMessages.some(v => v.includes('GODOTCSX_HOST_AUDIO ') && v.includes('action=show_resume') && v.includes('was_playing=false') && v.includes('resumed=false'))
+          && postSimMessages.some(v => v.includes('GODOTCSX_HOST_AUDIO ') && v.includes('action=late_callback_ignored'))
+          && host.hostAudioCtx === null;
+      }
     } else {
       const legacyMessages = getMessages();
       const audioLine = legacyMessages.find(v => v.startsWith('GODOTCSX_AUDIO_DRIVER='));
@@ -400,12 +584,13 @@ onmessage = async ({ data }) => {
       && report.supplementalMarkers.every(item => item.passed)
       && report.fatalEvents.length === 0;
 
-    const stage1010ChecksOk = effectiveHostProfile !== 'stage1-010' || (
+    const stage1010ChecksOk = (effectiveHostProfile !== 'stage1-010' && effectiveHostProfile !== 'stage1-011') || (
       report.checks.touchSceneChainSimulated
       && report.checks.batchedTouchAndCancelSimulated
       && report.checks.resumeLifecycleSimulated
       && report.checks.startupTimelineRecorded
     );
+    const stage1011ChecksOk = effectiveHostProfile !== 'stage1-011' || Boolean(report.checks.hostAudioLifecycleSimulated);
     const hostChecksOk = report.checks.engineStarted
       && report.checks.subpackageGodot
       && report.checks.subpackageAssets
@@ -415,6 +600,7 @@ onmessage = async ({ data }) => {
       && report.checks.randomValuesFromPlatform
       && report.checks.touchCoordinatesAdapted
       && stage1010ChecksOk
+      && stage1011ChecksOk
       && report.checks.hotReloadIsolation
       && report.checks.godotManagedChecks;
     report.checks.minigameHost = hostChecksOk;

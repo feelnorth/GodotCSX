@@ -22,7 +22,14 @@ const {
   verifyWeChatRuntimeLog,
 } = require('./wechat-devtools-lib.cjs');
 
-const DEFAULT_ACCEPTANCE = '.generated-checks/work-orders/stage1/stage1-010/implementation-02/acceptance.json';
+const {
+  assertOutputDoesNotCollideWithInputs,
+  importRawWeChatEvidence,
+  summarizeImportedEvidence,
+  HUMAN_ONLY_CONFIRMATION_ITEMS,
+} = require('./import-wechat-evidence.cjs');
+
+const DEFAULT_ACCEPTANCE = '.generated-checks/work-orders/stage1/stage1-011/implementation-03/acceptance.json';
 
 function parseArgs(argv) {
   const command = argv[0];
@@ -39,6 +46,8 @@ function parseArgs(argv) {
     appId: null,
     appIdConfig: null,
     logPath: null,
+    metaPath: null,
+    inputs: [],
     preflightPath: null,
     target: 'wechat-devtools',
     tryAuto: false,
@@ -58,7 +67,12 @@ function parseArgs(argv) {
     else if (a === '--cli-path' || a === '--devtools-path') opts.cliPath = argv[++i];
     else if (a === '--appid') opts.appId = argv[++i];
     else if (a === '--appid-config') opts.appIdConfig = argv[++i];
-    else if (a === '--log') opts.logPath = argv[++i];
+    else if (a === '--log' || a === '--raw') opts.logPath = argv[++i];
+    else if (a === '--meta') opts.metaPath = argv[++i];
+    else if (a === '--inputs') {
+      while (i + 1 < argv.length && !argv[i + 1].startsWith('--')) opts.inputs.push(argv[++i]);
+    }
+    else if (a === '--input') opts.inputs.push(argv[++i]);
     else if (a === '--preflight') opts.preflightPath = argv[++i];
     else if (a === '--target') opts.target = argv[++i];
     else if (a === '--try-auto') opts.tryAuto = true;
@@ -99,7 +113,7 @@ function resolvePreflight(opts) {
 
 function runLaunch(opts) {
   const runId = `devtools-${crypto.randomUUID()}`;
-  const outputDir = path.resolve(opts.outputDir || path.join(REPO_ROOT, '.generated-checks/work-orders/stage1/stage1-010/local-probe'));
+  const outputDir = path.resolve(opts.outputDir || path.join(REPO_ROOT, '.generated-checks/work-orders/stage1/stage1-011/local-probe'));
   fs.mkdirSync(outputDir, { recursive: true });
 
   const preflight = resolvePreflight(opts);
@@ -366,10 +380,24 @@ function buildDeviceCaptureTemplate(preflight, target) {
     platformMemoryNotes: 'Fill MB value if exposed by WeChat performance panel/profiler; otherwise leave null and note unavailable.',
     audioEvidence: {
       driver: '<observed GODOTCSX_AUDIO_DRIVER name, e.g. Dummy>',
+      godotMixerStatus: 'unavailable_dummy_driver',
       playbackStatus: 'not_verified',
       playbackVerified: false,
-      notes: 'Dummy audio driver NEVER proves audio playback works; set playbackStatus=passed only after real audible playback on non-Dummy driver.',
+      hostAudioBackend: 'wx.createInnerAudioContext',
+      hostAudioAssetPath: preflight.audioAsset?.path || 'assets/stage1-test-cue.wav',
+      hostAudioStatus: 'not_recorded',
+      requireHostAudioChain: true,
+      requireLifecycleTransitions: false,
+      notes: 'Dummy driver NEVER proves Godot mixer audio works. Set hostAudioStatus=passed ONLY with real C#-triggered GODOTCSX_CSHARP_AUDIO -> GODOTCSX_HOST_AUDIO + onPlay callbacks in the same session log.',
     },
+    audibleConfirmation: {
+      heardAudio: false,
+      operatorConfirmed: false,
+      confirmedAt: '<ISO-8601 timestamp when a human operator heard the test cue>',
+      cueDescription: '<e.g. two-beep 440Hz->660Hz non-music PCM cue heard clearly from device speaker>',
+      notes: 'ONLY a human operator can confirm heardAudio=true + operatorConfirmed=true; automated/event-injection/Worker callbacks NEVER prove audible sound.',
+    },
+    humanOnlyConfirmationItems: HUMAN_ONLY_CONFIRMATION_ITEMS,
     touchEvidence: {
       status: 'not_recorded',
       source: 'manual-touch',
@@ -412,8 +440,10 @@ function main() {
       '  preflight        Read-only verification of archived package, hashes, PCK scenes/scripts, and MB budgets',
       '  stage            Run preflight and create an isolated DevTools project copy (optional AppID injection)',
       '  launch           Run preflight, stage isolated copy, probe local WeChat DevTools CLI (no upload/publish)',
-      '  verify-log       Strictly verify an imported WeChat DevTools or real-device runtime log',
-      '  device-template  Generate a package-bound real-device/IDE log capture template JSON',
+      '  verify-log          Strictly verify an imported WeChat DevTools or real-device runtime log',
+      '  import-evidence     Zero-edit import + strict verification of raw console .txt/.log or .json capture',
+      '  summarize-evidence  Aggregate verified multi-environment captures (rejects mixed packages/sessions/devices)',
+      '  device-template     Generate a package-bound real-device/IDE log capture template JSON',
       '',
       'Options:',
       '  --acceptance <path>    Acceptance JSON path (default STAGE1-010 implementation-02 acceptance.json)',
@@ -435,6 +465,10 @@ function main() {
   }
 
   if (command === 'preflight') {
+    assertOutputDoesNotCollideWithInputs(opts.output, [
+      { label: '--preflight', path: opts.preflightPath },
+      { label: '--acceptance', path: opts.acceptance },
+    ]);
     const report = resolvePreflight(opts);
     if (opts.output) writeJson(path.resolve(opts.output), report);
     console.log(JSON.stringify(report, null, 2));
@@ -443,7 +477,7 @@ function main() {
 
   if (command === 'stage') {
     const preflight = resolvePreflight(opts);
-    const outDir = path.resolve(opts.outputDir || path.join(REPO_ROOT, '.generated-checks/work-orders/stage1/stage1-010/local-stage'));
+    const outDir = path.resolve(opts.outputDir || path.join(REPO_ROOT, '.generated-checks/work-orders/stage1/stage1-011/local-stage'));
     const resolvedAppId = resolveRequestedAppId({
       explicitAppId: opts.appId,
       envAppId: process.env.GODOTCSX_WECHAT_APP_ID,
@@ -472,6 +506,10 @@ function main() {
 
   if (command === 'verify-log') {
     if (!opts.logPath) throw new Error('verify-log requires --log <file>');
+    assertOutputDoesNotCollideWithInputs(opts.output, [
+      { label: '--log', path: opts.logPath },
+      { label: '--preflight', path: opts.preflightPath },
+    ]);
     const preflight = resolvePreflight(opts);
     const rawText = fs.readFileSync(path.resolve(opts.logPath), 'utf8').replace(/^\uFEFF/, '');
     const verified = verifyWeChatRuntimeLog({
@@ -484,7 +522,36 @@ function main() {
     return;
   }
 
+  if (command === 'import-evidence') {
+    if (!opts.logPath) throw new Error('import-evidence requires --raw <file> (or --log <file>)');
+    const preflight = resolvePreflight(opts);
+    const result = importRawWeChatEvidence({
+      preflight,
+      preflightPath: opts.preflightPath,
+      rawFilePath: opts.logPath,
+      targetEnvironment: opts.target,
+      metaSidecarPath: opts.metaPath,
+      outputPath: opts.output,
+    });
+    console.log(JSON.stringify(result, null, 2));
+    return;
+  }
+
+  if (command === 'summarize-evidence') {
+    assertOutputDoesNotCollideWithInputs(opts.output, [
+      { label: '--preflight', path: opts.preflightPath },
+      ...opts.inputs.map((p, idx) => ({ label: `--inputs[${idx}]`, path: p })),
+    ]);
+    const preflight = resolvePreflight(opts);
+    const loaded = opts.inputs.map(p => JSON.parse(fs.readFileSync(path.resolve(p), 'utf8').replace(/^\uFEFF/, '')));
+    const summary = summarizeImportedEvidence({ preflight, verifiedInputs: loaded });
+    if (opts.output) writeJson(path.resolve(opts.output), summary);
+    console.log(JSON.stringify(summary, null, 2));
+    return;
+  }
+
   if (command === 'device-template') {
+    assertOutputDoesNotCollideWithInputs(opts.output, [{ label: '--preflight', path: opts.preflightPath }]);
     const preflight = resolvePreflight(opts);
     const template = buildDeviceCaptureTemplate(preflight, opts.target);
     if (opts.output) writeJson(path.resolve(opts.output), template);

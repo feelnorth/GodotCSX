@@ -31,6 +31,9 @@ internal sealed class MyCSharpNode : ScriptInstance
     private int _focusOutCount;
     private int _focusInCount;
     private int _postResumeFrames;
+    private int _audioTriggerSeq;
+    private int _pendingAudioAction;
+    private int _pendingAudioSource;
 
     public MyCSharpNode(nint owner) : base(owner) { }
 
@@ -119,6 +122,7 @@ internal sealed class MyCSharpNode : ScriptInstance
             if (index == _primaryTouchId)
             {
                 SetPosition(new Vector2 { X = (float)x, Y = (float)y });
+                QueueAudioCommandForTouch(x, y);
             }
         }
         else if (phase == 2)
@@ -174,6 +178,41 @@ internal sealed class MyCSharpNode : ScriptInstance
         Vector2 actual = GetPosition();
         Console.WriteLine(
             $"GODOTCSX_CSHARP_TOUCH script=MyCSharpNode instance={_instanceId} frame={_frameCount} phase={phaseName} cancel_reason={cancelReasonName} index={index} pos={x:F1},{y:F1} engine_rel={relX:F1},{relY:F1} touch_delta={touchDeltaX:F1},{touchDeltaY:F1} node_pos={actual.X:F1},{actual.Y:F1} active={_activeTouchCount} primary={_primaryTouchId} starts={_touchStartCount} moves={_touchMoveCount} ends={_touchEndCount} cancels={_touchCancelCount} post_resume_starts={_postResumeTouchStartCount}");
+    }
+
+    private void QueueAudioCommandForTouch(double x, double y)
+    {
+        // Compact top bar (y: 0..28, x: 0..240) and large mobile bar (y: 420..560, x: 0..880)
+        // never overlap STAGE1-010 touch paths; any other primary touch starts/restarts Play.
+        if (y >= 0.0 && y < 28.0 && x >= 0.0 && x < 240.0)
+        {
+            _pendingAudioSource = 2;
+            _pendingAudioAction = x < 60.0 ? 1 : (x < 120.0 ? 2 : (x < 180.0 ? 4 : 5));
+            return;
+        }
+        if (y >= 420.0 && y < 560.0 && x >= 0.0 && x < 880.0)
+        {
+            _pendingAudioSource = 2;
+            _pendingAudioAction = x < 220.0 ? 1 : (x < 440.0 ? 2 : (x < 660.0 ? 4 : 5));
+            return;
+        }
+        _pendingAudioSource = 1;
+        _pendingAudioAction = 1;
+    }
+
+    internal void DispatchPendingAudioCommand()
+    {
+        int action = _pendingAudioAction;
+        int source = _pendingAudioSource;
+        _pendingAudioAction = 0;
+        _pendingAudioSource = 0;
+        if (!_ready || action <= 0) return;
+        _audioTriggerSeq++;
+        string actionName = action == 1 ? "play" : (action == 2 ? "pause" : (action == 4 ? "stop" : (action == 5 ? "destroy" : "unknown")));
+        string triggerName = source == 2 ? "hud_zone" : "touch_start";
+        int result = Stage0Exports.InvokeHostAudio(action, source, _audioTriggerSeq);
+        Console.WriteLine(
+            $"GODOTCSX_CSHARP_AUDIO script=MyCSharpNode instance={_instanceId} frame={_frameCount} action={actionName} trigger={triggerName} seq={_audioTriggerSeq} result={result}");
     }
 
     public override void _Process(double delta)

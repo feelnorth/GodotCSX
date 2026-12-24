@@ -25,5 +25,14 @@ mergeInto(LibraryManager.library, {
       }
     }
     return 0;
+  },
+  godotcsx_minigame_audio_command: function (action, sourceCode, triggerSeq) {
+    var fn = globalThis.__godotcsxHostAudioCommand;
+    if (typeof fn !== 'function') return -1;
+    try {
+      return fn(action, sourceCode, triggerSeq) | 0;
+    } catch (err) {
+      return -9;
+    }
   }
 });
