@@ -173,6 +173,9 @@ function Get-Stage0InputHashes {
         foreach ($name in @("project.godot", "main.gd", "global_script_class_cache.cfg")) {
             Join-Path $projectRoot $name
         }
+        if (Test-Path -LiteralPath (Join-Path $projectRoot "data") -PathType Container) {
+            Get-ChildItem -LiteralPath (Join-Path $projectRoot "data") -Filter "*.json" -File | Select-Object -ExpandProperty FullName
+        }
         foreach ($sceneFile in $sceneFiles) { $sceneFile }
         if ($Variant -ne "aot-strip") { Join-Path $outputPath "hot-reload-build/GodotCSX.Stage0.HotReload.dll" }
         Get-ChildItem -LiteralPath $managedPath -File | Select-Object -ExpandProperty FullName

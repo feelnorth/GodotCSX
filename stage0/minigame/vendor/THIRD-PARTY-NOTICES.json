@@ -1,0 +1,49 @@
+{
+  "schema": 1,
+  "unitStandard": "MB (1 MB = 1,048,576 bytes)",
+  "notes": "Pinned, vendored third-party cryptographic implementations bundled inside the WeChat MiniGame main package so Ed25519 signature verification and SHA-256 hashing run offline without external runtime fetches or Node built-in crypto.",
+  "packages": [
+    {
+      "name": "tweetnacl",
+      "version": "1.0.3",
+      "license": "Unlicense",
+      "licenseFile": "tweetnacl-1.0.3.LICENSE",
+      "licenseSha256": "88d9b4eb60579c191ec391ca04c16130572d7eedc4a86daa58bf28c6e14c9bcd",
+      "repository": "https://github.com/dchest/tweetnacl-js",
+      "npmTarball": "https://registry.npmjs.org/tweetnacl/-/tweetnacl-1.0.3.tgz",
+      "npmIntegrity": "sha512-6rt+RN7aOi1nGMyC4Xa5DdYiukl2UWCbcJft7YhxReBGQD7OAM8Pbxw6YMo4r2diNEA8FEmu32YOn9rhaiE5yw==",
+      "publicAudit": "Cure53 security audit of TweetNaCl.js (2017-01-31): https://tweetnacl.js.org/audits/cure53.pdf",
+      "purpose": "Ed25519 detached signature verification (nacl.sign.detached.verify) for signed data hot-patch manifests in WeChat MiniGame runtime.",
+      "files": [
+        {
+          "path": "tweetnacl-1.0.3.nacl-fast.min.js",
+          "rawBytes": 32110,
+          "rawMB": 0.031,
+          "sha256": "3ec535c004aeeb225785d8e93fb33bf99f52e399bd7dfc01969b5629baea5131"
+        }
+      ]
+    },
+    {
+      "name": "fast-sha256",
+      "version": "1.3.0",
+      "license": "Unlicense",
+      "licenseFile": "fast-sha256-1.3.0.LICENSE",
+      "licenseSha256": "88d9b4eb60579c191ec391ca04c16130572d7eedc4a86daa58bf28c6e14c9bcd",
+      "repository": "https://github.com/dchest/fast-sha256-js",
+      "npmTarball": "https://registry.npmjs.org/fast-sha256/-/fast-sha256-1.3.0.tgz",
+      "npmIntegrity": "sha512-n11RGP/lrWEFI/bWdygLxhI+pVeo1ZYIVwvvPkW7azl/rOy+F3HYRZ2K5zeE9mmkhQppyv9sQFx0JM9UabnpPQ==",
+      "publicAudit": "Authored by Dmitry Chestnykh (TweetNaCl.js author); NIST FIPS 180-4 SHA-256 test vectors verified against Node.js OpenSSL SHA-256.",
+      "purpose": "Pure-JS SHA-256 hashing for data hot-patch pack and per-file integrity verification in WeChat MiniGame runtime.",
+      "files": [
+        {
+          "path": "fast-sha256-1.3.0.min.js",
+          "rawBytes": 6337,
+          "rawMB": 0.006,
+          "sha256": "ba93f4e2e21d8908a1306d49c0d90056f43d2b1f5eb45ec0a1d0371ea849a050"
+        }
+      ]
+    }
+  ],
+  "totalVendoredRuntimeBytes": 38447,
+  "totalVendoredRuntimeMB": 0.037
+}

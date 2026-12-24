@@ -56,7 +56,32 @@ function Test-PathWithinOrEqual([string]$BaseDir, [string]$CandidatePath) {
     return $c.StartsWith($b + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)
 }
 
-function Assert-SafeStage1011OutputDir([string]$CandidateOutRoot, [string]$RepoRoot) {
+function Get-Stage1011ProtectedDirs([string]$CanonRepo) {
+    $stage1Root = Join-Path $CanonRepo ".generated-checks\work-orders\stage1"
+    $protectedDirs = [System.Collections.Generic.List[string]]::new()
+    foreach ($archived in @("stage1-007", "stage1-008", "stage1-009", "stage1-010")) {
+        $protectedDirs.Add((Join-Path $stage1Root $archived))
+    }
+    $s011Root = Join-Path $stage1Root "stage1-011"
+    if (Test-Path -LiteralPath $s011Root -PathType Container) {
+        foreach ($d in (Get-ChildItem -LiteralPath $s011Root -Directory -ErrorAction SilentlyContinue)) {
+            if ($d.Name -match '^(?:review|recheck|verification|release)-' -or $d.Name -match '^implementation-0[123]$') {
+                $protectedDirs.Add($d.FullName)
+            }
+        }
+    }
+    return @($protectedDirs)
+}
+
+function Get-NextRerunDir([string]$WorkOrderDir) {
+    for ($i = 1; $i -le 99; $i++) {
+        $candidate = Join-Path $WorkOrderDir ("rerun-{0:D2}" -f $i)
+        if (-not (Test-Path -LiteralPath $candidate)) { return $candidate }
+    }
+    return Join-Path $WorkOrderDir ("rerun-" + [guid]::NewGuid().ToString('N').Substring(0, 8))
+}
+
+function Assert-SafeStage1011OutputDir([string]$CandidateOutRoot, [string]$RepoRoot, [string[]]$ProtectedSnapshot) {
     $canonOut = Get-CanonicalPath $CandidateOutRoot
     $canonRepo = Get-CanonicalPath $RepoRoot
     $canonTemp = Get-CanonicalPath ([IO.Path]::GetTempPath())
@@ -77,21 +102,7 @@ function Assert-SafeStage1011OutputDir([string]$CandidateOutRoot, [string]$RepoR
         }
     }
 
-    # Strictly protect stage1-007..010, stage1-011/implementation-01/02, review-*, recheck-*, and verification-* archives!
-    $stage1Root = Join-Path $canonRepo ".generated-checks\work-orders\stage1"
-    $protectedDirs = [System.Collections.Generic.List[string]]::new()
-    foreach ($archived in @("stage1-007", "stage1-008", "stage1-009", "stage1-010")) {
-        $protectedDirs.Add((Join-Path $stage1Root $archived))
-    }
-    $s011Root = Join-Path $stage1Root "stage1-011"
-    if (Test-Path -LiteralPath $s011Root -PathType Container) {
-        foreach ($d in (Get-ChildItem -LiteralPath $s011Root -Directory -ErrorAction SilentlyContinue)) {
-            if ($d.Name -match '^(?:review|recheck|verification)-' -or $d.Name -match '^implementation-0[12]$') {
-                $protectedDirs.Add($d.FullName)
-            }
-        }
-    }
-    foreach ($p in $protectedDirs) {
+    foreach ($p in $ProtectedSnapshot) {
         if (Test-PathWithinOrEqual -BaseDir $p -CandidatePath $canonOut) {
             throw "Refusing to write or delete inside read-only archived directory: $p"
         }
@@ -151,9 +162,13 @@ function Assert-SafeStage1011OutputDir([string]$CandidateOutRoot, [string]$RepoR
     }
 }
 
+# P2 #4: Snapshot protected directories ONCE at run start (before creating $outRoot),
+# so a newly created output directory (such as rerun-01) is never falsely intercepted mid-run!
+$protectedSnapshotAtStart = Get-Stage1011ProtectedDirs -CanonRepo (Get-CanonicalPath $repo)
+
 $outRoot = [IO.Path]::GetFullPath($OutputDir, $repo)
 if (-not $PSBoundParameters.ContainsKey('OutputDir') -and (Test-Path -LiteralPath (Join-Path $outRoot 'acceptance.json'))) {
-    $outRoot = Join-Path (Split-Path -Parent $outRoot) ("rerun-" + [guid]::NewGuid().ToString('N'))
+    $outRoot = Get-NextRerunDir -WorkOrderDir (Split-Path -Parent $outRoot)
     Write-Output "Preserving previous delivery. OutputDir=$outRoot"
 }
 if ($ExistingRunDir) {
@@ -164,7 +179,9 @@ if ($ExistingRunDir) {
         throw "Refusing OutputDir overlapping read-only ExistingRunDir: $runDir"
     }
 }
-Assert-SafeStage1011OutputDir -CandidateOutRoot $outRoot -RepoRoot $repo
+Assert-SafeStage1011OutputDir -CandidateOutRoot $outRoot -RepoRoot $repo -ProtectedSnapshot $protectedSnapshotAtStart
+$env:GODOTCSX_ACTIVE_WORK_ORDER = "stage1-011"
+$env:GODOTCSX_PROTECTED_DIRS_SNAPSHOT = (ConvertTo-Json -InputObject @($protectedSnapshotAtStart) -Compress)
 
 $buildRoot = Join-Path $outRoot "build"
 $pkgDir = Join-Path $outRoot "acceptance-package"

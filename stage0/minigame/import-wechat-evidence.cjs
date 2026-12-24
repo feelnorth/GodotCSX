@@ -9,6 +9,7 @@ const {
   canonicalizePath,
   parseAudioTimeline,
   redactSensitiveText,
+  verifyPreflightAgainstPackage,
   verifyWeChatRuntimeLog,
 } = require('./wechat-devtools-lib.cjs');
 
@@ -91,6 +92,7 @@ function parseImportCliArgs(argv) {
   const command = argv[0];
   const opts = {
     preflight: null,
+    packageDir: null,
     raw: null,
     meta: null,
     target: null,
@@ -119,6 +121,7 @@ function parseImportCliArgs(argv) {
   for (let i = 1; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--preflight') opts.preflight = argv[++i];
+    else if (a === '--package-dir') opts.packageDir = argv[++i];
     else if (a === '--raw' || a === '--log') opts.raw = argv[++i];
     else if (a === '--meta') opts.meta = argv[++i];
     else if (a === '--target') opts.target = argv[++i];
@@ -159,12 +162,13 @@ function parseImportCliArgs(argv) {
 function createCaptureSidecar({
   preflight,
   preflightPath = null,
+  packageDir = null,
   rawFilePath,
   targetEnvironment,
   outputPath = null,
   overrides = {},
 }) {
-  assert(preflight && preflight.status === 'passed', 'A passed preflight.json is required to create a capture sidecar');
+  verifyPreflightAgainstPackage(preflight, { packageDir });
   assert(VALID_TARGET_ENVIRONMENTS.includes(targetEnvironment), `Invalid targetEnvironment: ${targetEnvironment}`);
   const resolvedRaw = path.resolve(rawFilePath);
   assert(fs.existsSync(resolvedRaw) && fs.statSync(resolvedRaw).isFile(), `Raw evidence file not found: ${resolvedRaw}`);
@@ -262,13 +266,14 @@ function createCaptureSidecar({
 function importRawWeChatEvidence({
   preflight,
   preflightPath = null,
+  packageDir = null,
   rawFilePath,
   targetEnvironment,
   metaSidecarPath = null,
   outputPath = null,
   overrides = {},
 }) {
-  assert(preflight && preflight.status === 'passed', 'A passed preflight.json is required to import evidence');
+  verifyPreflightAgainstPackage(preflight, { packageDir });
   assert(VALID_TARGET_ENVIRONMENTS.includes(targetEnvironment), `Invalid targetEnvironment: ${targetEnvironment}`);
   const resolvedRaw = path.resolve(rawFilePath);
   assert(fs.existsSync(resolvedRaw) && fs.statSync(resolvedRaw).isFile(), `Raw evidence file not found: ${resolvedRaw}`);
@@ -589,8 +594,48 @@ function classifyEvidenceSlot(verifiedRecord) {
   return 'wechatDevToolsManual';
 }
 
-function summarizeImportedEvidence({ preflight, verifiedInputs }) {
-  assert(preflight && preflight.status === 'passed', 'A passed preflight.json is required to summarize evidence');
+function computeSlotOverallStatus(verdicts, slot) {
+  assert(verdicts && typeof verdicts === 'object', 'verdicts object is required');
+  const capabilityValues = [
+    verdicts.bootStatus,
+    verdicts.touchStatus,
+    verdicts.resumeStatus,
+    verdicts.wechatHostAudioApiCallStatus,
+    verdicts.wechatHostAudioCallbackStatus,
+    verdicts.wechatHostAudioProgressStatus,
+    verdicts.wechatHostAudioApiStatus,
+    verdicts.audibleHumanConfirmationStatus,
+  ];
+  // P2 #1: If ANY required/evaluated capability is explicitly 'failed' (e.g. operator recorded 'heardAudio=no'),
+  // the environment overall status MUST be 'failed' and NEVER 'passed'.
+  if (capabilityValues.some(v => v === 'failed')) {
+    return 'failed';
+  }
+  if (slot === 'wechatDevToolsDiagnosticBoot') {
+    return verdicts.bootStatus === 'passed' ? 'passed' : 'failed';
+  }
+  if (slot === 'wechatDevToolsEventInjection') {
+    const allInjOk = verdicts.bootStatus === 'passed'
+      && verdicts.touchStatus === 'event_injection_passed'
+      && verdicts.resumeStatus === 'event_injection_passed'
+      && verdicts.wechatHostAudioApiCallStatus === 'passed'
+      && verdicts.wechatHostAudioCallbackStatus === 'passed'
+      && verdicts.wechatHostAudioProgressStatus === 'passed';
+    return allInjOk ? 'passed' : 'failed';
+  }
+  // Manual IDE & physical device slots require all interactive, host audio, and human audible capabilities to pass.
+  const fullManualPassed = verdicts.bootStatus === 'passed'
+    && verdicts.touchStatus === 'passed'
+    && verdicts.resumeStatus === 'passed'
+    && verdicts.wechatHostAudioApiCallStatus === 'passed'
+    && verdicts.wechatHostAudioCallbackStatus === 'passed'
+    && verdicts.wechatHostAudioProgressStatus === 'passed'
+    && verdicts.audibleHumanConfirmationStatus === 'confirmed';
+  return fullManualPassed ? 'passed' : 'blocked';
+}
+
+function summarizeImportedEvidence({ preflight, packageDir = null, verifiedInputs }) {
+  verifyPreflightAgainstPackage(preflight, { packageDir });
   assert(Array.isArray(verifiedInputs), 'verifiedInputs must be an array');
 
   const slots = {
@@ -818,8 +863,23 @@ function summarizeImportedEvidence({ preflight, verifiedInputs }) {
     }
     seenRawHashes.add(lowerHash);
 
+    const slotVerdicts = {
+      bootStatus: reverified.bootStatus,
+      touchStatus: reverified.touchStatus,
+      resumeStatus: reverified.resumeStatus,
+      godotMixerAudioStatus: reverified.godotMixerAudioStatus,
+      wechatHostAudioApiCallStatus: reverified.wechatHostAudioApiCallStatus,
+      wechatHostAudioCallbackStatus: reverified.wechatHostAudioCallbackStatus,
+      wechatHostAudioProgressStatus: reverified.wechatHostAudioProgressStatus,
+      wechatHostAudioApiStatus: reverified.wechatHostAudioApiStatus,
+      firstTriggerTimingStatus: reverified.firstTriggerTimingStatus,
+      audibleHumanConfirmationStatus: reverified.audibleHumanConfirmationStatus,
+    };
+    const slotOverallStatus = computeSlotOverallStatus(slotVerdicts, slot);
+
     slots[slot] = {
-      status: 'passed',
+      status: slotOverallStatus,
+      evidenceAccepted: true,
       runId: reverified.runId,
       runtimeSessionId: runtimeSessionId || null,
       capturedAt: reverified.capturedAt,
@@ -830,18 +890,7 @@ function summarizeImportedEvidence({ preflight, verifiedInputs }) {
       deviceInfo: reverified.deviceInfo || null,
       rawLogSha256: lowerHash,
       packageBindingSource: item.importInfo.packageBindingSource || null,
-      verdicts: {
-        bootStatus: reverified.bootStatus,
-        touchStatus: reverified.touchStatus,
-        resumeStatus: reverified.resumeStatus,
-        godotMixerAudioStatus: reverified.godotMixerAudioStatus,
-        wechatHostAudioApiCallStatus: reverified.wechatHostAudioApiCallStatus,
-        wechatHostAudioCallbackStatus: reverified.wechatHostAudioCallbackStatus,
-        wechatHostAudioProgressStatus: reverified.wechatHostAudioProgressStatus,
-        wechatHostAudioApiStatus: reverified.wechatHostAudioApiStatus,
-        firstTriggerTimingStatus: reverified.firstTriggerTimingStatus,
-        audibleHumanConfirmationStatus: reverified.audibleHumanConfirmationStatus,
-      },
+      verdicts: slotVerdicts,
       manualChecklistGaps: reverified.manualChecklistGaps || [],
       audioDriver: reverified.audioDriver || null,
       firstTriggerTimingStatus: reverified.firstTriggerTimingStatus,
@@ -936,6 +985,7 @@ function main() {
     const sidecar = createCaptureSidecar({
       preflight,
       preflightPath: resolvedPreflight,
+      packageDir: opts.packageDir,
       rawFilePath: opts.raw,
       targetEnvironment: opts.target,
       outputPath: opts.output,
@@ -951,6 +1001,7 @@ function main() {
     const result = importRawWeChatEvidence({
       preflight,
       preflightPath: resolvedPreflight,
+      packageDir: opts.packageDir,
       rawFilePath: opts.raw,
       targetEnvironment: opts.target,
       metaSidecarPath: opts.meta,
@@ -967,7 +1018,7 @@ function main() {
       ...opts.inputs.map((p, idx) => ({ label: `--inputs[${idx}]`, path: p })),
     ]);
     const loaded = opts.inputs.map(p => readJson(path.resolve(p)));
-    const summary = summarizeImportedEvidence({ preflight, verifiedInputs: loaded });
+    const summary = summarizeImportedEvidence({ preflight, packageDir: opts.packageDir, verifiedInputs: loaded });
     if (opts.output) {
       fs.mkdirSync(path.dirname(path.resolve(opts.output)), { recursive: true });
       fs.writeFileSync(path.resolve(opts.output), `${JSON.stringify(summary, null, 2)}\n`, 'utf8');
@@ -990,5 +1041,6 @@ module.exports = {
   createCaptureSidecar,
   importRawWeChatEvidence,
   classifyEvidenceSlot,
+  computeSlotOverallStatus,
   summarizeImportedEvidence,
 };

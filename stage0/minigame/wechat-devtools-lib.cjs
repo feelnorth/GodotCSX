@@ -169,6 +169,126 @@ function buildDiagnosticGameJsWrapper(originalGameJs, uniqueFileName, sessionTok
   const audioProbe = Boolean(options.audioProbe);
   const probeCycles = Math.max(1, Number(options.probeCycles || 3));
 
+  if (wrapperVersion >= 6) {
+    const allowedStartupModes = new Set(['sequential', 'experimental-parallel', 'legacy-baseline']);
+    const startupMode = allowedStartupModes.has(options.startupMode) ? options.startupMode : 'sequential';
+    const dataPatchConfig = options.dataPatchConfig || null;
+    const v6Lines = [
+      "'use strict';",
+      `// STAGE1-012 isolated diagnostic wrapper v6 (session=${sessionToken}, flushMode=${flushMode}, startupMode=${startupMode}, interactiveProbe=${interactiveProbe}, audioProbe=${audioProbe}, probeCycles=${probeCycles}). NOT part of acceptance package.`,
+      '(function installGodotCSXDiagnosticCaptureV6() {',
+      `  const diagFileName = ${JSON.stringify(uniqueFileName)};`,
+      `  const diagSession = ${JSON.stringify(sessionToken)};`,
+      `  const flushMode = ${JSON.stringify(flushMode)};`,
+      `  const startupMode = ${JSON.stringify(startupMode)};`,
+      `  const interactiveProbe = ${JSON.stringify(interactiveProbe)};`,
+      `  const audioProbe = ${JSON.stringify(audioProbe)};`,
+      `  const probeCycles = ${JSON.stringify(probeCycles)};`,
+      '  globalThis.__GODOTCSX_STARTUP_MODE__ = startupMode;',
+      ...(dataPatchConfig ? [`  globalThis.__GODOTCSX_DATA_PATCH_CONFIG__ = ${JSON.stringify(dataPatchConfig)};`] : []),
+      '  const nowMono = function () {',
+      '    if (typeof performance !== "undefined" && typeof performance.now === "function") return performance.now();',
+      '    return Date.now();',
+      '  };',
+      '  const monoOrigin = nowMono();',
+      '  const records = [];',
+      '  const startedAt = new Date().toISOString();',
+      '  let flushTimer = null;',
+      '  let persistSyncCount = 0;',
+      '  let persistSyncTotalMs = 0;',
+      '  let persistSyncMaxMs = 0;',
+      '  let persistAtFirstFrame = null;',
+      '  let persistAtQueueFree = null;',
+      '  let periodicMemorySampleCount = 0;',
+      '  let firstFrameSeen = false;',
+      '  let queueFreeSeen = false;',
+      '  function persistNow() {',
+      '    try {',
+      '      if (typeof wx === "undefined" || !wx.getFileSystemManager || !wx.env || !wx.env.USER_DATA_PATH) return;',
+      '      const t0 = nowMono();',
+      '      const fsMgr = wx.getFileSystemManager();',
+      '      const target = wx.env.USER_DATA_PATH + "/" + diagFileName;',
+      '      const payload = JSON.stringify({',
+      '        schema: 2,',
+      '        wrapperVersion: 6,',
+      '        session: diagSession,',
+      '        flushMode,',
+      '        startupMode,',
+      '        interactiveProbe,',
+      '        audioProbe,',
+      '        probeCycles,',
+      '        dataPatchEnabled: Boolean(globalThis.__GODOTCSX_DATA_PATCH_CONFIG__),',
+      '        startedAt,',
+      '        updatedAt: new Date().toISOString(),',
+      '        count: records.length,',
+      '        periodicMemorySampleCount,',
+      '        libVersion: (wx.getAppBaseInfo && wx.getAppBaseInfo().SDKVersion) || (wx.getSystemInfoSync && wx.getSystemInfoSync().SDKVersion) || null,',
+      '        platform: (wx.getDeviceInfo && wx.getDeviceInfo().platform) || (wx.getSystemInfoSync && wx.getSystemInfoSync().platform) || null,',
+      '        captureOverhead: {',
+      '          flushMode,',
+      '          persistSyncCount,',
+      '          persistSyncTotalMs: Number(persistSyncTotalMs.toFixed(3)),',
+      '          persistSyncMaxMs: Number(persistSyncMaxMs.toFixed(3)),',
+      '          atFirstFrame: persistAtFirstFrame,',
+      '          atQueueFree: persistAtQueueFree,',
+      '        },',
+      '        records,',
+      '      });',
+      '      fsMgr.writeFileSync(target, payload, "utf8");',
+      '      const dt = Math.max(0, nowMono() - t0);',
+      '      persistSyncCount++;',
+      '      persistSyncTotalMs += dt;',
+      '      if (dt > persistSyncMaxMs) persistSyncMaxMs = dt;',
+      '    } catch {}',
+      '  }',
+      '  function scheduleFlush(immediate) {',
+      '    if (immediate) {',
+      '      if (flushTimer) { clearTimeout(flushTimer); flushTimer = null; }',
+      '      persistNow();',
+      '      return;',
+      '    }',
+      '    if (flushTimer) return;',
+      '    flushTimer = setTimeout(function () { flushTimer = null; persistNow(); }, 150);',
+      '  }',
+      '  function pushEntry(level, args) {',
+      '    const text = args.map(function (v) {',
+      '      if (v instanceof Error) return v.stack || v.message || String(v);',
+      '      if (typeof v === "object" && v !== null) { try { return JSON.stringify(v); } catch { return String(v); } }',
+      '      return String(v);',
+      '    }).join(" ");',
+      '    const tMono = Number((nowMono() - monoOrigin).toFixed(3));',
+      '    records.push({ level, text, t: Date.now(), tMono });',
+      '    if (text.includes("GODOTCSX_MEMORY_SAMPLE=")) periodicMemorySampleCount++;',
+      '    if (text.includes("GODOTCSX_FIRST_FRAME=PASS") && !firstFrameSeen) { firstFrameSeen = true; persistAtFirstFrame = { persistSyncCount, persistSyncTotalMs: Number(persistSyncTotalMs.toFixed(3)) }; }',
+      '    if (text.includes("GODOTCSX_CHECK_SUBSCENE_QUEUE_FREE=PASS") && !queueFreeSeen) { queueFreeSeen = true; persistAtQueueFree = { persistSyncCount, persistSyncTotalMs: Number(persistSyncTotalMs.toFixed(3)) }; }',
+      '    const isError = level === "error" || level === "wx.onError" || level === "wx.onUnhandledRejection" || /Error|FAIL|Exception|RuntimeError|TypeError|Uncaught/i.test(text);',
+      '    const isMilestone = /GODOTCSX_DIAG_HOOK_READY|GODOTCSX_PACKAGE_IDENTITY=|GODOTCSX_DATA_PATCH=|GODOTCSX_DATA_PATCH_MOUNT=|GODOTCSX_SCENE_DATA_STATE|GODOTCSX_FIRST_FRAME=PASS|GODOTCSX_CHECK_SUBSCENE_QUEUE_FREE=PASS|GODOTCSX_STARTUP_TIMELINE=|GODOTCSX_MEMORY_SAMPLE=/.test(text);',
+      '    const urgent = flushMode === "urgent-all" ? (/GODOTCSX_|Error|FAIL|Exception/i.test(text) || isError) : (isError || isMilestone);',
+      '    scheduleFlush(urgent);',
+      '  }',
+      '  for (const level of ["log", "info", "warn", "error"]) {',
+      '    const orig = console[level] ? console[level].bind(console) : function () {};',
+      '    console[level] = function (...args) {',
+      '      pushEntry(level, args);',
+      '      return orig(...args);',
+      '    };',
+      '  }',
+      '  if (typeof wx !== "undefined") {',
+      '    if (typeof wx.onError === "function") {',
+      '      wx.onError(function (err) { pushEntry("wx.onError", [err && err.message ? err.message : err]); });',
+      '    }',
+      '    if (typeof wx.onUnhandledRejection === "function") {',
+      '      wx.onUnhandledRejection(function (res) { pushEntry("wx.onUnhandledRejection", [res && res.reason ? res.reason : res]); });',
+      '    }',
+      '  }',
+      '  pushEntry("diag", ["GODOTCSX_DIAG_HOOK_READY session=" + diagSession + " flushMode=" + flushMode + " startupMode=" + startupMode + " interactiveProbe=" + interactiveProbe + " audioProbe=" + audioProbe + " probeCycles=" + probeCycles + " wrapperVersion=6"]);',
+      '  persistNow();',
+      '})();',
+      originalGameJs,
+    ];
+    return v6Lines.join('\n');
+  }
+
   if (wrapperVersion >= 5) {
     const allowedStartupModes = new Set(['sequential', 'experimental-parallel', 'legacy-baseline']);
     const startupMode = allowedStartupModes.has(options.startupMode) ? options.startupMode : 'sequential';
@@ -1673,6 +1793,170 @@ function preflightMiniGamePackage({
   };
 }
 
+function verifyPreflightAgainstPackage(preflight, { packageDir = null } = {}) {
+  assert(preflight && typeof preflight === 'object' && preflight.status === 'passed', 'A passed preflight report is required');
+  const candidateDir = packageDir || preflight.sourcePackageDir;
+  assert(
+    typeof candidateDir === 'string' && candidateDir.trim().length > 0,
+    'Preflight report is missing sourcePackageDir; cannot recompute package fingerprint from delivered package'
+  );
+  const resolvedPkgDir = path.resolve(candidateDir);
+  assert(
+    fs.existsSync(resolvedPkgDir) && fs.statSync(resolvedPkgDir).isDirectory(),
+    `Delivered package directory not found on disk: ${redactSensitiveText(resolvedPkgDir)}`
+  );
+
+  const packageManifestPath = path.join(resolvedPkgDir, 'package-manifest.json');
+  assert(fs.existsSync(packageManifestPath) && fs.statSync(packageManifestPath).isFile(), `Missing package-manifest.json in ${redactSensitiveText(resolvedPkgDir)}`);
+  const packageManifest = readJson(packageManifestPath);
+  assert(packageManifest && typeof packageManifest === 'object' && !Array.isArray(packageManifest), 'Malformed package-manifest.json');
+
+  const diskFiles = enumeratePackageFiles(resolvedPkgDir);
+  const actualPackageFingerprint = computePackageFingerprint(diskFiles);
+  assert(
+    typeof preflight.packageFingerprint === 'string' && /^[0-9a-f]{64}$/i.test(preflight.packageFingerprint),
+    'Preflight report is missing valid 64-hex packageFingerprint'
+  );
+  assert.equal(
+    actualPackageFingerprint,
+    preflight.packageFingerprint.toLowerCase(),
+    `Preflight packageFingerprint (${preflight.packageFingerprint}) does not match delivered package on disk (${actualPackageFingerprint})`
+  );
+  if (packageManifest.packageFingerprint) {
+    assert.equal(
+      actualPackageFingerprint,
+      String(packageManifest.packageFingerprint).toLowerCase(),
+      'Delivered package files on disk disagree with package-manifest.json packageFingerprint'
+    );
+  }
+  if (packageManifest.variant && preflight.variant) {
+    assert.equal(packageManifest.variant, preflight.variant, `Preflight variant '${preflight.variant}' disagrees with delivered package '${packageManifest.variant}'`);
+  }
+  if (packageManifest.moduleProfile && preflight.moduleProfile) {
+    assert.equal(packageManifest.moduleProfile, preflight.moduleProfile, `Preflight moduleProfile '${preflight.moduleProfile}' disagrees with delivered package '${packageManifest.moduleProfile}'`);
+  }
+
+  // Recompute WASM (raw decompressed + Brotli) and PCK hashes from delivered package on disk.
+  const pkgWasmBrPath = path.join(resolvedPkgDir, 'subpackage', 'godot', 'godot.wasm.br');
+  assert(fs.existsSync(pkgWasmBrPath) && fs.statSync(pkgWasmBrPath).isFile(), 'Delivered package missing subpackage/godot/godot.wasm.br');
+  const pkgWasmBrBytes = fs.readFileSync(pkgWasmBrPath);
+  const actualWasmBrSha256 = sha256(pkgWasmBrBytes);
+  const actualWasmDecompressedSha256 = sha256(zlib.brotliDecompressSync(pkgWasmBrBytes));
+  assert(preflight.hashes && typeof preflight.hashes === 'object', 'Preflight report missing hashes object');
+  assert.equal(
+    actualWasmDecompressedSha256,
+    String(preflight.hashes.wasmDecompressedSha256 || '').toLowerCase(),
+    'Preflight wasmDecompressedSha256 does not match delivered package godot.wasm.br on disk'
+  );
+  if (preflight.hashes.wasmBrSha256) {
+    assert.equal(
+      actualWasmBrSha256,
+      String(preflight.hashes.wasmBrSha256).toLowerCase(),
+      'Preflight wasmBrSha256 does not match delivered package godot.wasm.br on disk'
+    );
+  }
+
+  const pkgPckTxtPath = path.join(resolvedPkgDir, 'subpackage', 'assets', 'godot.pck.bin.txt');
+  const pkgPckPath = fs.existsSync(pkgPckTxtPath) ? pkgPckTxtPath : path.join(resolvedPkgDir, 'subpackage', 'assets', 'godot.pck');
+  assert(fs.existsSync(pkgPckPath) && fs.statSync(pkgPckPath).isFile(), 'Delivered package missing subpackage/assets PCK');
+  const actualPckSha256 = sha256(fs.readFileSync(pkgPckPath));
+  assert.equal(
+    actualPckSha256,
+    String(preflight.hashes.pckSha256 || '').toLowerCase(),
+    'Preflight pckSha256 does not match delivered package PCK on disk'
+  );
+
+  // STAGE1-011+ packages embed code/package-identity.js and MUST carry a matching runtimePayloadFingerprint in preflight!
+  const pkgIdentityPath = path.join(resolvedPkgDir, 'code', 'package-identity.js');
+  const isStage1011OrNewer = fs.existsSync(pkgIdentityPath)
+    || Boolean(packageManifest.runtimePayloadFingerprint)
+    || Boolean(packageManifest.audioAsset && packageManifest.audioAsset.present)
+    || fs.existsSync(path.join(resolvedPkgDir, 'code', 'data-patch-runtime.js'));
+
+  let actualRuntimePayloadFingerprint = null;
+  if (isStage1011OrNewer) {
+    assert(
+      fs.existsSync(pkgIdentityPath) && fs.statSync(pkgIdentityPath).isFile(),
+      'STAGE1-011+ delivered package is missing code/package-identity.js'
+    );
+    const idText = fs.readFileSync(pkgIdentityPath, 'utf8');
+    const idMatch = idText.match(/const PACKAGE_IDENTITY = (\{[^\n]+\});/);
+    assert(idMatch, 'Malformed code/package-identity.js in delivered package');
+    const embeddedId = JSON.parse(idMatch[1]);
+    actualRuntimePayloadFingerprint = computePackageFingerprint(diskFiles.filter(f => f.path !== 'code/package-identity.js'));
+    assert.equal(
+      String(embeddedId.runtimePayloadFingerprint || '').toLowerCase(),
+      actualRuntimePayloadFingerprint,
+      'Delivered package code/package-identity.js runtimePayloadFingerprint disagrees with package files on disk'
+    );
+    assert.equal(
+      String(embeddedId.wasmDecompressedSha256 || '').toLowerCase(),
+      actualWasmDecompressedSha256,
+      'Delivered package code/package-identity.js wasmDecompressedSha256 disagrees with WASM on disk'
+    );
+    assert.equal(
+      String(embeddedId.pckSha256 || '').toLowerCase(),
+      actualPckSha256,
+      'Delivered package code/package-identity.js pckSha256 disagrees with PCK on disk'
+    );
+    assert(
+      typeof preflight.runtimePayloadFingerprint === 'string' && /^[0-9a-f]{64}$/i.test(preflight.runtimePayloadFingerprint),
+      'STAGE1-011+ preflight is missing required runtimePayloadFingerprint (cannot strip package identity requirement from preflight)'
+    );
+    assert.equal(
+      actualRuntimePayloadFingerprint,
+      preflight.runtimePayloadFingerprint.toLowerCase(),
+      `Preflight runtimePayloadFingerprint (${preflight.runtimePayloadFingerprint}) disagrees with delivered package on disk (${actualRuntimePayloadFingerprint})`
+    );
+  } else {
+    assert(
+      !preflight.runtimePayloadFingerprint,
+      'Legacy preflight unexpectedly declares runtimePayloadFingerprint for a package without embedded code/package-identity.js'
+    );
+  }
+
+  return {
+    sourcePackageDir: resolvedPkgDir,
+    packageFingerprint: actualPackageFingerprint,
+    runtimePayloadFingerprint: actualRuntimePayloadFingerprint,
+    wasmBrSha256: actualWasmBrSha256,
+    wasmDecompressedSha256: actualWasmDecompressedSha256,
+    pckSha256: actualPckSha256,
+    isLegacyPackage: !isStage1011OrNewer,
+  };
+}
+
+function computeProtectedStageDirs({ repoRoot = REPO_ROOT, activeWorkOrder = null } = {}) {
+  const stage1Root = path.join(path.resolve(repoRoot), '.generated-checks', 'work-orders', 'stage1');
+  const protectedDirs = [
+    path.join(stage1Root, 'stage1-007'),
+    path.join(stage1Root, 'stage1-008'),
+    path.join(stage1Root, 'stage1-009'),
+    path.join(stage1Root, 'stage1-010'),
+  ];
+  const stage1011Dir = path.join(stage1Root, 'stage1-011');
+  if (activeWorkOrder === 'stage1-011') {
+    if (fs.existsSync(stage1011Dir)) {
+      for (const entry of fs.readdirSync(stage1011Dir, { withFileTypes: true })) {
+        if (entry.isDirectory() && (/^(?:review|recheck|verification|release)-/i.test(entry.name) || /^implementation-0[123]$/i.test(entry.name))) {
+          protectedDirs.push(path.join(stage1011Dir, entry.name));
+        }
+      }
+    }
+  } else {
+    protectedDirs.push(stage1011Dir);
+  }
+  const stage1012Dir = path.join(stage1Root, 'stage1-012');
+  if (fs.existsSync(stage1012Dir)) {
+    for (const entry of fs.readdirSync(stage1012Dir, { withFileTypes: true })) {
+      if (entry.isDirectory() && /^(?:review|recheck|verification|release)-/i.test(entry.name)) {
+        protectedDirs.push(path.join(stage1012Dir, entry.name));
+      }
+    }
+  }
+  return protectedDirs;
+}
+
 function copyDirectoryRecursive(src, dst) {
   fs.mkdirSync(dst, { recursive: true });
   for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
@@ -1762,6 +2046,9 @@ function stageIsolatedDevToolsProject({
   requestedAppId = null,
   appIdSource = 'none',
   alignCompileType = true,
+  disableUrlCheck = false,
+  protectedDirs = null,
+  activeWorkOrder = null,
   budgets = DEFAULT_BUDGETS_MB,
 }) {
   assert(preflight && preflight.status === 'passed', 'Preflight must pass before staging an isolated DevTools copy');
@@ -1770,20 +2057,28 @@ function stageIsolatedDevToolsProject({
 
   assert(!isWithinOrSame(resolvedSource, resolvedStaged), 'Isolated staged directory must not equal or be inside the source package directory');
   assert(!isWithinOrSame(resolvedStaged, resolvedSource), 'Source package directory must not be inside the staged directory');
+
+  // P2 #4: Determine protected directories from explicit run-start snapshot (or env snapshot captured at run start),
+  // so a brand-new output directory created during the current run is never falsely intercepted mid-run!
+  let protectedStageDirs;
+  if (Array.isArray(protectedDirs)) {
+    protectedStageDirs = protectedDirs.map(d => path.resolve(d));
+  } else if (process.env.GODOTCSX_PROTECTED_DIRS_SNAPSHOT) {
+    const parsedSnap = JSON.parse(process.env.GODOTCSX_PROTECTED_DIRS_SNAPSHOT);
+    assert(Array.isArray(parsedSnap), 'GODOTCSX_PROTECTED_DIRS_SNAPSHOT must be a JSON array');
+    protectedStageDirs = parsedSnap.map(d => path.resolve(d));
+  } else {
+    protectedStageDirs = computeProtectedStageDirs({ repoRoot: REPO_ROOT, activeWorkOrder });
+  }
+  // Always unconditionally protect frozen historical work orders stage1-007..010 (and stage1-011 unless activeWorkOrder === 'stage1-011').
   const stage1Root = path.join(REPO_ROOT, '.generated-checks', 'work-orders', 'stage1');
-  const protectedStageDirs = [
-    path.join(stage1Root, 'stage1-007'),
-    path.join(stage1Root, 'stage1-008'),
-    path.join(stage1Root, 'stage1-009'),
-    path.join(stage1Root, 'stage1-010'),
-  ];
-  const stage1011Dir = path.join(stage1Root, 'stage1-011');
-  if (fs.existsSync(stage1011Dir)) {
-    for (const entry of fs.readdirSync(stage1011Dir, { withFileTypes: true })) {
-      if (entry.isDirectory() && (/^(?:review|recheck|verification)-/i.test(entry.name) || /^implementation-0[12]$/i.test(entry.name))) {
-        protectedStageDirs.push(path.join(stage1011Dir, entry.name));
-      }
-    }
+  for (const frozen of ['stage1-007', 'stage1-008', 'stage1-009', 'stage1-010']) {
+    const p = path.join(stage1Root, frozen);
+    if (!protectedStageDirs.some(existing => isWithinOrSame(existing, p))) protectedStageDirs.push(p);
+  }
+  if (activeWorkOrder !== 'stage1-011' && process.env.GODOTCSX_ACTIVE_WORK_ORDER !== 'stage1-011') {
+    const p011 = path.join(stage1Root, 'stage1-011');
+    if (!protectedStageDirs.some(existing => isWithinOrSame(existing, p011))) protectedStageDirs.push(p011);
   }
   for (const protectedDir of protectedStageDirs) {
     assert(!isWithinOrSame(protectedDir, resolvedStaged), `Refusing to stage inside read-only archived directory: ${protectedDir}`);
@@ -1816,15 +2111,25 @@ function stageIsolatedDevToolsProject({
   const trimmedAppId = typeof requestedAppId === 'string' ? requestedAppId.trim() : '';
   const appIdInjected = Boolean(trimmedAppId) && trimmedAppId !== sourceConfig.appid;
   const compileTypeAligned = Boolean(alignCompileType) && stagedConfig.compileType !== 'game';
+  const originalUrlCheck = sourceConfig.setting ? sourceConfig.setting.urlCheck : undefined;
+  const urlCheckTemporarilyDisabled = Boolean(disableUrlCheck) && originalUrlCheck !== false;
 
   if (appIdInjected) {
     stagedConfig.appid = trimmedAppId;
-    stagedConfig.setting = { ...(stagedConfig.setting || {}), urlCheck: false };
     changedFields.push({
       field: 'appid',
       before: classifyAppId(sourceConfig.appid),
       after: classifyAppId(trimmedAppId),
       source: appIdSource,
+    });
+  }
+  if (urlCheckTemporarilyDisabled) {
+    stagedConfig.setting = { ...(stagedConfig.setting || {}), urlCheck: false };
+    changedFields.push({
+      field: 'setting.urlCheck',
+      before: originalUrlCheck,
+      after: false,
+      reason: 'Temporarily disabled domain check in isolated copy ONLY for local loopback verification; restored on close/error/timeout',
     });
   }
   if (compileTypeAligned) {
@@ -1836,13 +2141,14 @@ function stageIsolatedDevToolsProject({
     stagedConfig.compileType = 'game';
   }
 
-  const configModified = appIdInjected || compileTypeAligned;
+  const configModified = appIdInjected || urlCheckTemporarilyDisabled || compileTypeAligned;
   if (configModified) {
     fs.writeFileSync(stagedConfigPath, `${JSON.stringify(stagedConfig, null, 2)}\n`, 'utf8');
     allowedConfigDiffs.push({
       path: 'project.config.json',
       reason: [
-        appIdInjected ? `Isolated copy AppID injection (${appIdSource}) and urlCheck=false` : null,
+        appIdInjected ? `Isolated copy AppID injection (${appIdSource})` : null,
+        urlCheckTemporarilyDisabled ? 'Temporary isolated-copy setting.urlCheck=false for local loopback server (restored after run)' : null,
         compileTypeAligned ? 'Aligned WeChat MiniGame compileType to canonical "game" without altering libVersion or SDK settings' : null,
       ].filter(Boolean).join('; '),
       previousAppIdKind: classifyAppId(sourceConfig.appid),
@@ -1887,6 +2193,8 @@ function stageIsolatedDevToolsProject({
     appIdSource: appIdInjected ? appIdSource : 'none',
     appIdKind: classifyAppId(stagedConfig.appid),
     isPlaceholderAppId: isPlaceholderAppId(stagedConfig.appid),
+    urlCheckTemporarilyDisabled,
+    originalUrlCheck: originalUrlCheck === undefined ? true : Boolean(originalUrlCheck),
     compileType: stagedConfig.compileType,
     libVersion: stagedConfig.libVersion,
     allowedConfigDiffs,
@@ -1973,15 +2281,15 @@ function auditStagedProjectAfterIdeOpen({
             changedFields.push({ field: 'compileType', before: beforeObj[key], after: afterObj[key] });
           } else if (key === 'setting') {
             assert(
-              expectedConfigFields.has('appid'),
-              'Unexpected project.config.json setting mutation after IDE open without AppID injection'
+              expectedConfigFields.has('setting.urlCheck') || expectedConfigFields.has('appid'),
+              'Unexpected project.config.json setting mutation after IDE open'
             );
             const beforeSetting = (beforeObj.setting && typeof beforeObj.setting === 'object') ? beforeObj.setting : {};
             const afterSetting = (afterObj.setting && typeof afterObj.setting === 'object') ? afterObj.setting : {};
             for (const sk of new Set([...Object.keys(beforeSetting), ...Object.keys(afterSetting)])) {
               if (JSON.stringify(beforeSetting[sk]) !== JSON.stringify(afterSetting[sk])) {
                 assert(
-                  sk === 'urlCheck' && afterSetting.urlCheck === false,
+                  sk === 'urlCheck' && afterSetting.urlCheck === false && expectedConfigFields.has('setting.urlCheck'),
                   `Unexpected project.config.json setting.${sk} mutation after IDE open: ${JSON.stringify(beforeSetting[sk])} -> ${JSON.stringify(afterSetting[sk])}`
                 );
               }
@@ -3167,6 +3475,7 @@ function verifyWeChatRuntimeLog({
     resumeChain: resumeChainResult,
     manualChecklistGaps,
     startupTimeline: startupTimelineResult,
+    dataPatch: parseDataPatchLog(lines),
     memoryBaselineMB,
     memoryPeriodicSampleCount: memoryPeriodicSamples.length,
     memoryPeriodicPeakMB,
@@ -4545,7 +4854,84 @@ function verifyHostAudioChain(lines, {
   };
 }
 
-function scrubStagedAppId(stagedDir) {
+function parseDataPatchLog(lines) {
+  const result = {
+    patchLine: null,
+    status: null,
+    reason: null,
+    version: null,
+    source: null,
+    files: null,
+    packMB: null,
+    verifyMs: null,
+    totalMs: null,
+    updateRejectedLine: null,
+    updateRejectedReason: null,
+    preservedVersion: null,
+    mountLine: null,
+    mountStatus: null,
+    mountPath: null,
+    sceneDataStateLine: null,
+    sceneDataState: null,
+  };
+  for (const raw of lines) {
+    const line = String(raw || '');
+    if (line.includes('GODOTCSX_DATA_PATCH_UPDATE=')) {
+      result.updateRejectedLine = line;
+      const rm = line.match(/\breason=([^\s]+)/);
+      if (rm) result.updateRejectedReason = rm[1];
+      const pm = line.match(/\bpreserved_version=(\d+)/);
+      if (pm) result.preservedVersion = Number(pm[1]);
+    } else if (line.includes('GODOTCSX_DATA_PATCH_MOUNT=')) {
+      result.mountLine = line;
+      const sm = line.match(/GODOTCSX_DATA_PATCH_MOUNT=([^\s]+)/);
+      if (sm) result.mountStatus = sm[1];
+      const pm = line.match(/\bpath=([^\s]+)/);
+      if (pm) result.mountPath = pm[1];
+    } else if (line.includes('GODOTCSX_DATA_PATCH=')) {
+      result.patchLine = line;
+      const sm = line.match(/GODOTCSX_DATA_PATCH=([^\s]+)/);
+      if (sm) result.status = sm[1];
+      const rm = line.match(/\breason=([^\s]+)/);
+      if (rm) result.reason = rm[1];
+      const vm = line.match(/\bversion=(\d+)/);
+      if (vm) result.version = Number(vm[1]);
+      const srcm = line.match(/\bsource=([^\s]+)/);
+      if (srcm) result.source = srcm[1];
+      const fm = line.match(/\bfiles=(\d+)/);
+      if (fm) result.files = Number(fm[1]);
+      const pmb = line.match(/\bpack_mb=([0-9.]+)/);
+      if (pmb) result.packMB = Number(pmb[1]);
+      const vms = line.match(/\bverify_ms=([0-9.]+)/);
+      if (vms) result.verifyMs = Number(vms[1]);
+      const tms = line.match(/\btotal_ms=([0-9.]+)/);
+      if (tms) result.totalMs = Number(tms[1]);
+    } else if (line.includes('GODOTCSX_SCENE_DATA_STATE')) {
+      result.sceneDataStateLine = line;
+      const pm = line.match(/\bpatch_mounted=(\d+)/);
+      const sl = line.match(/\bscore_limit=(-?\d+)/);
+      const sb = line.match(/\bshow_banner=([^\s]+)/);
+      const ti = line.match(/\btitle=(.+?)\s+config_version=/);
+      const cv = line.match(/\bconfig_version=([^\s]+)/);
+      const bl = line.match(/\bbanner_label=([^\s]+)/);
+      const bm = line.match(/\bbonus_multiplier=([^\s]+)/);
+      const cvNum = cv ? Number(cv[1]) : NaN;
+      const bmNum = bm ? Number(bm[1]) : NaN;
+      result.sceneDataState = {
+        patchMounted: pm ? pm[1] === '1' : null,
+        scoreLimit: sl ? Number(sl[1]) : null,
+        showBanner: sb ? sb[1].toLowerCase() === 'true' : null,
+        title: ti ? ti[1] : null,
+        configVersion: cv ? (Number.isFinite(cvNum) ? cvNum : cv[1]) : null,
+        bannerLabel: bl ? bl[1] : null,
+        bonusMultiplier: bm ? (Number.isFinite(bmNum) ? bmNum : bm[1]) : null,
+      };
+    }
+  }
+  return result;
+}
+
+function scrubStagedAppId(stagedDir, { restoreUrlCheck = true, targetUrlCheck = true } = {}) {
   const resolved = path.resolve(stagedDir);
   const configPath = path.join(resolved, 'project.config.json');
   assert(fs.existsSync(configPath), `Cannot scrub AppID: missing project.config.json in ${resolved}`);
@@ -4558,8 +4944,18 @@ function scrubStagedAppId(stagedDir) {
   }
   assert(cfg && typeof cfg === 'object' && !Array.isArray(cfg), `Cannot scrub AppID: project.config.json is not a JSON object (${configPath})`);
 
+  let dirty = false;
   if (cfg.appid !== 'touristappid') {
     cfg.appid = 'touristappid';
+    dirty = true;
+  }
+  let urlCheckRestored = false;
+  if (restoreUrlCheck && cfg.setting && typeof cfg.setting === 'object' && cfg.setting.urlCheck !== targetUrlCheck) {
+    cfg.setting = { ...cfg.setting, urlCheck: Boolean(targetUrlCheck) };
+    dirty = true;
+    urlCheckRestored = true;
+  }
+  if (dirty) {
     fs.writeFileSync(configPath, `${JSON.stringify(cfg, null, 2)}\n`, 'utf8');
   }
 
@@ -4568,6 +4964,13 @@ function scrubStagedAppId(stagedDir) {
   const reloaded = JSON.parse(reloadedRaw.replace(/^\uFEFF/, ''));
   assert.equal(reloaded.appid, 'touristappid', `AppID scrub writeback verification failed in ${configPath}`);
   assert(!/\bwx[0-9a-f]{16}\b/i.test(reloadedRaw), `Residual WeChat AppID pattern detected in ${configPath} after scrub`);
+  if (restoreUrlCheck && reloaded.setting && typeof reloaded.setting === 'object') {
+    assert.equal(
+      reloaded.setting.urlCheck,
+      Boolean(targetUrlCheck),
+      `urlCheck restore writeback verification failed in ${configPath}`
+    );
+  }
 
   const privateConfigPath = path.join(resolved, 'project.private.config.json');
   let privateConfigRemoved = false;
@@ -4581,6 +4984,8 @@ function scrubStagedAppId(stagedDir) {
     cleaned: true,
     configPath,
     appIdKind: classifyAppId(reloaded.appid),
+    urlCheck: reloaded.setting ? reloaded.setting.urlCheck : null,
+    urlCheckRestored,
     privateConfigRemoved,
   };
 }
@@ -4603,6 +5008,8 @@ module.exports = {
   summarizePackageSizes,
   selectPackageFromAcceptance,
   preflightMiniGamePackage,
+  verifyPreflightAgainstPackage,
+  computeProtectedStageDirs,
   resolveRequestedAppId,
   stageIsolatedDevToolsProject,
   auditStagedProjectAfterIdeOpen,
@@ -4612,6 +5019,7 @@ module.exports = {
   detectConnectedDevices,
   parseTouchAndLifecycleTimeline,
   parseAudioTimeline,
+  parseDataPatchLog,
   verifyTouchSceneChain,
   verifyBackgroundResumeChain,
   verifyHostAudioChain,

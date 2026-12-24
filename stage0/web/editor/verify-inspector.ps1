@@ -12,11 +12,14 @@ $web = Split-Path $PSScriptRoot
 if (-not $OutputRoot) { $OutputRoot = Join-Path $web "../../.generated-checks/work-orders/stage1/stage1-007/inspector" }
 $run = Join-Path ([IO.Path]::GetFullPath($OutputRoot)) ("editor-" + [guid]::NewGuid().ToString("N"))
 $project = (New-Item -ItemType Directory -Path "$run/editor" -Force).FullName
-New-Item -ItemType Directory -Path "$project/addons/verification","$project/managed","$project/scenes" -Force | Out-Null
+New-Item -ItemType Directory -Path "$project/addons/verification","$project/managed","$project/scenes","$project/data" -Force | Out-Null
 foreach ($file in @("main.gd", "main.tscn", "global_script_class_cache.cfg")) {
     Copy-Item -LiteralPath "$web/project/$file" -Destination "$project/$file"
 }
 Copy-Item -LiteralPath "$web/project/scenes/probe.tscn" -Destination "$project/scenes/probe.tscn"
+if (Test-Path -LiteralPath "$web/project/data/stage1-config.json" -PathType Leaf) {
+    Copy-Item -LiteralPath "$web/project/data/stage1-config.json" -Destination "$project/data/stage1-config.json" -Force
+}
 $addon = "$project/addons/godotcsx"
 New-Item -ItemType Directory -Path $addon -Force | Out-Null
 Copy-Item -Path "$PSScriptRoot/addons/godotcsx/*.gd","$PSScriptRoot/addons/godotcsx/plugin.cfg" -Destination $addon

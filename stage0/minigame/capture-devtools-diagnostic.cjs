@@ -33,6 +33,11 @@ function parseArgs(argv) {
     interactiveProbe: false,
     audioProbe: false,
     probeCycles: 3,
+    dataPatchUrl: null,
+    dataPatchPubkey: null,
+    dataPatchTimeoutMs: 3000,
+    dataPatchNamespace: null,
+    disableUrlCheck: false,
     label: null,
   };
   for (let i = 0; i < argv.length; i++) {
@@ -53,6 +58,11 @@ function parseArgs(argv) {
     else if (a === '--interactive-probe') opts.interactiveProbe = true;
     else if (a === '--audio-probe') opts.audioProbe = true;
     else if (a === '--probe-cycles') opts.probeCycles = Number(argv[++i]);
+    else if (a === '--data-patch-url') opts.dataPatchUrl = argv[++i];
+    else if (a === '--data-patch-pubkey') opts.dataPatchPubkey = argv[++i];
+    else if (a === '--data-patch-timeout-ms') opts.dataPatchTimeoutMs = Number(argv[++i]);
+    else if (a === '--data-patch-namespace') opts.dataPatchNamespace = argv[++i];
+    else if (a === '--disable-url-check') opts.disableUrlCheck = true;
     else if (a === '--label') opts.label = argv[++i];
     else throw new Error(`Unknown option: ${a}`);
   }
@@ -194,6 +204,11 @@ async function main() {
   }
   const secrets = [resolvedAppId.appId, process.env.WECHAT_DEVTOOLS_CLI_TOKEN].filter(Boolean);
 
+  if (opts.dataPatchUrl && !/^http:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?\//i.test(String(opts.dataPatchUrl).trim())) {
+    throw new Error(`Refusing non-loopback --data-patch-url: ${opts.dataPatchUrl}. Local verification MUST use 127.0.0.1 or localhost.`);
+  }
+  const needTempDisableUrlCheck = Boolean(opts.dataPatchUrl || opts.disableUrlCheck);
+
   const stagedDir = path.join(outputDir, `staged-${runId}`);
   const staging = stageIsolatedDevToolsProject({
     preflight,
@@ -201,16 +216,25 @@ async function main() {
     requestedAppId: resolvedAppId.appId,
     appIdSource: resolvedAppId.source,
     alignCompileType: true,
+    disableUrlCheck: needTempDisableUrlCheck,
   });
 
-  const uniqueFileName = `godotcsx-stage1-011-r2-${runId}.json`;
+  const uniqueFileName = `godotcsx-stage1-012-${runId}.json`;
+  const effectiveWrapperVersion = opts.dataPatchUrl ? Math.max(6, opts.wrapperVersion) : opts.wrapperVersion;
   const diagnosticWrapperOptions = {
-    wrapperVersion: opts.wrapperVersion,
+    wrapperVersion: effectiveWrapperVersion,
     flushMode: opts.flushMode,
     startupMode: opts.startupMode,
     interactiveProbe: opts.interactiveProbe,
     audioProbe: opts.audioProbe,
     probeCycles: opts.probeCycles,
+    dataPatchConfig: opts.dataPatchUrl ? {
+      manifestUrl: opts.dataPatchUrl,
+      publicKeyBase64: opts.dataPatchPubkey || null,
+      timeoutMs: opts.dataPatchTimeoutMs,
+      storageNamespace: opts.dataPatchNamespace || runId,
+      requireLoopbackUrl: true,
+    } : null,
   };
   const hookInfo = injectDiagnosticLogHook(stagedDir, uniqueFileName, runId, diagnosticWrapperOptions);
 
@@ -311,7 +335,10 @@ async function main() {
           runDevToolsCli(devtools.cliPath, ['close', '--project', stagedDir], { timeoutMs: 15000, secrets });
         } catch {}
       }
-      postCloseScrubDetail = scrubStagedAppId(stagedDir);
+      postCloseScrubDetail = scrubStagedAppId(stagedDir, {
+        restoreUrlCheck: true,
+        targetUrlCheck: staging.originalUrlCheck !== false,
+      });
       postCloseAppIdScrubbed = Boolean(postCloseScrubDetail && postCloseScrubDetail.cleaned);
     }
   }
@@ -392,6 +419,8 @@ async function main() {
     captureOverhead: (diagData && diagData.captureOverhead) || null,
     startupTimeline: parsedStartupTimeline,
     postCloseAppIdScrubbed,
+    postCloseUrlCheckRestored: Boolean(postCloseScrubDetail && postCloseScrubDetail.urlCheck === (staging.originalUrlCheck !== false)),
+    urlCheckTemporarilyDisabled: Boolean(staging.urlCheckTemporarilyDisabled),
     payloadIntegrity: {
       allNonEntryFilesIdentical,
       entryWrapperVerified,
@@ -399,8 +428,12 @@ async function main() {
       mutatedFiles: [
         opts.interactiveProbe
           ? 'game.js (diagnostic console mirror + labeled event-injection probe wrapper)'
-          : 'game.js (read-only console/wx.onError mirror hook)',
-        'project.config.json (appid + compileType=game, scrubbed to touristappid after close)',
+          : (opts.dataPatchUrl
+            ? 'game.js (diagnostic console mirror + loopback data-patch diagnostic wrapper)'
+            : 'game.js (read-only console/wx.onError mirror hook)'),
+        staging.urlCheckTemporarilyDisabled
+          ? 'project.config.json (appid + compileType=game + temporary urlCheck=false, both scrubbed/restored to touristappid & urlCheck=true after close)'
+          : 'project.config.json (appid + compileType=game, scrubbed to touristappid after close)',
       ],
     },
     timing: {

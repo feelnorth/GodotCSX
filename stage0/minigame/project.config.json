@@ -6,7 +6,7 @@
   "appid": "touristappid",
   "projectname": "GodotCSX Stage 0 mini-game",
   "setting": {
-    "urlCheck": false,
+    "urlCheck": true,
     "es6": true,
     "enhance": true,
     "minified": true,

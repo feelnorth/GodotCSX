@@ -40,10 +40,16 @@ internal sealed class HudPanelNode : ControlScript
     public override void _Ready()
     {
         Node? parent = GetParent();
+        bool dataPatchMounted = Environment.GetEnvironmentVariable("GODOTCSX_DATA_PATCH_MOUNTED") == "1";
+        string cfgVersion = Environment.GetEnvironmentVariable("GODOTCSX_CONFIG_VERSION") ?? "1";
+        string cfgBanner = Environment.GetEnvironmentVariable("GODOTCSX_CONFIG_BANNER_LABEL") ?? "base-v1";
+        string cfgMultiplier = Environment.GetEnvironmentVariable("GODOTCSX_CONFIG_BONUS_MULTIPLIER") ?? "1";
+        bool exportValid = dataPatchMounted
+            ? (ScoreLimit > 0 && !string.IsNullOrEmpty(Title))
+            : (ScoreLimit == 2048 && ShowBanner && Title == "HUD-计分板-🏆");
         if (!_initialized || _ready || !IsInsideTree() || GetName() != "HudPanel" ||
-            parent == null || parent.GetName() != "CSharpScriptPlayer" ||
-            ScoreLimit != 2048 || !ShowBanner || Title != "HUD-计分板-🏆")
-            throw new InvalidOperationException($"HudPanelNode ready state invalid. initialized={_initialized}, ready={_ready}, insideTree={IsInsideTree()}, name={GetName()}, parent={parent?.GetName()}, scoreLimit={ScoreLimit}, showBanner={ShowBanner}, title={Title}");
+            parent == null || parent.GetName() != "CSharpScriptPlayer" || !exportValid)
+            throw new InvalidOperationException($"HudPanelNode ready state invalid. initialized={_initialized}, ready={_ready}, insideTree={IsInsideTree()}, name={GetName()}, childCount={GetChildCount()}, parent={parent?.GetName()}, scoreLimit={ScoreLimit}, showBanner={ShowBanner}, title={Title}, patchMounted={dataPatchMounted}");
 
         SetSize(new Vector2 { X = 320f, Y = 96f });
         Vector2 size = GetSize();
@@ -58,6 +64,7 @@ internal sealed class HudPanelNode : ControlScript
         Stage0Exports.ActiveHudScript = this;
         _ready = true;
         Console.WriteLine($"GODOTCSX_CHECK_CONTROL_API=PASS size={size.X}x{size.Y} visible={visibleRestored}");
+        Console.WriteLine($"GODOTCSX_SCENE_DATA_STATE script=HudPanelNode patch_mounted={(dataPatchMounted ? 1 : 0)} score_limit={ScoreLimit} show_banner={ShowBanner} title={Title} config_version={cfgVersion} banner_label={cfgBanner} bonus_multiplier={cfgMultiplier}");
         Console.WriteLine("GODOTCSX_CHECK_HUD_READY=PASS");
     }
 

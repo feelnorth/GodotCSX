@@ -72,6 +72,7 @@ function parseArgs(argv) {
     noBuildManifest: false,
     audioFilePath: null,
     noAudioCue: false,
+    dataPatchPublicKey: null,
     maxMainPackageMB: 4.0,
     maxGodotSubpackageMB: 5.0,
     maxTotalPackageMB: 30.0,
@@ -88,6 +89,8 @@ function parseArgs(argv) {
       options.audioFilePath = argv[++i];
     } else if (arg === '--no-audio-cue') {
       options.noAudioCue = true;
+    } else if (arg === '--data-patch-pubkey') {
+      options.dataPatchPublicKey = argv[++i];
     } else if (arg === '--max-main-mb') {
       options.maxMainPackageMB = Number(argv[++i]);
     } else if (arg === '--max-godot-subpackage-mb') {
@@ -256,7 +259,7 @@ function buildWeChatMiniGamePackage(sourceDirArg, packageDirArg, options = {}) {
     fs.rmSync(resolvedOutput, { recursive: true });
   }
 
-  for (const directory of ['code', 'subpackage/godot', 'subpackage/assets']) {
+  for (const directory of ['code', 'code/vendor', 'subpackage/godot', 'subpackage/assets']) {
     fs.mkdirSync(path.join(packageDirectory, directory), { recursive: true });
   }
   for (const name of ['godot', 'assets']) {
@@ -274,6 +277,9 @@ function buildWeChatMiniGamePackage(sourceDirArg, packageDirArg, options = {}) {
     }
   }
   fs.copyFileSync(path.join(__dirname, 'runtime.js'), path.join(packageDirectory, 'code/runtime.js'));
+  fs.copyFileSync(path.join(__dirname, 'data-patch-runtime.js'), path.join(packageDirectory, 'code/data-patch-runtime.js'));
+  fs.copyFileSync(path.join(__dirname, 'vendor', 'tweetnacl-1.0.3.nacl-fast.min.js'), path.join(packageDirectory, 'code/vendor/tweetnacl-1.0.3.nacl-fast.min.js'));
+  fs.copyFileSync(path.join(__dirname, 'vendor', 'fast-sha256-1.3.0.min.js'), path.join(packageDirectory, 'code/vendor/fast-sha256-1.3.0.min.js'));
   fs.copyFileSync(path.join(sourceDirectory, 'godot.wasm.br'), path.join(packageDirectory, 'subpackage/godot/godot.wasm.br'));
   fs.copyFileSync(path.join(sourceDirectory, 'godot.pck'), path.join(packageDirectory, 'subpackage/assets/godot.pck.bin.txt'));
   for (const name of ['godot.audio.worklet.js', 'godot.audio.position.worklet.js']) {
@@ -281,6 +287,63 @@ function buildWeChatMiniGamePackage(sourceDirArg, packageDirArg, options = {}) {
     if (fs.existsSync(source)) fs.copyFileSync(source, path.join(packageDirectory, 'code', name));
   }
   fs.writeFileSync(path.join(packageDirectory, 'code/godot.runtime.js'), runtime);
+
+  // Embed Ed25519 PUBLIC key metadata ONLY (never a private key!) for Stage 1-012 signed data hot-patch verification.
+  let dataPatchPublicKey = {
+    schema: 1,
+    algorithm: 'Ed25519',
+    configured: false,
+    publicKeyId: null,
+    publicKeyBase64: null,
+  };
+  if (options.dataPatchPublicKey) {
+    let rawPubBytes = null;
+    const rawSpec = String(options.dataPatchPublicKey).trim();
+    if (/PRIVATE\s+KEY/i.test(rawSpec)) {
+      fs.rmSync(packageDirectory, { recursive: true, force: true });
+      throw new Error('Refusing private key material in --data-patch-pubkey; supply ONLY an Ed25519 public key.');
+    }
+    if (fs.existsSync(rawSpec) && fs.statSync(rawSpec).isFile()) {
+      const content = fs.readFileSync(rawSpec, 'utf8').trim();
+      if (/PRIVATE\s+KEY/i.test(content)) {
+        fs.rmSync(packageDirectory, { recursive: true, force: true });
+        throw new Error(`Refusing private key file in --data-patch-pubkey: ${rawSpec}`);
+      }
+      if (content.includes('BEGIN PUBLIC KEY')) {
+        const pubObj = crypto.createPublicKey(content);
+        if (pubObj.asymmetricKeyType !== 'ed25519') {
+          fs.rmSync(packageDirectory, { recursive: true, force: true });
+          throw new Error(`Expected Ed25519 public key, got ${pubObj.asymmetricKeyType}`);
+        }
+        const der = pubObj.export({ type: 'spki', format: 'der' });
+        rawPubBytes = der.subarray(der.length - 32);
+      } else {
+        rawPubBytes = Buffer.from(content, 'base64');
+      }
+    } else if (rawSpec.includes('BEGIN PUBLIC KEY')) {
+      const pubObj = crypto.createPublicKey(rawSpec);
+      const der = pubObj.export({ type: 'spki', format: 'der' });
+      rawPubBytes = der.subarray(der.length - 32);
+    } else {
+      rawPubBytes = Buffer.from(rawSpec, 'base64');
+    }
+    if (!rawPubBytes || rawPubBytes.length !== 32) {
+      fs.rmSync(packageDirectory, { recursive: true, force: true });
+      throw new Error(`Ed25519 public key must decode to 32 bytes, got ${rawPubBytes ? rawPubBytes.length : 0}`);
+    }
+    dataPatchPublicKey = {
+      schema: 1,
+      algorithm: 'Ed25519',
+      configured: true,
+      publicKeyId: sha256(rawPubBytes).slice(0, 16),
+      publicKeyBase64: rawPubBytes.toString('base64'),
+    };
+  }
+  fs.writeFileSync(
+    path.join(packageDirectory, 'code/data-patch-pubkey.js'),
+    `'use strict';\nconst DATA_PATCH_PUBKEY = ${JSON.stringify(dataPatchPublicKey)};\nif (typeof module === 'object' && module.exports) { module.exports = DATA_PATCH_PUBKEY; } else { globalThis.__GODOTCSX_DATA_PATCH_PUBKEY__ = DATA_PATCH_PUBKEY; }\n`,
+    'utf8'
+  );
 
   // Bundle self-authored non-music test audio cue (or explicitly supplied local audio file) in main package assets/.
   let audioAsset = {
@@ -465,6 +528,7 @@ function buildWeChatMiniGamePackage(sourceDirArg, packageDirArg, options = {}) {
     },
     measurementExcludes: [...excludedPackageFiles, 'IDE-generated files'],
     audioAsset,
+    dataPatchPublicKey,
     systemRandomSource: 'wx.getRandomValues | wx.getUserCryptoManager().getRandomValues | native crypto.getRandomValues',
     graphicsCanvas: 'wx.createCanvas() / WebGL2 context',
     validation: { chrome: 'pending', wechatDeveloperTools: 'pending', iosDevice: 'pending', androidDevice: 'pending' },

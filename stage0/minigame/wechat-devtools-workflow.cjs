@@ -12,6 +12,7 @@ const {
   redactSensitiveText,
   selectPackageFromAcceptance,
   preflightMiniGamePackage,
+  verifyPreflightAgainstPackage,
   resolveRequestedAppId,
   stageIsolatedDevToolsProject,
   auditStagedProjectAfterIdeOpen,
@@ -29,7 +30,7 @@ const {
   HUMAN_ONLY_CONFIRMATION_ITEMS,
 } = require('./import-wechat-evidence.cjs');
 
-const DEFAULT_ACCEPTANCE = '.generated-checks/work-orders/stage1/stage1-011/implementation-03/acceptance.json';
+const DEFAULT_ACCEPTANCE = '.generated-checks/work-orders/stage1/stage1-012/implementation-01/acceptance.json';
 
 function parseArgs(argv) {
   const command = argv[0];
@@ -91,7 +92,9 @@ function writeJson(filePath, data) {
 
 function resolvePreflight(opts) {
   if (opts.preflightPath) {
-    return JSON.parse(fs.readFileSync(path.resolve(opts.preflightPath), 'utf8').replace(/^\uFEFF/, ''));
+    const loaded = JSON.parse(fs.readFileSync(path.resolve(opts.preflightPath), 'utf8').replace(/^\uFEFF/, ''));
+    verifyPreflightAgainstPackage(loaded, { packageDir: opts.packageDir });
+    return loaded;
   }
   if (opts.packageDir) {
     return preflightMiniGamePackage({
@@ -113,7 +116,7 @@ function resolvePreflight(opts) {
 
 function runLaunch(opts) {
   const runId = `devtools-${crypto.randomUUID()}`;
-  const outputDir = path.resolve(opts.outputDir || path.join(REPO_ROOT, '.generated-checks/work-orders/stage1/stage1-011/local-probe'));
+  const outputDir = path.resolve(opts.outputDir || path.join(REPO_ROOT, '.generated-checks/work-orders/stage1/stage1-012/local-probe'));
   fs.mkdirSync(outputDir, { recursive: true });
 
   const preflight = resolvePreflight(opts);
@@ -271,8 +274,11 @@ function runLaunch(opts) {
           runDevToolsCli(devtools.cliPath, ['close', '--project', stagedDir], { timeoutMs: 20000, secrets });
         } catch {}
       }
-      if (!staging.isPlaceholderAppId) {
-        postCloseScrubDetail = scrubStagedAppId(stagedDir);
+      if (!staging.isPlaceholderAppId || staging.urlCheckTemporarilyDisabled) {
+        postCloseScrubDetail = scrubStagedAppId(stagedDir, {
+          restoreUrlCheck: true,
+          targetUrlCheck: staging.originalUrlCheck !== false,
+        });
         postCloseAppIdScrubbed = Boolean(postCloseScrubDetail && postCloseScrubDetail.cleaned);
       }
     }
@@ -477,7 +483,7 @@ function main() {
 
   if (command === 'stage') {
     const preflight = resolvePreflight(opts);
-    const outDir = path.resolve(opts.outputDir || path.join(REPO_ROOT, '.generated-checks/work-orders/stage1/stage1-011/local-stage'));
+    const outDir = path.resolve(opts.outputDir || path.join(REPO_ROOT, '.generated-checks/work-orders/stage1/stage1-012/local-stage'));
     const resolvedAppId = resolveRequestedAppId({
       explicitAppId: opts.appId,
       envAppId: process.env.GODOTCSX_WECHAT_APP_ID,

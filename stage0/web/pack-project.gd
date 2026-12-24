@@ -361,6 +361,15 @@ func _init():
     if pack_all_scenes(packer, args[0], args[1], args[2]) != OK:
         quit(3)
         return
+    var data_dir_path = args[0].path_join("data")
+    if DirAccess.dir_exists_absolute(data_dir_path):
+        var data_files = DirAccess.get_files_at(data_dir_path)
+        data_files.sort()
+        for data_file in data_files:
+            if data_file.ends_with(".json") or data_file.ends_with(".cfg") or data_file.ends_with(".txt"):
+                if packer.add_file("res://data/" + data_file, data_dir_path.path_join(data_file)) != OK:
+                    quit(3)
+                    return
     var class_cache = args[0].path_join("global_script_class_cache.cfg")
     if not FileAccess.file_exists(class_cache):
         push_error("The empty global script class cache fixture is missing")

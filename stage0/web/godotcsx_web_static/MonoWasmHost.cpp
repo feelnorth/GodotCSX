@@ -467,6 +467,54 @@ bool MonoWasmHost::boot() {
 #endif
 
     const List<String> &arguments = OS::get_singleton()->get_cmdline_user_args();
+    // Stage 1-012 Layer 3: mount JS-verified signed data hot-patch PCK AFTER Mono assemblies
+    // are loaded from base pack (defense-in-depth against code replacement) and BEFORE scenes/data load.
+    bool data_patch_mounted = false;
+    String data_patch_pack;
+    for (const String &arg : arguments) {
+        if (arg.begins_with("--data-patch-pack=")) {
+            data_patch_pack = arg.substr(strlen("--data-patch-pack="));
+            break;
+        }
+    }
+    if (!data_patch_pack.is_empty()) {
+        const bool safe_vfs_path = data_patch_pack.begins_with("/godotcsx-stage0/") &&
+                data_patch_pack.ends_with(".pck") &&
+                !data_patch_pack.contains("..") &&
+                !data_patch_pack.contains("\\");
+        if (safe_vfs_path) {
+            Variant mount_result = ProjectSettings::get_singleton()->call("load_resource_pack", data_patch_pack, true, 0);
+            data_patch_mounted = mount_result.get_type() == Variant::BOOL && bool(mount_result);
+            if (data_patch_mounted) {
+                print_line(String("GODOTCSX_DATA_PATCH_MOUNT=PASS path=") + data_patch_pack);
+            } else {
+                print_line(String("GODOTCSX_DATA_PATCH_MOUNT=FALLBACK_LOAD_FAILED path=") + data_patch_pack);
+            }
+        } else {
+            print_line(String("GODOTCSX_DATA_PATCH_MOUNT=FALLBACK_UNSAFE_PATH path=") + data_patch_pack);
+        }
+    }
+    mono_wasm_setenv("GODOTCSX_DATA_PATCH_MOUNTED", data_patch_mounted ? "1" : "0");
+    String cfg_version = "1";
+    String cfg_banner = "base-v1";
+    String cfg_multiplier = "1";
+    Ref<FileAccess> stage_cfg_file = FileAccess::open("res://data/stage1-config.json", FileAccess::READ);
+    if (stage_cfg_file.is_valid()) {
+        Variant parsed_stage_cfg = JSON::parse_string(stage_cfg_file->get_as_text());
+        if (parsed_stage_cfg.get_type() == Variant::DICTIONARY) {
+            Dictionary stage_cfg_dict = parsed_stage_cfg;
+            if (stage_cfg_dict.has("configVersion")) cfg_version = stage_cfg_dict["configVersion"].stringify();
+            if (stage_cfg_dict.has("bannerLabel")) cfg_banner = String(stage_cfg_dict["bannerLabel"]);
+            if (stage_cfg_dict.has("bonusMultiplier")) cfg_multiplier = stage_cfg_dict["bonusMultiplier"].stringify();
+        }
+    }
+    CharString cfg_ver_utf8 = cfg_version.utf8();
+    CharString cfg_banner_utf8 = cfg_banner.utf8();
+    CharString cfg_mult_utf8 = cfg_multiplier.utf8();
+    mono_wasm_setenv("GODOTCSX_CONFIG_VERSION", cfg_ver_utf8.get_data());
+    mono_wasm_setenv("GODOTCSX_CONFIG_BANNER_LABEL", cfg_banner_utf8.get_data());
+    mono_wasm_setenv("GODOTCSX_CONFIG_BONUS_MULTIPLIER", cfg_mult_utf8.get_data());
+
     benchmark_enabled = arguments.find("--stage0-benchmark") != nullptr;
     const bool first_frame_only = arguments.find("--stage0-first-frame-only") != nullptr;
     const bool benchmark_exceptions = arguments.find("--stage0-eh-benchmark") != nullptr;

@@ -3,6 +3,7 @@ const WASM_PATH = "subpackage/godot/godot.wasm.br";
 const PACK_PATH = "subpackage/assets/godot.pck.bin.txt";
 const PACK_FILE_PATH = PACK_PATH;
 const INSTALLED_PACK = "/godotcsx-stage0/godot.pck";
+const INSTALLED_DATA_PATCH_PACK = "/godotcsx-stage0/data-patch.pck";
 const ENTROPY_BATCH_BYTES = 65536;
 
 function findPropertyDescriptor(target, name) {
@@ -97,6 +98,9 @@ class Stage0MiniGameHost {
     this.audioDriver = null;
     this.audioCapabilities = null;
     this.packageIdentity = options.packageIdentity || platform.__GODOTCSX_PACKAGE_IDENTITY__ || null;
+    this.dataPatchConfig = options.dataPatch || platform.__GODOTCSX_DATA_PATCH_CONFIG__ || null;
+    this.dataPatchManager = null;
+    this.dataPatchResult = null;
     this.runtimeSessionId = null;
     this.hostAudioSrc = options.audioSrc || platform.__GODOTCSX_AUDIO_SRC__ || "assets/stage1-test-cue.wav";
     this.userGestureUnlocked = false;
@@ -219,6 +223,9 @@ class Stage0MiniGameHost {
       entropyMode: this.entropyMode || null,
       audioDriver: this.audioDriver,
       hostAudioBackend: this.audioCapabilities ? this.audioCapabilities.hostAudioBackend : null,
+      dataPatchStatus: this.dataPatchResult ? this.dataPatchResult.status : "none",
+      dataPatchVersion: this.dataPatchResult ? (this.dataPatchResult.patchVersion || 0) : 0,
+      dataPatchVerifyMs: this.dataPatchResult ? (this.dataPatchResult.verifyMs ?? null) : null,
       parallelWasmAndAssets: isParallel,
       toastOnEveryLog: isLegacyToast,
       toastPolicy: isLegacyToast ? "all-godotcsx" : "fail-only",
@@ -303,30 +310,38 @@ class Stage0MiniGameHost {
 
     let module;
     let pack;
+    let patchResult = null;
     if (this.startupMode === "experimental-parallel" || this.startupMode === "optimized") {
       const godotSubPromise = this.loadSubpackage("godot");
       const assetsSubPromise = this.loadSubpackage("assets");
       const entropyPromise = this.requestEntropy().then(() => emitPackageIdentity());
       const assetsAndPackPromise = assetsSubPromise.then(() => this.readPack());
+      const patchPromise = entropyPromise.then(() => this.prepareDataPatch());
       const wasmModulePromise = Promise.all([godotSubPromise, entropyPromise]).then(() => instantiateGodotModule());
-      [module, pack] = await Promise.all([wasmModulePromise, assetsAndPackPromise]);
+      [module, pack, patchResult] = await Promise.all([wasmModulePromise, assetsAndPackPromise, patchPromise]);
     } else {
       await Promise.all([this.loadSubpackage("godot"), this.loadSubpackage("assets"), this.requestEntropy()]);
       emitPackageIdentity();
       pack = await this.readPack();
+      patchResult = await this.prepareDataPatch();
       module = await instantiateGodotModule();
     }
 
     this.beginPhase("pck_mount");
     module.FS.mkdirTree("/godotcsx-stage0");
     module.FS.writeFile(INSTALLED_PACK, new Uint8Array(pack), { canOwn: true });
+    const effectiveUserArgs = this.arguments.slice();
+    if (patchResult && patchResult.packBytes && (patchResult.status === "applied" || patchResult.status === "fallback_previous")) {
+      module.FS.writeFile(INSTALLED_DATA_PATCH_PACK, new Uint8Array(patchResult.packBytes), { canOwn: true });
+      effectiveUserArgs.push(`--data-patch-pack=${INSTALLED_DATA_PATCH_PACK}`);
+    }
     const pckMountSpan = this.endPhase("pck_mount");
     this.startupMilestonesMs.pckMountDoneMs = pckMountSpan.endMs;
     this.log("GODOTCSX_MINIGAME_PCK=PASS");
 
     module.initConfig({ canvas: this.canvas, canvasResizePolicy: 0, locale: "zh_CN", focusCanvas: false, virtualKeyboard: false, persistentDrops: false, godotPoolSize: 0 });
     const args = ["--main-pack", INSTALLED_PACK];
-    if (this.arguments.length) args.push("--", ...this.arguments);
+    if (effectiveUserArgs.length) args.push("--", ...effectiveUserArgs);
     this.beginPhase("call_main");
     module.callMain(args);
     const callMainSpan = this.endPhase("call_main");
@@ -334,6 +349,75 @@ class Stage0MiniGameHost {
     this.module = module;
     this.log("GODOTCSX_ENGINE=PASS");
     return module;
+  }
+
+  abortDataPatch(reason = "aborted_by_host") {
+    if (this.dataPatchManager && typeof this.dataPatchManager.abort === "function") {
+      this.dataPatchManager.abort(reason);
+    }
+  }
+
+  async prepareDataPatch() {
+    this.beginPhase("data_patch_verify");
+    const cfg = this.dataPatchConfig || this.platform.__GODOTCSX_DATA_PATCH_CONFIG__ || null;
+    let embeddedPub = this.platform.__GODOTCSX_DATA_PATCH_PUBKEY__ || null;
+    if (!embeddedPub && typeof require === "function") {
+      try { embeddedPub = require("./data-patch-pubkey.js"); } catch {}
+    }
+    const publicKeyBase64 = (cfg && cfg.publicKeyBase64)
+      || (embeddedPub && embeddedPub.publicKeyBase64)
+      || null;
+    const manifestUrl = (cfg && cfg.manifestUrl) || null;
+    const baseFp = (this.packageIdentity && this.packageIdentity.runtimePayloadFingerprint)
+      || (cfg && cfg.expectedBaseRuntimePayloadFingerprint)
+      || null;
+
+    if (!manifestUrl && !publicKeyBase64) {
+      const span = this.endPhase("data_patch_verify");
+      this.startupMilestonesMs.dataPatchVerifyMs = span.durationMs;
+      this.dataPatchResult = { status: "none", reason: "no_patch_configured", patchVersion: 0, packBytes: null, verifyMs: span.durationMs };
+      this.log("GODOTCSX_DATA_PATCH=NONE reason=no_patch_configured");
+      return this.dataPatchResult;
+    }
+
+    let mod = this.platform.GodotCSXDataPatch || null;
+    if (!mod && typeof require === "function") {
+      try { mod = require("./data-patch-runtime.js"); } catch {}
+    }
+    if (!mod || typeof mod.DataPatchManager !== "function") {
+      const span = this.endPhase("data_patch_verify");
+      this.startupMilestonesMs.dataPatchVerifyMs = span.durationMs;
+      this.dataPatchResult = { status: "fallback_base", reason: "data_patch_runtime_missing", patchVersion: 0, packBytes: null, verifyMs: span.durationMs };
+      this.log(`GODOTCSX_DATA_PATCH=FALLBACK_BASE reason=data_patch_runtime_missing version=0 verify_ms=${span.durationMs}`);
+      return this.dataPatchResult;
+    }
+
+    try {
+      this.dataPatchManager = new mod.DataPatchManager({
+        api: this.api,
+        platform: this.platform,
+        baseStorageDir: (cfg && cfg.baseStorageDir) || null,
+        storageNamespace: (cfg && cfg.storageNamespace) || "default",
+        fsAdapter: (cfg && cfg.fsAdapter) || null,
+        httpAdapter: (cfg && cfg.httpAdapter) || null,
+        log: msg => this.log(msg),
+      });
+      this.dataPatchResult = await this.dataPatchManager.prepareAtStartup({
+        manifestUrl,
+        publicKeyBase64,
+        expectedBaseRuntimePayloadFingerprint: baseFp,
+        timeoutMs: (cfg && cfg.timeoutMs) || 3000,
+        requireLoopbackUrl: Boolean(cfg && cfg.requireLoopbackUrl),
+        fallbackToBaseOnUpdateError: Boolean(cfg && cfg.fallbackToBaseOnUpdateError),
+      });
+    } catch (err) {
+      const detail = err && err.message ? err.message : String(err);
+      this.dataPatchResult = { status: "fallback_base", reason: "unexpected_patch_error", detail, patchVersion: 0, packBytes: null, verifyMs: 0 };
+      this.log(`GODOTCSX_DATA_PATCH=FALLBACK_BASE reason=unexpected_patch_error version=0 detail=${detail}`);
+    }
+    const span = this.endPhase("data_patch_verify");
+    this.startupMilestonesMs.dataPatchVerifyMs = span.durationMs;
+    return this.dataPatchResult;
   }
 
   configureGlobals() {
