@@ -173,8 +173,8 @@ function makeValidRealDevToolsLog(preflight, overrides = {}) {
     devtoolsVersion: '2.02.2612010',
     baseLibVersion: '3.7.0',
     platformMemoryMB: 128.5,
-    touchEvidence: { status: 'passed', eventCount: 2 },
-    lifecycleEvidence: { status: 'passed', hideObserved: true, showObserved: true, continuedRunningAfterResume: true, crashedAfterResume: false },
+    touchEvidence: { status: 'not_recorded', eventCount: 0 },
+    lifecycleEvidence: { status: 'not_recorded', hideObserved: false, showObserved: false, continuedRunningAfterResume: false, crashedAfterResume: false },
     lines,
     ...overrides,
   };
@@ -420,10 +420,20 @@ test('verifyWeChatRuntimeLog accepts valid real IDE log and rejects Chrome spoof
     assert.equal(verified.realHostMarkerCount, 5);
     assert.equal(verified.stage1RequiredMarkerCount, 45);
     assert.equal(verified.runtimeAot.count, 8);
-    assert.equal(verified.touchStatus, 'passed');
-    assert.equal(verified.backgroundResumeStatus, 'passed');
+    assert.equal(verified.touchStatus, 'not_recorded');
+    assert.equal(verified.backgroundResumeStatus, 'not_recorded');
     assert.equal(verified.peakWasmMemoryMB, 46.125);
     assert.equal(verified.platformMemoryMB, 128.5);
+
+    // Even in legacy schema: 1, bare metadata touch/lifecycle flags without real scene/lifecycle lines MUST be rejected!
+    const bareMetadataOnly = makeValidRealDevToolsLog(preflight, {
+      touchEvidence: { status: 'passed', eventCount: 2 },
+      lifecycleEvidence: { status: 'passed', hideObserved: true, showObserved: true, continuedRunningAfterResume: true, crashedAfterResume: false },
+    });
+    assert.throws(
+      () => verifyWeChatRuntimeLog({ logInput: bareMetadataOnly, preflight, targetEnvironment: 'wechat-devtools' }),
+      /Missing GODOTCSX_HOST_TOUCH events/
+    );
 
     // Negative 1: Chrome simulation log masquerading as IDE log (each Chrome-only marker rejected)
     for (const chromeOnly of CHROME_SIMULATION_ONLY_MARKERS) {

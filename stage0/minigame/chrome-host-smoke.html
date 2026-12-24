@@ -11,6 +11,7 @@
     const params = new URLSearchParams(location.search);
     const aotStrip = params.get("aot-strip") === "1" || params.get("aot-strip") === "true";
     const route = params.get("route") || (aotStrip ? "net10-aot-strip-eh-js" : "net10-aot-eh-js");
+    const hostProfile = params.get("host-profile") || "auto";
     const timeoutMs = Math.max(5000, Number(params.get("timeout-ms") || "60000"));
     const outputFile = params.get("output") || "chrome-minigame-worker.raw.json";
 
@@ -84,7 +85,7 @@
       });
     };
     const offscreen = canvas.transferControlToOffscreen();
-    worker.postMessage({ canvas: offscreen, aotStrip, route, timeoutMs }, [offscreen]);
+    worker.postMessage({ canvas: offscreen, aotStrip, route, timeoutMs, hostProfile }, [offscreen]);
   </script>
 </body>
 </html>

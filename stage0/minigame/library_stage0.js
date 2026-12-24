@@ -14,5 +14,16 @@ mergeInto(LibraryManager.library, {
     }
   },
   godotcsx_minigame_pump__deps: ['$GodotCSXMiniGameTimers'],
-  godotcsx_minigame_pump: function () { GodotCSXMiniGameTimers.pump(); }
+  godotcsx_minigame_pump: function () { GodotCSXMiniGameTimers.pump(); },
+  godotcsx_minigame_consume_touch_cancel: function (touchId) {
+    var queue = globalThis.__godotcsxPendingTouchCancels;
+    if (!Array.isArray(queue) || !queue.length) return 0;
+    for (var i = 0; i < queue.length; i++) {
+      if (queue[i] && queue[i].id === touchId) {
+        var entry = queue.splice(i, 1)[0];
+        return entry.reasonCode || 1;
+      }
+    }
+    return 0;
+  }
 });

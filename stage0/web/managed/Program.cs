@@ -200,6 +200,8 @@ public static class Stage0Exports
     public static bool BenchmarkEnabled { get; private set; }
     public static bool ScriptBenchmarkEnabled { get; private set; }
     public static int ActiveScriptInstanceCount => ScriptInstances.Count;
+    internal static GodotCSX.Stage0.MyCSharpNode? ActivePlayerScript { get; set; }
+    internal static GodotCSX.Stage0.HudPanelNode? ActiveHudScript { get; set; }
     private readonly struct ManagedScriptEntry
     {
         public readonly int ScriptId;
@@ -229,6 +231,7 @@ public static class Stage0Exports
         entries[9] = (nint)(delegate* unmanaged[Cdecl]<nint, int, byte, void>)&NotifyScriptInstance;
         entries[10] = (nint)(delegate* unmanaged[Cdecl]<nint, void>)&FreeScriptInstance;
         entries[11] = (nint)(delegate* unmanaged[Cdecl]<nint, int, double, byte>)&CallScriptInstance;
+        entries[12] = (nint)(delegate* unmanaged[Cdecl]<int, int, int, double, double, double, double, void>)&OnScreenTouch;
     }
 
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
@@ -372,13 +375,29 @@ public static class Stage0Exports
     {
         try
         {
-            if (data == 0 || !ScriptInstances.Remove(data))
+            if (data == 0 || !ScriptInstances.Remove(data, out var removed))
                 throw new InvalidOperationException("Missing or already released script instance.");
+            if (ReferenceEquals(removed.Instance, ActivePlayerScript)) ActivePlayerScript = null;
+            if (ReferenceEquals(removed.Instance, ActiveHudScript)) ActiveHudScript = null;
             ((GCHandle)data).Free();
             if (!ScriptBenchmarkEnabled)
                 Console.WriteLine("GODOTCSX_CHECK_SCRIPT_FREE=PASS");
         }
         catch (Exception error) { Console.Error.WriteLine($"GODOTCSX_CHECK_SCRIPT_FREE=FAIL {error}"); }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static void OnScreenTouch(int phase, int index, int cancelReason, double x, double y, double relX, double relY)
+    {
+        try
+        {
+            ActivePlayerScript?.OnTouchInput(phase, index, cancelReason, x, y, relX, relY);
+            ActiveHudScript?.OnTouchInput(phase, index, cancelReason, x, y);
+        }
+        catch (Exception error)
+        {
+            Console.Error.WriteLine($"GODOTCSX_CSHARP_TOUCH=FAIL {error}");
+        }
     }
 
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]

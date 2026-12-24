@@ -5,8 +5,10 @@ namespace GodotCSX.Stage0;
 
 internal sealed class MyCSharpNode : ScriptInstance
 {
+    private static int _nextInstanceId;
     [Export] public float TravelRate = 100f;
     [Export] public string Tag = "player";
+    private int _instanceId;
     private bool _initialized;
     private bool _ready;
     private bool _reportedProcess;
@@ -15,6 +17,20 @@ internal sealed class MyCSharpNode : ScriptInstance
     private int _collectibleSignalCount;
     private bool _waitingForSubsceneFree;
     private bool _reportedSubsceneFree;
+    private int _frameCount;
+    private readonly int[] _activeTouchIds = new int[16];
+    private readonly double[] _activeTouchLastX = new double[16];
+    private readonly double[] _activeTouchLastY = new double[16];
+    private int _activeTouchCount;
+    private int _primaryTouchId = -1;
+    private int _touchStartCount;
+    private int _touchMoveCount;
+    private int _touchEndCount;
+    private int _touchCancelCount;
+    private int _postResumeTouchStartCount;
+    private int _focusOutCount;
+    private int _focusInCount;
+    private int _postResumeFrames;
 
     public MyCSharpNode(nint owner) : base(owner) { }
 
@@ -22,6 +38,7 @@ internal sealed class MyCSharpNode : ScriptInstance
     {
         if (_initialized || TravelRate != 100f || Tag != "player")
             throw new InvalidOperationException("Script initialization order or field defaults are invalid.");
+        _instanceId = ++_nextInstanceId;
         _initialized = true;
         Console.WriteLine("GODOTCSX_CHECK_SCRIPT_INIT=PASS");
     }
@@ -55,6 +72,7 @@ internal sealed class MyCSharpNode : ScriptInstance
             throw new InvalidOperationException("Failed to disconnect collectible_picked C# signal callback.");
         callback.Dispose();
 
+        Stage0Exports.ActivePlayerScript = this;
         _waitingForSubsceneFree = true;
         _ready = true;
         Console.WriteLine("GODOTCSX_CHECK_CSHARP_NODE_INSTANTIATE=PASS");
@@ -68,13 +86,108 @@ internal sealed class MyCSharpNode : ScriptInstance
         Console.WriteLine($"GODOTCSX_CHECK_SUBSCENE_SIGNAL=PASS bonus={CollectibleNode.LastPickedBonus} item={CollectibleNode.LastPickedItem}");
     }
 
+    internal void OnTouchInput(int phase, int index, int cancelReason, double x, double y, double relX, double relY)
+    {
+        if (!_ready) return;
+        string phaseName;
+        string cancelReasonName = cancelReason == 2 ? "wx.onHide" : (cancelReason == 1 ? "platform" : "none");
+        double touchDeltaX = 0.0;
+        double touchDeltaY = 0.0;
+        if (phase == 0)
+        {
+            phaseName = "start";
+            int existing = -1;
+            for (int i = 0; i < _activeTouchCount; i++)
+            {
+                if (_activeTouchIds[i] == index) { existing = i; break; }
+            }
+            if (existing < 0 && _activeTouchCount < _activeTouchIds.Length)
+            {
+                _activeTouchIds[_activeTouchCount] = index;
+                _activeTouchLastX[_activeTouchCount] = x;
+                _activeTouchLastY[_activeTouchCount] = y;
+                _activeTouchCount++;
+            }
+            else if (existing >= 0)
+            {
+                _activeTouchLastX[existing] = x;
+                _activeTouchLastY[existing] = y;
+            }
+            if (_primaryTouchId < 0) _primaryTouchId = index;
+            _touchStartCount++;
+            if (_focusInCount > 0) _postResumeTouchStartCount++;
+            if (index == _primaryTouchId)
+            {
+                SetPosition(new Vector2 { X = (float)x, Y = (float)y });
+            }
+        }
+        else if (phase == 2)
+        {
+            phaseName = "move";
+            _touchMoveCount++;
+            int slot = -1;
+            for (int i = 0; i < _activeTouchCount; i++)
+            {
+                if (_activeTouchIds[i] == index) { slot = i; break; }
+            }
+            if (slot >= 0)
+            {
+                touchDeltaX = x - _activeTouchLastX[slot];
+                touchDeltaY = y - _activeTouchLastY[slot];
+                _activeTouchLastX[slot] = x;
+                _activeTouchLastY[slot] = y;
+            }
+            if (_activeTouchCount == 0 || index == _primaryTouchId)
+            {
+                SetPosition(new Vector2 { X = (float)x, Y = (float)y });
+            }
+        }
+        else
+        {
+            bool isCancel = phase == 3;
+            phaseName = isCancel ? "cancel" : "end";
+            int found = -1;
+            for (int i = 0; i < _activeTouchCount; i++)
+            {
+                if (_activeTouchIds[i] == index) { found = i; break; }
+            }
+            if (found >= 0)
+            {
+                touchDeltaX = x - _activeTouchLastX[found];
+                touchDeltaY = y - _activeTouchLastY[found];
+                for (int i = found; i < _activeTouchCount - 1; i++)
+                {
+                    _activeTouchIds[i] = _activeTouchIds[i + 1];
+                    _activeTouchLastX[i] = _activeTouchLastX[i + 1];
+                    _activeTouchLastY[i] = _activeTouchLastY[i + 1];
+                }
+                _activeTouchCount--;
+            }
+            if (_primaryTouchId == index)
+            {
+                _primaryTouchId = _activeTouchCount > 0 ? _activeTouchIds[0] : -1;
+            }
+            if (isCancel) _touchCancelCount++;
+            else _touchEndCount++;
+        }
+
+        Vector2 actual = GetPosition();
+        Console.WriteLine(
+            $"GODOTCSX_CSHARP_TOUCH script=MyCSharpNode instance={_instanceId} frame={_frameCount} phase={phaseName} cancel_reason={cancelReasonName} index={index} pos={x:F1},{y:F1} engine_rel={relX:F1},{relY:F1} touch_delta={touchDeltaX:F1},{touchDeltaY:F1} node_pos={actual.X:F1},{actual.Y:F1} active={_activeTouchCount} primary={_primaryTouchId} starts={_touchStartCount} moves={_touchMoveCount} ends={_touchEndCount} cancels={_touchCancelCount} post_resume_starts={_postResumeTouchStartCount}");
+    }
+
     public override void _Process(double delta)
     {
         if (!_reportedNotification || _processPending || delta < 0)
             throw new InvalidOperationException("Expected one _Process per frame after READY notification.");
         _processPending = true;
+        _frameCount++;
         Vector2 position = GetPosition();
         position.X += TravelRate * (float)delta;
+        if (_frameCount > 5 && position.X > 560f)
+        {
+            position.X -= 560f;
+        }
         SetPosition(position);
 
         if (_waitingForSubsceneFree && !_reportedSubsceneFree &&
@@ -83,11 +196,22 @@ internal sealed class MyCSharpNode : ScriptInstance
             _reportedSubsceneFree = true;
             Console.WriteLine("GODOTCSX_CHECK_SUBSCENE_QUEUE_FREE=PASS");
         }
+
+        if (_focusInCount > 0)
+        {
+            _postResumeFrames++;
+            if (_postResumeFrames == 1 || _postResumeFrames == 3)
+            {
+                Console.WriteLine(
+                    $"GODOTCSX_CSHARP_POST_RESUME_FRAME script=MyCSharpNode instance={_instanceId} cycle={_focusInCount} frame={_frameCount} post_resume_frames={_postResumeFrames} active_touches={_activeTouchCount} starts={_touchStartCount} node_pos={position.X:F1},{position.Y:F1}");
+            }
+        }
     }
 
     public override void _Notification(int what)
     {
         const int NotificationReady = 13, NotificationProcess = 17;
+        const int NotificationWmWindowFocusIn = 1004, NotificationWmWindowFocusOut = 1005;
         if (what == NotificationReady)
         {
             if (!_ready || _reportedNotification)
@@ -102,6 +226,19 @@ internal sealed class MyCSharpNode : ScriptInstance
             if (_reportedProcess) return;
             _reportedProcess = true;
             Console.WriteLine("GODOTCSX_CHECK_SCRIPT_PROCESS=PASS");
+        }
+        else if (what == NotificationWmWindowFocusOut && _ready)
+        {
+            _focusOutCount++;
+            Console.WriteLine(
+                $"GODOTCSX_CSHARP_LIFECYCLE script=MyCSharpNode instance={_instanceId} phase=focus_out cycle={_focusOutCount} frame={_frameCount} active_touches={_activeTouchCount} starts={_touchStartCount}");
+        }
+        else if (what == NotificationWmWindowFocusIn && _ready)
+        {
+            _focusInCount++;
+            _postResumeFrames = 0;
+            Console.WriteLine(
+                $"GODOTCSX_CSHARP_LIFECYCLE script=MyCSharpNode instance={_instanceId} phase=focus_in cycle={_focusInCount} frame={_frameCount} active_touches={_activeTouchCount} starts={_touchStartCount}");
         }
     }
 }

@@ -16,6 +16,8 @@ const {
   runDevToolsCli,
 } = require('./wechat-devtools-lib.cjs');
 
+const DEFAULT_ACCEPTANCE = '.generated-checks/work-orders/stage1/stage1-010/implementation-02/acceptance.json';
+
 function parseArgs(argv) {
   const positional = [];
   const options = {
@@ -66,8 +68,9 @@ function openWeChatDevToolsProject(argv = process.argv.slice(2)) {
   }
 
   let preflight;
-  if (options.acceptance) {
-    const selected = selectPackageFromAcceptance(options.acceptance, options.caseName);
+  if (options.acceptance || !sourceArg) {
+    const acceptanceToUse = options.acceptance || DEFAULT_ACCEPTANCE;
+    const selected = selectPackageFromAcceptance(acceptanceToUse, options.caseName);
     preflight = preflightMiniGamePackage({
       sourcePackageDir: selected.sourcePackageDir,
       runDir: options.runDir ? path.resolve(options.runDir) : selected.runDir,
@@ -76,12 +79,8 @@ function openWeChatDevToolsProject(argv = process.argv.slice(2)) {
       expectedModuleProfile: selected.caseRecord.moduleProfile || 'slim-2d',
     });
   } else {
-    const defaultPkgDir = path.join(REPO_ROOT, '.generated-checks', 'work-orders', 'stage1', 'stage1-009', 'implementation-03', 'acceptance-package');
-    const defaultRunDir = path.join(REPO_ROOT, '.generated-checks', 'work-orders', 'stage1', 'stage1-008', 'implementation-01', 'matrix', 'baseline-aot-strip', 'minigame', 'run-8fb76fbe044743ebaae9b063936aa57f');
-    const sourcePackageDir = path.resolve(sourceArg || defaultPkgDir);
-    const runDir = options.runDir
-      ? path.resolve(options.runDir)
-      : (!sourceArg && fs.existsSync(defaultRunDir) ? defaultRunDir : null);
+    const sourcePackageDir = path.resolve(sourceArg);
+    const runDir = options.runDir ? path.resolve(options.runDir) : null;
     preflight = preflightMiniGamePackage({
       sourcePackageDir,
       runDir,
@@ -108,7 +107,7 @@ function openWeChatDevToolsProject(argv = process.argv.slice(2)) {
   const runId = `open-${crypto.randomUUID()}`;
   // P0 caller directory safety: NEVER wipe or write directly over --isolated-dir; always create a unique per-run subdirectory!
   const isolatedBaseDir = path.resolve(
-    options.isolatedDir || path.join(REPO_ROOT, '.generated-checks', 'work-orders', 'stage1', 'stage1-009', 'local-open')
+    options.isolatedDir || path.join(REPO_ROOT, '.generated-checks', 'work-orders', 'stage1', 'stage1-010', 'local-open')
   );
   const stagedDir = path.join(isolatedBaseDir, `staged-${runId}`);
   // Strictly stage into a fresh isolated copy; NEVER mutate the archived source package directory or pre-existing caller files.

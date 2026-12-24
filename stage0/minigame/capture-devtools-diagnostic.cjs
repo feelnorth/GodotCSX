@@ -27,6 +27,12 @@ function parseArgs(argv) {
     outputDir: null,
     timeoutMs: 35000,
     keepOpen: false,
+    flushMode: 'coalesced',
+    startupMode: 'sequential',
+    wrapperVersion: 3,
+    interactiveProbe: false,
+    probeCycles: 3,
+    label: null,
   };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -40,15 +46,21 @@ function parseArgs(argv) {
     else if (a === '--output-dir') opts.outputDir = argv[++i];
     else if (a === '--timeout-ms') opts.timeoutMs = Number(argv[++i]);
     else if (a === '--keep-open') opts.keepOpen = true;
+    else if (a === '--flush-mode') opts.flushMode = argv[++i];
+    else if (a === '--startup-mode') opts.startupMode = argv[++i];
+    else if (a === '--wrapper-version') opts.wrapperVersion = Number(argv[++i]);
+    else if (a === '--interactive-probe') opts.interactiveProbe = true;
+    else if (a === '--probe-cycles') opts.probeCycles = Number(argv[++i]);
+    else if (a === '--label') opts.label = argv[++i];
     else throw new Error(`Unknown option: ${a}`);
   }
   return opts;
 }
 
-function injectDiagnosticLogHook(stagedDir, uniqueFileName, sessionToken) {
+function injectDiagnosticLogHook(stagedDir, uniqueFileName, sessionToken, wrapperOptions) {
   const gameJsPath = path.join(stagedDir, 'game.js');
   const originalGameJs = fs.readFileSync(gameJsPath, 'utf8');
-  const wrapped = buildDiagnosticGameJsWrapper(originalGameJs, uniqueFileName, sessionToken);
+  const wrapped = buildDiagnosticGameJsWrapper(originalGameJs, uniqueFileName, sessionToken, wrapperOptions);
   fs.writeFileSync(gameJsPath, wrapped, 'utf8');
   return { originalGameJs, wrapped };
 }
@@ -189,8 +201,15 @@ async function main() {
     alignCompileType: true,
   });
 
-  const uniqueFileName = `godotcsx-stage1-009-${runId}.json`;
-  const hookInfo = injectDiagnosticLogHook(stagedDir, uniqueFileName, runId);
+  const uniqueFileName = `godotcsx-stage1-010-${runId}.json`;
+  const diagnosticWrapperOptions = {
+    wrapperVersion: opts.wrapperVersion,
+    flushMode: opts.flushMode,
+    startupMode: opts.startupMode,
+    interactiveProbe: opts.interactiveProbe,
+    probeCycles: opts.probeCycles,
+  };
+  const hookInfo = injectDiagnosticLogHook(stagedDir, uniqueFileName, runId, diagnosticWrapperOptions);
 
   const devtools = detectWeChatDevTools(opts.cliPath);
   let wsHandle = null;
@@ -203,6 +222,7 @@ async function main() {
   let entryWrapperVerified = false;
   let postCloseAppIdScrubbed = false;
   let postCloseScrubDetail = null;
+  let captureTimedOut = false;
 
   try {
     if (!devtools.cliAvailable) throw new Error('WeChat DevTools cli.bat not found.');
@@ -222,6 +242,9 @@ async function main() {
     const pollDeadline = Date.now() + opts.timeoutMs;
     let firstFatalAt = null;
     let allCoreSeenAt = null;
+    let coreMilestonesComplete = false;
+    let periodicSampleObservedAtPoll = false;
+    let observedFatalDuringPoll = false;
     while (Date.now() < pollDeadline) {
       const foundPath = findUniqueDiagnosticFile(resolvedAppId.appId, uniqueFileName);
       if (foundPath) {
@@ -235,15 +258,28 @@ async function main() {
               || (parsed.records || []).some(r => r.level === 'wx.onError' || r.level === 'wx.onUnhandledRejection');
             const hasQueueFree = texts.some(t => t.includes('GODOTCSX_CHECK_SUBSCENE_QUEUE_FREE=PASS'));
             const hasFirstFrame = texts.some(t => t.includes('GODOTCSX_FIRST_FRAME=PASS'));
+            const hasTimeline = texts.some(t => t.includes('GODOTCSX_STARTUP_TIMELINE='));
             const hasMemSample = texts.some(t => t.includes('GODOTCSX_MEMORY_SAMPLE='));
-            if (hasFatal && !firstFatalAt) firstFatalAt = Date.now();
-            if (hasQueueFree && hasFirstFrame && hasMemSample && !allCoreSeenAt) allCoreSeenAt = Date.now();
+            const hasProbeDone = !opts.interactiveProbe || texts.some(t => t.includes('GODOTCSX_EVENT_INJECTION_PROBE=PASS'));
+            if (hasFatal) {
+              observedFatalDuringPoll = true;
+              if (!firstFatalAt) firstFatalAt = Date.now();
+            }
+            if (hasMemSample) periodicSampleObservedAtPoll = true;
+            if (hasQueueFree && hasFirstFrame && hasTimeline && hasProbeDone) {
+              coreMilestonesComplete = true;
+              if (!allCoreSeenAt) allCoreSeenAt = Date.now();
+            }
             if (firstFatalAt && Date.now() - firstFatalAt >= 3000) break;
-            if (allCoreSeenAt && Date.now() - allCoreSeenAt >= 2000) break;
+            // Wait up to 4.5s after core milestones for at least one periodic GODOTCSX_MEMORY_SAMPLE, or finish promptly once seen.
+            if (allCoreSeenAt && ((hasMemSample && Date.now() - allCoreSeenAt >= 1000) || Date.now() - allCoreSeenAt >= 4500)) break;
           }
         } catch {}
       }
       await new Promise(r => setTimeout(r, 500));
+    }
+    if (!coreMilestonesComplete && !observedFatalDuringPoll && Date.now() >= pollDeadline) {
+      captureTimedOut = true;
     }
 
     payloadChecks = [];
@@ -280,16 +316,25 @@ async function main() {
     level: r.level,
     text: redactSensitiveText(r.text, secrets),
     t: r.t,
+    tMono: typeof r.tMono === 'number' ? r.tMono : null,
   }));
   const hookReadyRec = redactedRecords.find(r => r.text.includes('GODOTCSX_DIAG_HOOK_READY'));
   const firstFrameRec = redactedRecords.find(r => r.text.includes('GODOTCSX_FIRST_FRAME=PASS'));
   const queueFreeRec = redactedRecords.find(r => r.text.includes('GODOTCSX_CHECK_SUBSCENE_QUEUE_FREE=PASS'));
-  const firstFrameElapsedMs = (hookReadyRec && firstFrameRec && typeof hookReadyRec.t === 'number' && typeof firstFrameRec.t === 'number')
-    ? (firstFrameRec.t - hookReadyRec.t)
+  const timelineRec = redactedRecords.find(r => r.text.includes('GODOTCSX_STARTUP_TIMELINE='));
+  const parsedStartupTimeline = timelineRec
+    ? (() => { try { return JSON.parse(timelineRec.text.slice(timelineRec.text.indexOf('GODOTCSX_STARTUP_TIMELINE=') + 'GODOTCSX_STARTUP_TIMELINE='.length)); } catch { return null; } })()
     : null;
-  const fullSmokeElapsedMs = (hookReadyRec && queueFreeRec && typeof hookReadyRec.t === 'number' && typeof queueFreeRec.t === 'number')
-    ? (queueFreeRec.t - hookReadyRec.t)
-    : null;
+  const firstFrameElapsedMs = (hookReadyRec && firstFrameRec && typeof hookReadyRec.tMono === 'number' && typeof firstFrameRec.tMono === 'number')
+    ? Number((firstFrameRec.tMono - hookReadyRec.tMono).toFixed(3))
+    : ((hookReadyRec && firstFrameRec && typeof hookReadyRec.t === 'number' && typeof firstFrameRec.t === 'number')
+      ? (firstFrameRec.t - hookReadyRec.t)
+      : null);
+  const fullSmokeElapsedMs = (hookReadyRec && queueFreeRec && typeof hookReadyRec.tMono === 'number' && typeof queueFreeRec.tMono === 'number')
+    ? Number((queueFreeRec.tMono - hookReadyRec.tMono).toFixed(3))
+    : ((hookReadyRec && queueFreeRec && typeof hookReadyRec.t === 'number' && typeof queueFreeRec.t === 'number')
+      ? (queueFreeRec.t - hookReadyRec.t)
+      : null);
   const wsLines = ((wsHandle && wsHandle.wsEvents) || []).map(ev => {
     if (ev.method === 'App.logAdded') {
       const args = Array.isArray(ev.params?.args) ? ev.params.args.map(a => a?.value ?? a?.description ?? JSON.stringify(a)).join(' ') : JSON.stringify(ev.params);
@@ -298,10 +343,32 @@ async function main() {
     return `[ws:${ev.method}] ${JSON.stringify(ev.params)}`;
   });
 
+  const periodicMemorySampleCount = redactedRecords.filter(r => r.text.includes('GODOTCSX_MEMORY_SAMPLE=')).length;
+  const hasAllRequiredLines = redactedRecords.some(r => r.text.includes('GODOTCSX_FIRST_FRAME=PASS'))
+    && redactedRecords.some(r => r.text.includes('GODOTCSX_CHECK_SUBSCENE_QUEUE_FREE=PASS'))
+    && Boolean(parsedStartupTimeline)
+    && (!opts.interactiveProbe || redactedRecords.some(r => r.text.includes('GODOTCSX_EVENT_INJECTION_PROBE=PASS')));
+  const hasFatalRecord = redactedRecords.some(r =>
+    r.level === 'wx.onError' || r.level === 'wx.onUnhandledRejection' || r.level === 'error'
+    || /GODOTCSX_\S*=FAIL|GODOTCSX_MINIGAME=FAIL|TypeError:|ReferenceError:|RuntimeError:|CompileError|LinkError|Uncaught/i.test(r.text)
+  );
+  const completionStatus = hasFatalRecord
+    ? 'failed_fatal'
+    : (hasAllRequiredLines
+      ? 'complete'
+      : (captureTimedOut ? 'timed_out' : 'incomplete'));
+
   const result = {
-    schema: 1,
-    kind: 'diagnostic-copy-console-mirror',
-    note: 'Captured from an isolated copy of the verified acceptance package where ONLY game.js wraps console/wx.onError/wx.onUnhandledRejection to persist logs into a unique USER_DATA_PATH session file (because WeChat DevTools compileType=game automator App.enableLog timed out). All runtime JS, game.json, WASM, and PCK files are verified byte-identical to acceptance-package.',
+    schema: 2,
+    kind: opts.interactiveProbe ? 'diagnostic-copy-event-injection-probe' : 'diagnostic-copy-console-mirror',
+    label: opts.label || null,
+    completionStatus,
+    timedOut: Boolean(captureTimedOut),
+    periodicMemorySampleCount,
+    periodicMemorySamplingObserved: periodicMemorySampleCount > 0,
+    note: opts.interactiveProbe
+      ? 'Captured from an isolated diagnostic copy of the verified acceptance package where ONLY game.js wraps console/wx.onError/wx.onUnhandledRejection AND explicitly tagged event-injection callbacks (source=event-injection; NOT manual-touch or real device hide/show). All runtime JS, game.json, WASM, and PCK files are verified byte-identical to acceptance-package.'
+      : 'Captured from an isolated copy of the verified acceptance package where ONLY game.js wraps console/wx.onError/wx.onUnhandledRejection to persist logs into a unique USER_DATA_PATH session file. All runtime JS, game.json, WASM, and PCK files are verified byte-identical to acceptance-package.',
     targetEnvironment: 'wechat-devtools',
     runId,
     capturedAt: new Date().toISOString(),
@@ -316,16 +383,26 @@ async function main() {
     platform: (diagData && diagData.platform) || null,
     stagedDir,
     uniqueFileName,
+    diagnosticWrapperOptions,
+    captureOverhead: (diagData && diagData.captureOverhead) || null,
+    startupTimeline: parsedStartupTimeline,
     postCloseAppIdScrubbed,
     payloadIntegrity: {
       allNonEntryFilesIdentical,
       entryWrapperVerified,
       checkedFileCount: payloadChecks.length,
-      mutatedFiles: ['game.js (read-only console/wx.onError mirror hook)', 'project.config.json (appid + compileType=game, scrubbed to touristappid after close)'],
+      mutatedFiles: [
+        opts.interactiveProbe
+          ? 'game.js (diagnostic console mirror + labeled event-injection probe wrapper)'
+          : 'game.js (read-only console/wx.onError mirror hook)',
+        'project.config.json (appid + compileType=game, scrubbed to touristappid after close)',
+      ],
     },
     timing: {
       firstFrameElapsedMs,
       fullSmokeElapsedMs,
+      hostFirstFrameMs: parsedStartupTimeline?.milestonesMs?.firstFrameMs ?? null,
+      hostQueueFreeMs: parsedStartupTimeline?.milestonesMs?.queueFreeMs ?? null,
     },
     autoPort,
     cliAutoExitCode: autoProbe.exitCode,

@@ -22,6 +22,7 @@ const packageDirectory = readArgument('--package-directory');
 const webDirectory = readArgument('--web-directory');
 const chromeEndpoint = readArgument('--chrome-endpoint', 'http://127.0.0.1:9223');
 const timeoutMs = Number(readArgument('--timeout-ms', '90000'));
+const hostProfile = readArgument('--host-profile', 'auto');
 const aotStrip = process.argv.includes('--aot-strip');
 
 if (!testUrl || !outputPath || !packageDirectory || !webDirectory) {
@@ -118,6 +119,7 @@ try {
   const navigationUrl = new URL(testUrl);
   navigationUrl.searchParams.set('route', route);
   navigationUrl.searchParams.set('aot-strip', aotStrip ? '1' : '0');
+  navigationUrl.searchParams.set('host-profile', hostProfile);
   navigationUrl.searchParams.set('timeout-ms', String(Math.max(15000, timeoutMs - 10000)));
   navigationUrl.searchParams.set('output', workerOutputName);
   navigationUrl.searchParams.set('run', `minigame-${crypto.randomUUID()}`);
@@ -254,6 +256,11 @@ try {
     route,
     aotStrip,
     runtimeVariant: workerRecord.runtimeVariant,
+    requestedHostProfile: workerRecord.requestedHostProfile || hostProfile,
+    effectiveHostProfile: workerRecord.effectiveHostProfile || null,
+    hostSupportsStage1010: Boolean(workerRecord.hostSupportsStage1010),
+    audioDriver: workerRecord.audioDriver || null,
+    startupTimeline: workerRecord.startupTimeline || null,
     testUrl: navigationUrl.href,
     startedAt,
     finishedAt: new Date().toISOString(),

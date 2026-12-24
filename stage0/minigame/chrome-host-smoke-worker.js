@@ -20,6 +20,15 @@ const report = {
 };
 
 let registeredTouchStart;
+const wxListeners = {
+  touchstart: [],
+  touchmove: [],
+  touchend: [],
+  touchcancel: [],
+  hide: [],
+  show: [],
+  resize: [],
+};
 const FATAL_PATTERN = /GODOTCSX_\S*=FAIL|Unsupported Mono import|RuntimeError:|out of sync/;
 
 for (const level of ['log', 'warn', 'error']) {
@@ -48,12 +57,14 @@ onmessage = async ({ data }) => {
   const aotStrip = Boolean(data.aotStrip);
   const route = String(data.route || (aotStrip ? 'net10-aot-strip-eh-js' : 'net10-aot-eh-js'));
   const timeoutMs = Math.max(5000, Number(data.timeoutMs || 60000));
+  const requestedHostProfile = ['auto', 'legacy-009', 'stage1-010'].includes(data.hostProfile) ? data.hostProfile : 'auto';
   const runtimeVariant = /(?:^|-)aot(?:-|$)/.test(route) ? 'AOT' : 'INTERPRETER';
 
   report.route = route;
   report.aotStrip = aotStrip;
   report.runtimeVariant = runtimeVariant;
   report.timeoutMs = timeoutMs;
+  report.requestedHostProfile = requestedHostProfile;
 
   globalThis.wx = {
     createCanvas: () => data.canvas,
@@ -81,8 +92,23 @@ onmessage = async ({ data }) => {
         },
       };
     },
-    onTouchStart(callback) { registeredTouchStart = callback; },
-    offTouchStart(callback) { if (registeredTouchStart === callback) registeredTouchStart = undefined; },
+    onTouchStart(callback) { registeredTouchStart = callback; wxListeners.touchstart.push(callback); },
+    offTouchStart(callback) {
+      if (registeredTouchStart === callback) registeredTouchStart = undefined;
+      wxListeners.touchstart = wxListeners.touchstart.filter(fn => fn !== callback);
+    },
+    onTouchMove(callback) { wxListeners.touchmove.push(callback); },
+    offTouchMove(callback) { wxListeners.touchmove = wxListeners.touchmove.filter(fn => fn !== callback); },
+    onTouchEnd(callback) { wxListeners.touchend.push(callback); },
+    offTouchEnd(callback) { wxListeners.touchend = wxListeners.touchend.filter(fn => fn !== callback); },
+    onTouchCancel(callback) { wxListeners.touchcancel.push(callback); },
+    offTouchCancel(callback) { wxListeners.touchcancel = wxListeners.touchcancel.filter(fn => fn !== callback); },
+    onHide(callback) { wxListeners.hide.push(callback); },
+    offHide(callback) { wxListeners.hide = wxListeners.hide.filter(fn => fn !== callback); },
+    onShow(callback) { wxListeners.show.push(callback); },
+    offShow(callback) { wxListeners.show = wxListeners.show.filter(fn => fn !== callback); },
+    onWindowResize(callback) { wxListeners.resize.push(callback); },
+    offWindowResize(callback) { wxListeners.resize = wxListeners.resize.filter(fn => fn !== callback); },
     getRandomValues({ length, success, fail }) {
       queueMicrotask(() => {
         try {
@@ -121,6 +147,16 @@ onmessage = async ({ data }) => {
   importScripts('godot.runtime.js');
   const host = new Stage0MiniGameHost(globalThis);
   globalThis.godotcsxMiniGameHost = host;
+  const hostSupportsStage1010 = (host.activeTouches instanceof Map)
+    && typeof host.handleWxTouch === 'function'
+    && typeof host.handleWxHide === 'function';
+  const effectiveHostProfile = requestedHostProfile === 'legacy-009'
+    ? 'legacy-009'
+    : (requestedHostProfile === 'stage1-010'
+      ? 'stage1-010'
+      : (hostSupportsStage1010 ? 'stage1-010' : 'legacy-009'));
+  report.hostSupportsStage1010 = hostSupportsStage1010;
+  report.effectiveHostProfile = effectiveHostProfile;
 
   const scriptMarkers = [
     'GODOTCSX_CHECK_SCRIPT_SCENE=PASS',
@@ -193,6 +229,9 @@ onmessage = async ({ data }) => {
   const hasMarker = marker => getMessages().some(value => value.includes(marker));
 
   try {
+    if (requestedHostProfile === 'stage1-010' && !hostSupportsStage1010) {
+      throw new Error('Requested hostProfile=stage1-010, but packaged code/runtime.js does not expose STAGE1-010 activeTouches/handleWxTouch/handleWxHide.');
+    }
     await host.boot();
     report.checks.engineStarted = Boolean(host.module);
     report.checks.subpackageGodot = hasMarker('GODOTCSX_SUBPACKAGE_GODOT=PASS');
@@ -205,16 +244,20 @@ onmessage = async ({ data }) => {
     globalThis.crypto.getRandomValues(random);
     report.checks.randomValuesFromPlatform = random.some(value => value !== 0);
 
-    const touches = [];
-    const onTouch = event => touches.push(event.changedTouches?.[0]);
-    host.addListener(host.canvas, 'touchstart', onTouch);
-    registeredTouchStart({ changedTouches: [{ identifier: 7, x: 23, y: 41 }] });
-    host.removeListener(host.canvas, 'touchstart', onTouch);
-    report.checks.touchCoordinatesAdapted = touches.length === 1
-      && touches[0].identifier === 7
-      && touches[0].clientX === 23
-      && touches[0].clientY === 41;
-    console.log(`GODOTCSX_MINIGAME_TOUCH=${report.checks.touchCoordinatesAdapted ? 'PASS' : 'FAIL'}`);
+    if (effectiveHostProfile !== 'stage1-010') {
+      const touches = [];
+      const onTouch = event => touches.push(event.changedTouches?.[0]);
+      host.addListener(host.canvas, 'touchstart', onTouch);
+      for (const cb of wxListeners.touchstart.slice()) {
+        cb({ __godotcsxSource: 'chrome-worker-simulation', changedTouches: [{ identifier: 7, x: 23, y: 41 }] });
+      }
+      host.removeListener(host.canvas, 'touchstart', onTouch);
+      report.checks.touchCoordinatesAdapted = touches.length === 1
+        && touches[0].identifier === 7
+        && touches[0].clientX === 23
+        && touches[0].clientY === 41;
+      console.log(`GODOTCSX_MINIGAME_TOUCH=${report.checks.touchCoordinatesAdapted ? 'PASS' : 'FAIL'}`);
+    }
 
     const waitStarted = performance.now();
     const deadline = waitStarted + timeoutMs;
@@ -242,6 +285,96 @@ onmessage = async ({ data }) => {
       }
       await new Promise(resolve => setTimeout(resolve, 50));
     }
+
+    // STAGE1-010: Only drive and enforce 010 batched touch + cancel + 3-cycle resume + startup timeline
+    // when running under effectiveHostProfile === 'stage1-010' (keeps legacy 009 packages backward compatible!).
+    if (effectiveHostProfile === 'stage1-010') {
+      const emitWx = (channel, payload) => {
+        for (const cb of (wxListeners[channel] || []).slice()) {
+          cb(Object.assign({ __godotcsxSource: 'chrome-worker-simulation' }, payload));
+        }
+      };
+      const waitFrames = async count => {
+        for (let i = 0; i < count; i++) {
+          await new Promise(resolve => nativeRequestAnimationFrame(resolve));
+        }
+      };
+      if (report.fatalEvents.length === 0 && hasMarker('GODOTCSX_CHECK_SUBSCENE_QUEUE_FREE=PASS')) {
+        // Basic coordinate adaptation probe after scene scripts are ready so host -> Godot -> C# stays 1-to-1.
+        const touches = [];
+        const onTouch = event => touches.push(event.changedTouches?.[0]);
+        host.addListener(host.canvas, 'touchstart', onTouch);
+        emitWx('touchstart', { changedTouches: [{ identifier: 7, x: 23, y: 41 }] });
+        emitWx('touchend', { changedTouches: [{ identifier: 7, x: 23, y: 41 }] });
+        host.removeListener(host.canvas, 'touchstart', onTouch);
+        report.checks.touchCoordinatesAdapted = touches.length === 1
+          && touches[0].identifier === 7
+          && touches[0].clientX === 23
+          && touches[0].clientY === 41
+          && host.activeTouches.size === 0;
+        console.log(`GODOTCSX_MINIGAME_TOUCH=${report.checks.touchCoordinatesAdapted ? 'PASS' : 'FAIL'}`);
+        await waitFrames(1);
+
+        // Simultaneous batched two-finger start -> partial release -> move -> explicit platform touchcancel
+        emitWx('touchstart', { changedTouches: [{ identifier: 10, x: 80, y: 60 }, { identifier: 20, x: 140, y: 90 }] });
+        await waitFrames(1);
+        emitWx('touchend', { changedTouches: [{ identifier: 10, x: 80, y: 60 }] });
+        await waitFrames(1);
+        emitWx('touchmove', { changedTouches: [{ identifier: 20, x: 180, y: 110 }] });
+        await waitFrames(1);
+        emitWx('touchcancel', { changedTouches: [{ identifier: 20, x: 180, y: 110 }] });
+        await waitFrames(2);
+
+        // 3 consecutive hide/show cycles: Cycle 1 holds two batched fingers across wx.onHide; Cycles 2-3 hold one finger;
+        // every cycle verifies cancel cleanup -> show -> post-resume frames -> post-resume tap!
+        for (let cycle = 1; cycle <= 3; cycle++) {
+          if (cycle === 1) {
+            emitWx('touchstart', { changedTouches: [{ identifier: 101, x: 40, y: 30 }, { identifier: 102, x: 100, y: 70 }] });
+          } else {
+            emitWx('touchstart', { changedTouches: [{ identifier: 100 + cycle, x: 40 * cycle, y: 30 * cycle }] });
+          }
+          await waitFrames(1);
+          emitWx('hide', { mode: 'back', cycle });
+          await waitFrames(2);
+          emitWx('show', { scene: 1001, cycle });
+          await waitFrames(5);
+          emitWx('touchstart', { changedTouches: [{ identifier: 200 + cycle, x: 90 + 10 * cycle, y: 70 + 10 * cycle }] });
+          emitWx('touchmove', { changedTouches: [{ identifier: 200 + cycle, x: 105 + 10 * cycle, y: 80 + 10 * cycle }] });
+          emitWx('touchend', { changedTouches: [{ identifier: 200 + cycle, x: 105 + 10 * cycle, y: 80 + 10 * cycle }] });
+          await waitFrames(2);
+        }
+        sampleWorkerMemory();
+      }
+
+      const postSimMessages = getMessages();
+      report.checks.touchSceneChainSimulated = postSimMessages.some(v => v.includes('GODOTCSX_GODOT_INPUT type=screen_touch'))
+        && postSimMessages.some(v => v.includes('GODOTCSX_GODOT_INPUT type=screen_drag'))
+        && postSimMessages.some(v => v.includes('GODOTCSX_CSHARP_TOUCH script=MyCSharpNode'))
+        && postSimMessages.some(v => v.includes('GODOTCSX_HUD_TOUCH_FEEDBACK script=HudPanelNode'))
+        && host.activeTouches.size === 0;
+      report.checks.batchedTouchAndCancelSimulated = postSimMessages.some(v => v.includes('GODOTCSX_HOST_TOUCH ') && v.includes(':2/2'))
+        && postSimMessages.some(v => v.includes('GODOTCSX_CSHARP_TOUCH ') && v.includes('phase=cancel') && v.includes('cancel_reason=wx.onHide'))
+        && postSimMessages.some(v => v.includes('GODOTCSX_HUD_TOUCH_FEEDBACK ') && v.includes('phase=cancel') && v.includes('size=320x96'));
+      report.checks.resumeLifecycleSimulated = [1, 2, 3].every(c =>
+        postSimMessages.some(v => v.includes('GODOTCSX_HOST_LIFECYCLE') && v.includes(`phase=hide cycle=${c}`))
+        && postSimMessages.some(v => v.includes('GODOTCSX_HOST_LIFECYCLE') && v.includes(`phase=show cycle=${c}`))
+        && postSimMessages.some(v => v.includes('GODOTCSX_CSHARP_LIFECYCLE script=MyCSharpNode') && v.includes(`phase=focus_out cycle=${c}`))
+        && postSimMessages.some(v => v.includes('GODOTCSX_CSHARP_LIFECYCLE script=MyCSharpNode') && v.includes(`phase=focus_in cycle=${c}`))
+        && postSimMessages.some(v => v.includes('GODOTCSX_CSHARP_POST_RESUME_FRAME script=MyCSharpNode') && v.includes(`cycle=${c}`) && v.includes('post_resume_frames=3'))
+        && postSimMessages.some(v => v.includes('GODOTCSX_CSHARP_POST_RESUME_FRAME script=GameStateNode') && v.includes(`cycle=${c}`) && v.includes('post_resume_frames=3'))
+      ) && host.activeTouches.size === 0;
+      const startupLine = postSimMessages.find(v => v.startsWith('GODOTCSX_STARTUP_TIMELINE='));
+      report.startupTimeline = startupLine ? JSON.parse(startupLine.slice('GODOTCSX_STARTUP_TIMELINE='.length)) : null;
+      const audioLine = postSimMessages.find(v => v.startsWith('GODOTCSX_AUDIO_DRIVER='));
+      report.audioDriver = audioLine ? (audioLine.match(/name=([^\s]+)/)?.[1] || null) : null;
+      report.checks.startupTimelineRecorded = Boolean(report.startupTimeline && report.startupTimeline.milestonesMs && report.startupTimeline.milestonesMs.firstFrameMs != null);
+    } else {
+      const legacyMessages = getMessages();
+      const audioLine = legacyMessages.find(v => v.startsWith('GODOTCSX_AUDIO_DRIVER='));
+      report.audioDriver = audioLine ? (audioLine.match(/name=([^\s]+)/)?.[1] || null) : null;
+      report.startupTimeline = null;
+    }
+
     sampleWorkerMemory();
     const workerPeakJsHeapUsedBytes = workerMemorySamples.length
       ? Math.max(...workerMemorySamples.map(item => item.jsHeapUsedBytes || 0))
@@ -267,6 +400,12 @@ onmessage = async ({ data }) => {
       && report.supplementalMarkers.every(item => item.passed)
       && report.fatalEvents.length === 0;
 
+    const stage1010ChecksOk = effectiveHostProfile !== 'stage1-010' || (
+      report.checks.touchSceneChainSimulated
+      && report.checks.batchedTouchAndCancelSimulated
+      && report.checks.resumeLifecycleSimulated
+      && report.checks.startupTimelineRecorded
+    );
     const hostChecksOk = report.checks.engineStarted
       && report.checks.subpackageGodot
       && report.checks.subpackageAssets
@@ -275,6 +414,7 @@ onmessage = async ({ data }) => {
       && report.checks.pckRead
       && report.checks.randomValuesFromPlatform
       && report.checks.touchCoordinatesAdapted
+      && stage1010ChecksOk
       && report.checks.hotReloadIsolation
       && report.checks.godotManagedChecks;
     report.checks.minigameHost = hostChecksOk;

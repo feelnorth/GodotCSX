@@ -3,6 +3,7 @@
 #include "script_exports.generated.h"
 
 #include "core/extension/gdextension.h"
+#include "core/input/input_event.h"
 #include "core/io/dir_access.h"
 #include "core/io/file_access.h"
 #include "core/io/json.h"
@@ -10,11 +11,13 @@
 #include "core/object/class_db.h"
 #include "core/os/os.h"
 #include "core/config/project_settings.h"
+#include "servers/audio/audio_server.h"
 #include "servers/rendering/rendering_server.h"
 #include "emscripten/heap.h"
 #include "core/string/string_name.h"
 #include "core/string/ustring.h"
 #include "godotcsx_api_bindings.h"
+#include "scene/gui/color_rect.h"
 #include "scene/gui/control.h"
 #include "scene/resources/packed_scene.h"
 
@@ -43,6 +46,7 @@ void mono_background_exec(void);
 void mono_wasm_execute_timer(void);
 #ifdef GODOTCSX_MINIGAME_HOST
 void godotcsx_minigame_pump(void);
+int32_t godotcsx_minigame_consume_touch_cancel(int32_t touch_id);
 #endif
 }
 
@@ -180,6 +184,56 @@ void MonoWasmHost::_bind_methods() {
 void MonoWasmHost::_notification(int p_what) {
     if (p_what == NOTIFICATION_PROCESS) {
         pump();
+    } else if (p_what == NOTIFICATION_WM_WINDOW_FOCUS_OUT) {
+        print_line(String("GODOTCSX_GODOT_WINDOW_EVENT=focus_out what=") + itos(p_what));
+    } else if (p_what == NOTIFICATION_WM_WINDOW_FOCUS_IN) {
+        print_line(String("GODOTCSX_GODOT_WINDOW_EVENT=focus_in what=") + itos(p_what));
+    }
+}
+
+void MonoWasmHost::input(const Ref<InputEvent> &p_event) {
+    if (!booted || !managed_on_touch || p_event.is_null() || script_benchmark_enabled || benchmark_enabled) {
+        return;
+    }
+    const InputEventScreenTouch *touch = Object::cast_to<InputEventScreenTouch>(p_event.ptr());
+    if (touch) {
+        const Vector2 pos = touch->get_position();
+        const int32_t raw_phase = touch->is_pressed() ? 0 : (touch->is_canceled() ? 3 : 1);
+        const char *raw_phase_name = raw_phase == 0 ? "start" : (raw_phase == 3 ? "cancel" : "end");
+        int32_t cancel_reason = 0;
+        int32_t effective_phase = raw_phase;
+#ifdef GODOTCSX_MINIGAME_HOST
+        if (!touch->is_pressed()) {
+            cancel_reason = godotcsx_minigame_consume_touch_cancel(touch->get_index());
+            if (cancel_reason > 0) {
+                effective_phase = 3;
+            }
+        }
+#endif
+        if (touch->is_canceled() && cancel_reason == 0) {
+            cancel_reason = 1;
+        }
+        const char *effective_phase_name = effective_phase == 0 ? "start" : (effective_phase == 3 ? "cancel" : "end");
+        const char *cancel_reason_name = cancel_reason == 2 ? "wx.onHide" : (cancel_reason == 1 ? "platform" : "none");
+        print_line(String("GODOTCSX_GODOT_INPUT type=screen_touch phase=") + effective_phase_name +
+                " raw_phase=" + raw_phase_name +
+                " index=" + itos(touch->get_index()) +
+                " pressed=" + (touch->is_pressed() ? "1" : "0") +
+                " canceled=" + (touch->is_canceled() ? "1" : "0") +
+                " host_canceled=" + (cancel_reason > 0 ? "1" : "0") +
+                " cancel_reason=" + cancel_reason_name +
+                " pos=" + rtos(pos.x) + "," + rtos(pos.y));
+        managed_on_touch(effective_phase, touch->get_index(), cancel_reason, pos.x, pos.y, 0.0, 0.0);
+        return;
+    }
+    const InputEventScreenDrag *drag = Object::cast_to<InputEventScreenDrag>(p_event.ptr());
+    if (drag) {
+        const Vector2 pos = drag->get_position();
+        const Vector2 rel = drag->get_relative();
+        print_line(String("GODOTCSX_GODOT_INPUT type=screen_drag phase=move index=") + itos(drag->get_index()) +
+                " pos=" + rtos(pos.x) + "," + rtos(pos.y) +
+                " rel=" + rtos(rel.x) + "," + rtos(rel.y));
+        managed_on_touch(2, drag->get_index(), 0, pos.x, pos.y, rel.x, rel.y);
     }
 }
 
@@ -279,6 +333,8 @@ bool MonoWasmHost::boot() {
         native_api.string_name_destroy(method_name);
     }
     print_line("GODOTCSX_GODOT_BINDINGS=PASS");
+    const String audio_driver_name = AudioServer::get_singleton() ? AudioServer::get_singleton()->get_driver_name() : String("Unavailable");
+    print_line(String("GODOTCSX_AUDIO_DRIVER=name=") + audio_driver_name + " playback_verified=false");
 
     mono_wasm_setenv("DOTNET_SYSTEM_GLOBALIZATION_INVARIANT", "1");
     const String dir = "res://managed";
@@ -365,7 +421,7 @@ bool MonoWasmHost::boot() {
         print_line("GODOTCSX_MONO_BOOT=FAIL_ENTRY_FACTORY");
         return false;
     }
-    void *entry_points[12] = {};
+    void *entry_points[13] = {};
     void *table_pointer = entry_points;
     void *entry_arguments[] = { &table_pointer };
     MonoObject *entry_exception = nullptr;
@@ -385,6 +441,7 @@ bool MonoWasmHost::boot() {
     managed_process_player = reinterpret_cast<ProcessPlayerCallback>(entry_points[2]);
     managed_timer_timeout = reinterpret_cast<TimerTimeoutCallback>(entry_points[3]);
     managed_eh_benchmark = reinterpret_cast<TimerTimeoutCallback>(entry_points[5]);
+    managed_on_touch = reinterpret_cast<ScreenTouchCallback>(entry_points[12]);
     GodotCSXScript::configure(
             reinterpret_cast<GodotCSXScript::ManagedCreate>(entry_points[6]),
             reinterpret_cast<GodotCSXScript::ManagedSet>(entry_points[7]),
@@ -777,6 +834,19 @@ bool MonoWasmHost::boot() {
                 " call=" + itos(GodotCSXScript::call_call_count) +
                 " free=" + itos(GodotCSXScript::free_call_count));
         add_child(scripted_player);
+        // Attach a minimal visible ColorRect inside HudPanel (after _Ready checks) so touch
+        // movement (CSharpScriptPlayer.SetPosition) and HUD sizing (HudPanel.SetSize) produce
+        // immediately observable visual feedback on screen without altering parent child counts.
+        Control *hud_control = Object::cast_to<Control>(hud_panel);
+        if (hud_control) {
+            ColorRect *hud_bg = memnew(ColorRect);
+            hud_bg->set_name("HudVisualSurface");
+            hud_bg->set_color(Color(0.14f, 0.72f, 0.96f, 0.95f));
+            hud_bg->set_anchors_and_offsets_preset(Control::PRESET_FULL_RECT);
+            hud_bg->set_mouse_filter(Control::MOUSE_FILTER_IGNORE);
+            hud_control->add_child(hud_bg);
+        }
+        set_process_input(true);
     }
     booted = true;
     main_invoked = true;

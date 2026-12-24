@@ -99,18 +99,21 @@ class MonoWasmHost : public Node {
     using CreatePlayerCallback = void (*)(void *);
     using ProcessPlayerCallback = void (*)(void *, double);
     using TimerTimeoutCallback = void (*)();
+    using ScreenTouchCallback = void (*)(int32_t, int32_t, int32_t, double, double, double, double);
 
     InitializeCallback managed_initialize = nullptr;
     CreatePlayerCallback managed_create_player = nullptr;
     ProcessPlayerCallback managed_process_player = nullptr;
     TimerTimeoutCallback managed_timer_timeout = nullptr;
     TimerTimeoutCallback managed_eh_benchmark = nullptr;
+    ScreenTouchCallback managed_on_touch = nullptr;
 
 protected:
     static void _bind_methods();
     void _notification(int p_what);
 
 public:
+    virtual void input(const Ref<InputEvent> &p_event) override;
     void on_first_frame();
     void on_timer_timeout();
     void on_script_benchmark_frame_begin();

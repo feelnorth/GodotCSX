@@ -74,37 +74,449 @@ const FATAL_LOG_PATTERNS = [
   /\bFATAL:/,
 ];
 
-function buildDiagnosticGameJsWrapper(originalGameJs, uniqueFileName, sessionToken) {
-  return [
+function buildDiagnosticGameJsWrapper(originalGameJs, uniqueFileName, sessionToken, options = null) {
+  if (!options) {
+    return [
+      "'use strict';",
+      `// STAGE1-009 isolated diagnostic log capture wrapper (session=${sessionToken}). NOT part of acceptance package.`,
+      '(function installGodotCSXDiagnosticCapture() {',
+      `  const diagFileName = ${JSON.stringify(uniqueFileName)};`,
+      `  const diagSession = ${JSON.stringify(sessionToken)};`,
+      '  const records = [];',
+      '  const startedAt = new Date().toISOString();',
+      '  let flushTimer = null;',
+      '  function persistNow() {',
+      '    try {',
+      '      if (typeof wx === "undefined" || !wx.getFileSystemManager || !wx.env || !wx.env.USER_DATA_PATH) return;',
+      '      const fsMgr = wx.getFileSystemManager();',
+      '      const target = wx.env.USER_DATA_PATH + "/" + diagFileName;',
+      '      const payload = JSON.stringify({',
+      '        session: diagSession,',
+      '        startedAt,',
+      '        updatedAt: new Date().toISOString(),',
+      '        count: records.length,',
+      '        libVersion: (wx.getAppBaseInfo && wx.getAppBaseInfo().SDKVersion) || (wx.getSystemInfoSync && wx.getSystemInfoSync().SDKVersion) || null,',
+      '        platform: (wx.getDeviceInfo && wx.getDeviceInfo().platform) || (wx.getSystemInfoSync && wx.getSystemInfoSync().platform) || null,',
+      '        records,',
+      '      });',
+      '      fsMgr.writeFileSync(target, payload, "utf8");',
+      '    } catch {}',
+      '  }',
+      '  function scheduleFlush(immediate) {',
+      '    if (immediate) { persistNow(); return; }',
+      '    if (flushTimer) return;',
+      '    flushTimer = setTimeout(function () { flushTimer = null; persistNow(); }, 150);',
+      '  }',
+      '  function pushEntry(level, args) {',
+      '    const text = args.map(function (v) {',
+      '      if (v instanceof Error) return v.stack || v.message || String(v);',
+      '      if (typeof v === "object" && v !== null) { try { return JSON.stringify(v); } catch { return String(v); } }',
+      '      return String(v);',
+      '    }).join(" ");',
+      '    records.push({ level, text, t: Date.now() });',
+      '    const urgent = /GODOTCSX_|Error|FAIL|Exception/i.test(text);',
+      '    scheduleFlush(urgent);',
+      '  }',
+      '  for (const level of ["log", "info", "warn", "error"]) {',
+      '    const orig = console[level] ? console[level].bind(console) : function () {};',
+      '    console[level] = function (...args) {',
+      '      pushEntry(level, args);',
+      '      return orig(...args);',
+      '    };',
+      '  }',
+      '  if (typeof wx !== "undefined") {',
+      '    if (typeof wx.onError === "function") {',
+      '      wx.onError(function (err) { pushEntry("wx.onError", [err && err.message ? err.message : err]); });',
+      '    }',
+      '    if (typeof wx.onUnhandledRejection === "function") {',
+      '      wx.onUnhandledRejection(function (res) { pushEntry("wx.onUnhandledRejection", [res && res.reason ? res.reason : res]); });',
+      '    }',
+      '  }',
+      '  pushEntry("diag", ["GODOTCSX_DIAG_HOOK_READY session=" + diagSession]);',
+      '  try {',
+      '    const capProbe = {',
+      '      hasGlobalThis: typeof globalThis !== "undefined",',
+      '      hasWindow: typeof window !== "undefined",',
+      '      hasSelf: typeof self !== "undefined",',
+      '      hasGameGlobal: typeof GameGlobal !== "undefined",',
+      '      globalThisEqWindow: typeof globalThis !== "undefined" && typeof window !== "undefined" ? globalThis === window : null,',
+      '      globalThisEqGameGlobal: typeof globalThis !== "undefined" && typeof GameGlobal !== "undefined" ? globalThis === GameGlobal : null,',
+      '      typeofCryptoGlobal: typeof crypto,',
+      '      typeofGlobalThisCrypto: typeof (typeof globalThis !== "undefined" && globalThis.crypto),',
+      '      typeofWindowCrypto: typeof (typeof window !== "undefined" && window.crypto),',
+      '      typeofSelfCrypto: typeof (typeof self !== "undefined" && self.crypto),',
+      '      typeofGameGlobalCrypto: typeof (typeof GameGlobal !== "undefined" && GameGlobal.crypto),',
+      '      hasCryptoGetRandomValues: typeof crypto !== "undefined" && Boolean(crypto && typeof crypto.getRandomValues === "function"),',
+      '      hasWindowGetRandomValues: typeof window !== "undefined" && Boolean(window.crypto && typeof window.crypto.getRandomValues === "function"),',
+      '      hasWxGetRandomValues: typeof wx !== "undefined" && typeof wx.getRandomValues,',
+      '      wxMatchingApis: typeof wx !== "undefined" ? Object.keys(wx).filter(function (k) { return /rand|crypt|wasm|subpackage|canvas|touch|hide|show|mem|perf/i.test(k); }).sort() : [],',
+      '      wxWebAssemblyKeys: typeof WXWebAssembly !== "undefined" && WXWebAssembly ? Object.getOwnPropertyNames(WXWebAssembly) : null,',
+      '      webAssemblyKeys: typeof WebAssembly !== "undefined" && WebAssembly ? Object.getOwnPropertyNames(WebAssembly) : null,',
+      '    };',
+      '    pushEntry("diag-caps", ["GODOTCSX_DIAG_CAPS=" + JSON.stringify(capProbe)]);',
+      '  } catch (e) {',
+      '    pushEntry("diag-caps-err", [String(e)]);',
+      '  }',
+      '  persistNow();',
+      '})();',
+      originalGameJs,
+    ].join('\n');
+  }
+
+  const wrapperVersion = Number(options.wrapperVersion || 2);
+  const flushMode = options.flushMode === 'urgent-all' ? 'urgent-all' : 'coalesced';
+  const interactiveProbe = Boolean(options.interactiveProbe);
+  const probeCycles = Math.max(1, Number(options.probeCycles || 3));
+
+  if (wrapperVersion >= 3) {
+    const allowedStartupModes = new Set(['sequential', 'experimental-parallel', 'legacy-baseline']);
+    const startupMode = allowedStartupModes.has(options.startupMode) ? options.startupMode : 'sequential';
+    const v3Lines = [
+      "'use strict';",
+      `// STAGE1-010 isolated diagnostic wrapper v3 (session=${sessionToken}, flushMode=${flushMode}, startupMode=${startupMode}, interactiveProbe=${interactiveProbe}, probeCycles=${probeCycles}). NOT part of acceptance package.`,
+      '(function installGodotCSXDiagnosticCaptureV3() {',
+      `  const diagFileName = ${JSON.stringify(uniqueFileName)};`,
+      `  const diagSession = ${JSON.stringify(sessionToken)};`,
+      `  const flushMode = ${JSON.stringify(flushMode)};`,
+      `  const startupMode = ${JSON.stringify(startupMode)};`,
+      `  const interactiveProbe = ${JSON.stringify(interactiveProbe)};`,
+      `  const probeCycles = ${JSON.stringify(probeCycles)};`,
+      '  globalThis.__GODOTCSX_STARTUP_MODE__ = startupMode;',
+      '  const nowMono = function () {',
+      '    if (typeof performance !== "undefined" && typeof performance.now === "function") return performance.now();',
+      '    return Date.now();',
+      '  };',
+      '  const monoOrigin = nowMono();',
+      '  const records = [];',
+      '  const startedAt = new Date().toISOString();',
+      '  let flushTimer = null;',
+      '  let persistSyncCount = 0;',
+      '  let persistSyncTotalMs = 0;',
+      '  let persistSyncMaxMs = 0;',
+      '  let persistAtFirstFrame = null;',
+      '  let persistAtQueueFree = null;',
+      '  let periodicMemorySampleCount = 0;',
+      '  let firstFrameSeen = false;',
+      '  let queueFreeSeen = false;',
+      '  let probeStarted = false;',
+      '  function persistNow() {',
+      '    try {',
+      '      if (typeof wx === "undefined" || !wx.getFileSystemManager || !wx.env || !wx.env.USER_DATA_PATH) return;',
+      '      const t0 = nowMono();',
+      '      const fsMgr = wx.getFileSystemManager();',
+      '      const target = wx.env.USER_DATA_PATH + "/" + diagFileName;',
+      '      const payload = JSON.stringify({',
+      '        schema: 2,',
+      '        wrapperVersion: 3,',
+      '        session: diagSession,',
+      '        flushMode,',
+      '        startupMode,',
+      '        interactiveProbe,',
+      '        probeCycles,',
+      '        startedAt,',
+      '        updatedAt: new Date().toISOString(),',
+      '        count: records.length,',
+      '        periodicMemorySampleCount,',
+      '        libVersion: (wx.getAppBaseInfo && wx.getAppBaseInfo().SDKVersion) || (wx.getSystemInfoSync && wx.getSystemInfoSync().SDKVersion) || null,',
+      '        platform: (wx.getDeviceInfo && wx.getDeviceInfo().platform) || (wx.getSystemInfoSync && wx.getSystemInfoSync().platform) || null,',
+      '        captureOverhead: {',
+      '          flushMode,',
+      '          persistSyncCount,',
+      '          persistSyncTotalMs: Number(persistSyncTotalMs.toFixed(3)),',
+      '          persistSyncMaxMs: Number(persistSyncMaxMs.toFixed(3)),',
+      '          atFirstFrame: persistAtFirstFrame,',
+      '          atQueueFree: persistAtQueueFree,',
+      '        },',
+      '        records,',
+      '      });',
+      '      fsMgr.writeFileSync(target, payload, "utf8");',
+      '      const dt = Math.max(0, nowMono() - t0);',
+      '      persistSyncCount++;',
+      '      persistSyncTotalMs += dt;',
+      '      if (dt > persistSyncMaxMs) persistSyncMaxMs = dt;',
+      '    } catch {}',
+      '  }',
+      '  function scheduleFlush(immediate) {',
+      '    if (immediate) {',
+      '      if (flushTimer) { clearTimeout(flushTimer); flushTimer = null; }',
+      '      persistNow();',
+      '      return;',
+      '    }',
+      '    if (flushTimer) return;',
+      '    flushTimer = setTimeout(function () { flushTimer = null; persistNow(); }, 150);',
+      '  }',
+      '  const wxCaptured = { onTouchStart: [], onTouchMove: [], onTouchEnd: [], onTouchCancel: [], onHide: [], onShow: [] };',
+      '  if (interactiveProbe && typeof wx !== "undefined") {',
+      '    for (const pair of [',
+      '      ["onTouchStart", "offTouchStart"],',
+      '      ["onTouchMove", "offTouchMove"],',
+      '      ["onTouchEnd", "offTouchEnd"],',
+      '      ["onTouchCancel", "offTouchCancel"],',
+      '      ["onHide", "offHide"],',
+      '      ["onShow", "offShow"],',
+      '    ]) {',
+      '      const onName = pair[0];',
+      '      const offName = pair[1];',
+      '      const origOn = typeof wx[onName] === "function" ? wx[onName].bind(wx) : null;',
+      '      const origOff = typeof wx[offName] === "function" ? wx[offName].bind(wx) : null;',
+      '      try {',
+      '        Object.defineProperty(wx, onName, {',
+      '          configurable: true, writable: true,',
+      '          value: function (cb) {',
+      '            if (typeof cb === "function" && wxCaptured[onName].indexOf(cb) < 0) wxCaptured[onName].push(cb);',
+      '            if (origOn) return origOn(cb);',
+      '          },',
+      '        });',
+      '      } catch {}',
+      '      try {',
+      '        Object.defineProperty(wx, offName, {',
+      '          configurable: true, writable: true,',
+      '          value: function (cb) {',
+      '            wxCaptured[onName] = wxCaptured[onName].filter(function (f) { return f !== cb; });',
+      '            if (origOff) return origOff(cb);',
+      '          },',
+      '        });',
+      '      } catch {}',
+      '    }',
+      '  }',
+      '  function emitInjectedWx(apiName, payload) {',
+      '    const list = wxCaptured[apiName] ? wxCaptured[apiName].slice() : [];',
+      '    for (let i = 0; i < list.length; i++) {',
+      '      list[i](Object.assign({ __godotcsxSource: "event-injection" }, payload));',
+      '    }',
+      '  }',
+      '  function runInteractiveProbe() {',
+      '    if (probeStarted) return;',
+      '    probeStarted = true;',
+      '    const wait = function (ms) { return new Promise(function (resolve) { setTimeout(resolve, ms); }); };',
+      '    (async function () {',
+      '      try {',
+      '        await wait(120);',
+      '        // Simultaneous batched two-finger touchstart -> partial release of primary -> move finger 20 -> explicit platform touchcancel',
+      '        emitInjectedWx("onTouchStart", { changedTouches: [{ identifier: 10, x: 80, y: 60 }, { identifier: 20, x: 140, y: 90 }] });',
+      '        await wait(40);',
+      '        emitInjectedWx("onTouchEnd", { changedTouches: [{ identifier: 10, x: 80, y: 60 }] });',
+      '        await wait(40);',
+      '        emitInjectedWx("onTouchMove", { changedTouches: [{ identifier: 20, x: 180, y: 110 }] });',
+      '        await wait(40);',
+      '        emitInjectedWx("onTouchCancel", { changedTouches: [{ identifier: 20, x: 180, y: 110 }] });',
+      '        await wait(80);',
+      '        for (let cycle = 1; cycle <= probeCycles; cycle++) {',
+      '          if (cycle === 1) {',
+      '            // Cycle 1 holds two simultaneous batched fingers across wx.onHide to prove batched multi-touch cancel cleanup.',
+      '            emitInjectedWx("onTouchStart", { changedTouches: [{ identifier: 101, x: 40, y: 30 }, { identifier: 102, x: 100, y: 70 }] });',
+      '          } else {',
+      '            emitInjectedWx("onTouchStart", { changedTouches: [{ identifier: 100 + cycle, x: 40 * cycle, y: 30 * cycle }] });',
+      '          }',
+      '          await wait(50);',
+      '          emitInjectedWx("onHide", { mode: "back", cycle });',
+      '          await wait(120);',
+      '          emitInjectedWx("onShow", { scene: 1001, cycle });',
+      '          await wait(240);',
+      '          emitInjectedWx("onTouchStart", { changedTouches: [{ identifier: 200 + cycle, x: 90 + 10 * cycle, y: 70 + 10 * cycle }] });',
+      '          await wait(40);',
+      '          emitInjectedWx("onTouchMove", { changedTouches: [{ identifier: 200 + cycle, x: 105 + 10 * cycle, y: 80 + 10 * cycle }] });',
+      '          await wait(40);',
+      '          emitInjectedWx("onTouchEnd", { changedTouches: [{ identifier: 200 + cycle, x: 105 + 10 * cycle, y: 80 + 10 * cycle }] });',
+      '          await wait(100);',
+      '        }',
+      '        console.log("GODOTCSX_EVENT_INJECTION_PROBE=PASS session=" + diagSession + " source=event-injection cycles=" + probeCycles);',
+      '      } catch (err) {',
+      '        console.error("GODOTCSX_EVENT_INJECTION_PROBE=FAIL " + (err && err.stack ? err.stack : String(err)));',
+      '      }',
+      '      persistNow();',
+      '    })();',
+      '  }',
+      '  function pushEntry(level, args) {',
+      '    const text = args.map(function (v) {',
+      '      if (v instanceof Error) return v.stack || v.message || String(v);',
+      '      if (typeof v === "object" && v !== null) { try { return JSON.stringify(v); } catch { return String(v); } }',
+      '      return String(v);',
+      '    }).join(" ");',
+      '    const tMono = Number((nowMono() - monoOrigin).toFixed(3));',
+      '    records.push({ level, text, t: Date.now(), tMono });',
+      '    if (text.includes("GODOTCSX_MEMORY_SAMPLE=")) periodicMemorySampleCount++;',
+      '    if (text.includes("GODOTCSX_FIRST_FRAME=PASS") && !firstFrameSeen) { firstFrameSeen = true; persistAtFirstFrame = { persistSyncCount, persistSyncTotalMs: Number(persistSyncTotalMs.toFixed(3)) }; }',
+      '    if (text.includes("GODOTCSX_CHECK_SUBSCENE_QUEUE_FREE=PASS") && !queueFreeSeen) { queueFreeSeen = true; persistAtQueueFree = { persistSyncCount, persistSyncTotalMs: Number(persistSyncTotalMs.toFixed(3)) }; }',
+      '    const isError = level === "error" || level === "wx.onError" || level === "wx.onUnhandledRejection" || /Error|FAIL|Exception|RuntimeError|TypeError|Uncaught/i.test(text);',
+      '    const isMilestone = /GODOTCSX_DIAG_HOOK_READY|GODOTCSX_FIRST_FRAME=PASS|GODOTCSX_CHECK_SUBSCENE_QUEUE_FREE=PASS|GODOTCSX_STARTUP_TIMELINE=|GODOTCSX_EVENT_INJECTION_PROBE=|GODOTCSX_MEMORY_SAMPLE=/.test(text);',
+      '    const urgent = flushMode === "urgent-all" ? (/GODOTCSX_|Error|FAIL|Exception/i.test(text) || isError) : (isError || isMilestone);',
+      '    scheduleFlush(urgent);',
+      '    if (interactiveProbe && firstFrameSeen && queueFreeSeen && !probeStarted) {',
+      '      runInteractiveProbe();',
+      '    }',
+      '  }',
+      '  for (const level of ["log", "info", "warn", "error"]) {',
+      '    const orig = console[level] ? console[level].bind(console) : function () {};',
+      '    console[level] = function (...args) {',
+      '      pushEntry(level, args);',
+      '      return orig(...args);',
+      '    };',
+      '  }',
+      '  if (typeof wx !== "undefined") {',
+      '    if (typeof wx.onError === "function") {',
+      '      wx.onError(function (err) { pushEntry("wx.onError", [err && err.message ? err.message : err]); });',
+      '    }',
+      '    if (typeof wx.onUnhandledRejection === "function") {',
+      '      wx.onUnhandledRejection(function (res) { pushEntry("wx.onUnhandledRejection", [res && res.reason ? res.reason : res]); });',
+      '    }',
+      '  }',
+      '  pushEntry("diag", ["GODOTCSX_DIAG_HOOK_READY session=" + diagSession + " flushMode=" + flushMode + " startupMode=" + startupMode + " interactiveProbe=" + interactiveProbe + " probeCycles=" + probeCycles + " wrapperVersion=3"]);',
+      '  persistNow();',
+      '})();',
+      originalGameJs,
+    ];
+    return v3Lines.join('\n');
+  }
+
+  const startupMode = options.startupMode === 'baseline' ? 'baseline' : 'optimized';
+
+  const lines = [
     "'use strict';",
-    `// STAGE1-009 isolated diagnostic log capture wrapper (session=${sessionToken}). NOT part of acceptance package.`,
-    '(function installGodotCSXDiagnosticCapture() {',
+    `// STAGE1-010 isolated diagnostic wrapper (session=${sessionToken}, flushMode=${flushMode}, startupMode=${startupMode}, interactiveProbe=${interactiveProbe}). NOT part of acceptance package.`,
+    '(function installGodotCSXDiagnosticCaptureV2() {',
     `  const diagFileName = ${JSON.stringify(uniqueFileName)};`,
     `  const diagSession = ${JSON.stringify(sessionToken)};`,
+    `  const flushMode = ${JSON.stringify(flushMode)};`,
+    `  const startupMode = ${JSON.stringify(startupMode)};`,
+    `  const interactiveProbe = ${JSON.stringify(interactiveProbe)};`,
+    `  const probeCycles = ${JSON.stringify(probeCycles)};`,
+    '  globalThis.__GODOTCSX_STARTUP_MODE__ = startupMode;',
+    '  const nowMono = function () {',
+    '    if (typeof performance !== "undefined" && typeof performance.now === "function") return performance.now();',
+    '    return Date.now();',
+    '  };',
+    '  const monoOrigin = nowMono();',
     '  const records = [];',
     '  const startedAt = new Date().toISOString();',
     '  let flushTimer = null;',
+    '  let persistSyncCount = 0;',
+    '  let persistSyncTotalMs = 0;',
+    '  let persistSyncMaxMs = 0;',
+    '  let persistAtFirstFrame = null;',
+    '  let persistAtQueueFree = null;',
+    '  let firstFrameSeen = false;',
+    '  let queueFreeSeen = false;',
+    '  let probeStarted = false;',
     '  function persistNow() {',
     '    try {',
     '      if (typeof wx === "undefined" || !wx.getFileSystemManager || !wx.env || !wx.env.USER_DATA_PATH) return;',
+    '      const t0 = nowMono();',
     '      const fsMgr = wx.getFileSystemManager();',
     '      const target = wx.env.USER_DATA_PATH + "/" + diagFileName;',
     '      const payload = JSON.stringify({',
+    '        schema: 2,',
     '        session: diagSession,',
+    '        flushMode,',
+    '        startupMode,',
+    '        interactiveProbe,',
     '        startedAt,',
     '        updatedAt: new Date().toISOString(),',
     '        count: records.length,',
     '        libVersion: (wx.getAppBaseInfo && wx.getAppBaseInfo().SDKVersion) || (wx.getSystemInfoSync && wx.getSystemInfoSync().SDKVersion) || null,',
     '        platform: (wx.getDeviceInfo && wx.getDeviceInfo().platform) || (wx.getSystemInfoSync && wx.getSystemInfoSync().platform) || null,',
+    '        captureOverhead: {',
+    '          flushMode,',
+    '          persistSyncCount,',
+    '          persistSyncTotalMs: Number(persistSyncTotalMs.toFixed(3)),',
+    '          persistSyncMaxMs: Number(persistSyncMaxMs.toFixed(3)),',
+    '          atFirstFrame: persistAtFirstFrame,',
+    '          atQueueFree: persistAtQueueFree,',
+    '        },',
     '        records,',
     '      });',
     '      fsMgr.writeFileSync(target, payload, "utf8");',
+    '      const dt = Math.max(0, nowMono() - t0);',
+    '      persistSyncCount++;',
+    '      persistSyncTotalMs += dt;',
+    '      if (dt > persistSyncMaxMs) persistSyncMaxMs = dt;',
     '    } catch {}',
     '  }',
     '  function scheduleFlush(immediate) {',
-    '    if (immediate) { persistNow(); return; }',
+    '    if (immediate) {',
+    '      if (flushTimer) { clearTimeout(flushTimer); flushTimer = null; }',
+    '      persistNow();',
+    '      return;',
+    '    }',
     '    if (flushTimer) return;',
     '    flushTimer = setTimeout(function () { flushTimer = null; persistNow(); }, 150);',
+    '  }',
+    '  const wxCaptured = { onTouchStart: [], onTouchMove: [], onTouchEnd: [], onTouchCancel: [], onHide: [], onShow: [] };',
+    '  if (interactiveProbe && typeof wx !== "undefined") {',
+    '    for (const pair of [',
+    '      ["onTouchStart", "offTouchStart"],',
+    '      ["onTouchMove", "offTouchMove"],',
+    '      ["onTouchEnd", "offTouchEnd"],',
+    '      ["onTouchCancel", "offTouchCancel"],',
+    '      ["onHide", "offHide"],',
+    '      ["onShow", "offShow"],',
+    '    ]) {',
+    '      const onName = pair[0];',
+    '      const offName = pair[1];',
+    '      const origOn = typeof wx[onName] === "function" ? wx[onName].bind(wx) : null;',
+    '      const origOff = typeof wx[offName] === "function" ? wx[offName].bind(wx) : null;',
+    '      try {',
+    '        Object.defineProperty(wx, onName, {',
+    '          configurable: true, writable: true,',
+    '          value: function (cb) {',
+    '            if (typeof cb === "function" && wxCaptured[onName].indexOf(cb) < 0) wxCaptured[onName].push(cb);',
+    '            if (origOn) return origOn(cb);',
+    '          },',
+    '        });',
+    '      } catch {}',
+    '      try {',
+    '        Object.defineProperty(wx, offName, {',
+    '          configurable: true, writable: true,',
+    '          value: function (cb) {',
+    '            wxCaptured[onName] = wxCaptured[onName].filter(function (f) { return f !== cb; });',
+    '            if (origOff) return origOff(cb);',
+    '          },',
+    '        });',
+    '      } catch {}',
+    '    }',
+    '  }',
+    '  function emitInjectedWx(apiName, payload) {',
+    '    const list = wxCaptured[apiName] ? wxCaptured[apiName].slice() : [];',
+    '    for (let i = 0; i < list.length; i++) {',
+    '      list[i](Object.assign({ __godotcsxSource: "event-injection" }, payload));',
+    '    }',
+    '  }',
+    '  function runInteractiveProbe() {',
+    '    if (probeStarted) return;',
+    '    probeStarted = true;',
+    '    const wait = function (ms) { return new Promise(function (resolve) { setTimeout(resolve, ms); }); };',
+    '    (async function () {',
+    '      try {',
+    '        await wait(120);',
+    '        emitInjectedWx("onTouchStart", { changedTouches: [{ identifier: 10, x: 80, y: 60 }] });',
+    '        emitInjectedWx("onTouchStart", { changedTouches: [{ identifier: 20, x: 140, y: 90 }] });',
+    '        await wait(40);',
+    '        emitInjectedWx("onTouchEnd", { changedTouches: [{ identifier: 10, x: 80, y: 60 }] });',
+    '        await wait(40);',
+    '        emitInjectedWx("onTouchMove", { changedTouches: [{ identifier: 20, x: 180, y: 110 }] });',
+    '        await wait(40);',
+    '        emitInjectedWx("onTouchCancel", { changedTouches: [{ identifier: 20, x: 180, y: 110 }] });',
+    '        await wait(80);',
+    '        for (let cycle = 1; cycle <= probeCycles; cycle++) {',
+    '          emitInjectedWx("onTouchStart", { changedTouches: [{ identifier: 100 + cycle, x: 40 * cycle, y: 30 * cycle }] });',
+    '          await wait(50);',
+    '          emitInjectedWx("onHide", { mode: "back", cycle });',
+    '          await wait(120);',
+    '          emitInjectedWx("onShow", { scene: 1001, cycle });',
+    '          await wait(240);',
+    '          emitInjectedWx("onTouchStart", { changedTouches: [{ identifier: 200 + cycle, x: 90 + 10 * cycle, y: 70 + 10 * cycle }] });',
+    '          await wait(40);',
+    '          emitInjectedWx("onTouchMove", { changedTouches: [{ identifier: 200 + cycle, x: 105 + 10 * cycle, y: 80 + 10 * cycle }] });',
+    '          await wait(40);',
+    '          emitInjectedWx("onTouchEnd", { changedTouches: [{ identifier: 200 + cycle, x: 105 + 10 * cycle, y: 80 + 10 * cycle }] });',
+    '          await wait(100);',
+    '        }',
+    '        console.log("GODOTCSX_EVENT_INJECTION_PROBE=PASS source=event-injection cycles=" + probeCycles);',
+    '      } catch (err) {',
+    '        console.error("GODOTCSX_EVENT_INJECTION_PROBE=FAIL " + (err && err.stack ? err.stack : String(err)));',
+    '      }',
+    '      persistNow();',
+    '    })();',
     '  }',
     '  function pushEntry(level, args) {',
     '    const text = args.map(function (v) {',
@@ -112,9 +524,17 @@ function buildDiagnosticGameJsWrapper(originalGameJs, uniqueFileName, sessionTok
     '      if (typeof v === "object" && v !== null) { try { return JSON.stringify(v); } catch { return String(v); } }',
     '      return String(v);',
     '    }).join(" ");',
-    '    records.push({ level, text, t: Date.now() });',
-    '    const urgent = /GODOTCSX_|Error|FAIL|Exception/i.test(text);',
+    '    const tMono = Number((nowMono() - monoOrigin).toFixed(3));',
+    '    records.push({ level, text, t: Date.now(), tMono });',
+    '    if (text.includes("GODOTCSX_FIRST_FRAME=PASS") && !firstFrameSeen) { firstFrameSeen = true; persistAtFirstFrame = { persistSyncCount, persistSyncTotalMs: Number(persistSyncTotalMs.toFixed(3)) }; }',
+    '    if (text.includes("GODOTCSX_CHECK_SUBSCENE_QUEUE_FREE=PASS") && !queueFreeSeen) { queueFreeSeen = true; persistAtQueueFree = { persistSyncCount, persistSyncTotalMs: Number(persistSyncTotalMs.toFixed(3)) }; }',
+    '    const isError = level === "error" || level === "wx.onError" || level === "wx.onUnhandledRejection" || /Error|FAIL|Exception|RuntimeError|TypeError|Uncaught/i.test(text);',
+    '    const isMilestone = /GODOTCSX_DIAG_HOOK_READY|GODOTCSX_FIRST_FRAME=PASS|GODOTCSX_CHECK_SUBSCENE_QUEUE_FREE=PASS|GODOTCSX_STARTUP_TIMELINE=|GODOTCSX_EVENT_INJECTION_PROBE=/.test(text);',
+    '    const urgent = flushMode === "urgent-all" ? (/GODOTCSX_|Error|FAIL|Exception/i.test(text) || isError) : (isError || isMilestone);',
     '    scheduleFlush(urgent);',
+    '    if (interactiveProbe && firstFrameSeen && queueFreeSeen && !probeStarted) {',
+    '      runInteractiveProbe();',
+    '    }',
     '  }',
     '  for (const level of ["log", "info", "warn", "error"]) {',
     '    const orig = console[level] ? console[level].bind(console) : function () {};',
@@ -131,35 +551,12 @@ function buildDiagnosticGameJsWrapper(originalGameJs, uniqueFileName, sessionTok
     '      wx.onUnhandledRejection(function (res) { pushEntry("wx.onUnhandledRejection", [res && res.reason ? res.reason : res]); });',
     '    }',
     '  }',
-    '  pushEntry("diag", ["GODOTCSX_DIAG_HOOK_READY session=" + diagSession]);',
-    '  try {',
-    '    const capProbe = {',
-    '      hasGlobalThis: typeof globalThis !== "undefined",',
-    '      hasWindow: typeof window !== "undefined",',
-    '      hasSelf: typeof self !== "undefined",',
-    '      hasGameGlobal: typeof GameGlobal !== "undefined",',
-    '      globalThisEqWindow: typeof globalThis !== "undefined" && typeof window !== "undefined" ? globalThis === window : null,',
-    '      globalThisEqGameGlobal: typeof globalThis !== "undefined" && typeof GameGlobal !== "undefined" ? globalThis === GameGlobal : null,',
-    '      typeofCryptoGlobal: typeof crypto,',
-    '      typeofGlobalThisCrypto: typeof (typeof globalThis !== "undefined" && globalThis.crypto),',
-    '      typeofWindowCrypto: typeof (typeof window !== "undefined" && window.crypto),',
-    '      typeofSelfCrypto: typeof (typeof self !== "undefined" && self.crypto),',
-    '      typeofGameGlobalCrypto: typeof (typeof GameGlobal !== "undefined" && GameGlobal.crypto),',
-    '      hasCryptoGetRandomValues: typeof crypto !== "undefined" && Boolean(crypto && typeof crypto.getRandomValues === "function"),',
-    '      hasWindowGetRandomValues: typeof window !== "undefined" && Boolean(window.crypto && typeof window.crypto.getRandomValues === "function"),',
-    '      hasWxGetRandomValues: typeof wx !== "undefined" && typeof wx.getRandomValues,',
-    '      wxMatchingApis: typeof wx !== "undefined" ? Object.keys(wx).filter(function (k) { return /rand|crypt|wasm|subpackage|canvas|touch|hide|show|mem|perf/i.test(k); }).sort() : [],',
-    '      wxWebAssemblyKeys: typeof WXWebAssembly !== "undefined" && WXWebAssembly ? Object.getOwnPropertyNames(WXWebAssembly) : null,',
-    '      webAssemblyKeys: typeof WebAssembly !== "undefined" && WebAssembly ? Object.getOwnPropertyNames(WebAssembly) : null,',
-    '    };',
-    '    pushEntry("diag-caps", ["GODOTCSX_DIAG_CAPS=" + JSON.stringify(capProbe)]);',
-    '  } catch (e) {',
-    '    pushEntry("diag-caps-err", [String(e)]);',
-    '  }',
+    '  pushEntry("diag", ["GODOTCSX_DIAG_HOOK_READY session=" + diagSession + " flushMode=" + flushMode + " startupMode=" + startupMode + " interactiveProbe=" + interactiveProbe]);',
     '  persistNow();',
     '})();',
     originalGameJs,
-  ].join('\n');
+  ];
+  return lines.join('\n');
 }
 
 const VALID_TARGET_ENVIRONMENTS = [
@@ -340,28 +737,30 @@ function selectPackageFromAcceptance(acceptancePath, caseName = 'baseline-aot-st
   assert(fs.existsSync(resolvedAcceptance), `Acceptance file not found: ${resolvedAcceptance}`);
   const acceptance = readJson(resolvedAcceptance);
 
-  // Support STAGE1-009 acceptance format (deliveredAcceptancePackage + sourceWebBaseline).
+  // Support STAGE1-009 / STAGE1-010 acceptance formats (deliveredAcceptancePackage).
   if (acceptance.deliveredAcceptancePackage && acceptance.deliveredAcceptancePackage.packageDirectory) {
-    assert(acceptance.sourceWebBaseline && acceptance.sourceWebBaseline.run, `STAGE1-009 acceptance JSON missing sourceWebBaseline.run: ${resolvedAcceptance}`);
-    const runDir = path.resolve(repoRoot, acceptance.sourceWebBaseline.run);
-    const sourcePackageDir = path.resolve(repoRoot, acceptance.deliveredAcceptancePackage.packageDirectory);
+    const delivered = acceptance.deliveredAcceptancePackage;
+    const rawRun = (acceptance.sourceWebBaseline && acceptance.sourceWebBaseline.run) || delivered.buildRunDirectory;
+    assert(rawRun, `Acceptance JSON missing run directory (sourceWebBaseline.run or deliveredAcceptancePackage.buildRunDirectory): ${resolvedAcceptance}`);
+    const runDir = path.resolve(repoRoot, rawRun);
+    const sourcePackageDir = path.resolve(repoRoot, delivered.packageDirectory);
     const webDir = path.join(runDir, 'web');
     assert(fs.existsSync(runDir), `Run directory missing: ${runDir}`);
     assert(fs.existsSync(sourcePackageDir), `Mini-game package directory missing: ${sourcePackageDir}`);
     assert(fs.existsSync(webDir), `Web output directory missing: ${webDir}`);
-    const delivered = acceptance.deliveredAcceptancePackage;
     return {
       acceptancePath: resolvedAcceptance,
-      caseName: acceptance.sourceWebBaseline.caseName || caseName,
+      caseName: (acceptance.sourceWebBaseline && acceptance.sourceWebBaseline.caseName) || caseName,
       caseRecord: {
-        name: acceptance.sourceWebBaseline.caseName || caseName,
+        name: (acceptance.sourceWebBaseline && acceptance.sourceWebBaseline.caseName) || caseName,
         variant: delivered.variant,
         moduleProfile: delivered.moduleProfile,
         miniGameHost: delivered.miniGameHost,
         status: 'passed',
-        run: acceptance.sourceWebBaseline.run,
+        run: rawRun,
         miniGamePackage: {
           packageDirectory: delivered.packageDirectory,
+          packageFingerprint: delivered.packageFingerprint,
           wasmDecompressedSha256: delivered.hashes && delivered.hashes.wasmDecompressedSha256,
         },
       },
@@ -589,6 +988,10 @@ function preflightMiniGamePackage({
   assert(sizeSummary.budgets.totalPackagePassed, `Total package ${sizeSummary.totalPackageMB.toFixed(3)} MB exceeds ${budgets.totalPackageMB.toFixed(2)} MB`);
 
   const packageFingerprint = computePackageFingerprint(diskFiles);
+  const expectedFingerprint = acceptanceCaseRecord?.miniGamePackage?.packageFingerprint;
+  if (expectedFingerprint !== undefined) {
+    assert.equal(packageFingerprint, expectedFingerprint, 'Package fingerprint differs from the selected acceptance record');
+  }
 
   return {
     status: 'passed',
@@ -743,15 +1146,15 @@ function stageIsolatedDevToolsProject({
   const protectedStageDirs = [
     path.join(stage1Root, 'stage1-007'),
     path.join(stage1Root, 'stage1-008'),
-    path.join(stage1Root, 'stage1-009', 'implementation-01'),
-    path.join(stage1Root, 'stage1-009', 'implementation-02'),
-    path.join(stage1Root, 'stage1-009', 'verification-03'),
+    path.join(stage1Root, 'stage1-009'),
+    path.join(stage1Root, 'stage1-010', 'implementation-01'),
+    path.join(stage1Root, 'stage1-010', 'review-01'),
   ];
-  const stage1_009Dir = path.join(stage1Root, 'stage1-009');
-  if (fs.existsSync(stage1_009Dir)) {
-    for (const entry of fs.readdirSync(stage1_009Dir, { withFileTypes: true })) {
+  const stage1010Dir = path.join(stage1Root, 'stage1-010');
+  if (fs.existsSync(stage1010Dir)) {
+    for (const entry of fs.readdirSync(stage1010Dir, { withFileTypes: true })) {
       if (entry.isDirectory() && /^review-/i.test(entry.name)) {
-        protectedStageDirs.push(path.join(stage1_009Dir, entry.name));
+        protectedStageDirs.push(path.join(stage1010Dir, entry.name));
       }
     }
   }
@@ -1161,11 +1564,16 @@ function normalizeLogInput(rawInput) {
     for (const rec of rawInput.records) {
       if (rec && typeof rec === 'object') {
         const text = String(rec.text ?? '');
-        records.push({ level: String(rec.level ?? 'log'), text, t: rec.t ?? null });
+        records.push({
+          level: String(rec.level ?? 'log'),
+          text,
+          t: typeof rec.t === 'number' && Number.isFinite(rec.t) ? rec.t : null,
+          tMono: typeof rec.tMono === 'number' && Number.isFinite(rec.tMono) ? rec.tMono : null,
+        });
         if (!Array.isArray(rawInput.lines)) lines.push(text);
       } else {
         const text = String(rec);
-        records.push({ level: 'log', text, t: null });
+        records.push({ level: 'log', text, t: null, tMono: null });
         if (!Array.isArray(rawInput.lines)) lines.push(text);
       }
     }
@@ -1261,10 +1669,36 @@ function verifyWeChatRuntimeLog({
     const ver = meta.devtoolsVersion || (meta.automatorToolInfo && meta.automatorToolInfo.version) || null;
     assert(typeof ver === 'string' && ver.trim().length > 0 && !isTemplatePlaceholder(ver), 'wechat-devtools runtime log must include a real devtoolsVersion');
   } else {
-    // Physical device targets must NEVER accept simulator / diagnostic-copy captures!
+    // Physical device targets must NEVER accept simulator / diagnostic-copy / event-injection captures!
     assert(!isDiagnosticCapture, `Rejected simulator/diagnostic capture submitted as '${targetEnvironment}' physical device evidence`);
     assert(String(meta.platform || '').toLowerCase() !== 'devtools', `Rejected devtools simulator platform submitted as '${targetEnvironment}'`);
     assert(!meta.devtoolsVersion, `Physical device log for '${targetEnvironment}' must not carry simulator devtoolsVersion`);
+    const forbiddenPhysicalIndicators = [
+      'GODOTCSX_DIAG_HOOK_READY',
+      'GODOTCSX_DIAG_CAPS=',
+      'GODOTCSX_EVENT_INJECTION_PROBE=',
+      'source=event-injection',
+      'source=chrome-worker-simulation',
+    ];
+    const physicalSpoofHits = forbiddenPhysicalIndicators.filter(ind => lines.some(l => l.includes(ind)));
+    assert.equal(
+      physicalSpoofHits.length,
+      0,
+      `Rejected IDE/event-injection log lines submitted as physical device '${targetEnvironment}' evidence (matched: ${physicalSpoofHits.join(', ')})`
+    );
+    const forbiddenPhysicalSources = new Set(['event-injection', 'chrome-worker-simulation']);
+    if (meta.touchEvidence && typeof meta.touchEvidence.source === 'string') {
+      assert(
+        !forbiddenPhysicalSources.has(meta.touchEvidence.source),
+        `Rejected non-physical touchEvidence.source '${meta.touchEvidence.source}' submitted as '${targetEnvironment}'`
+      );
+    }
+    if (meta.lifecycleEvidence && typeof meta.lifecycleEvidence.source === 'string') {
+      assert(
+        !forbiddenPhysicalSources.has(meta.lifecycleEvidence.source),
+        `Rejected non-physical lifecycleEvidence.source '${meta.lifecycleEvidence.source}' submitted as '${targetEnvironment}'`
+      );
+    }
     assert(meta.deviceInfo && typeof meta.deviceInfo === 'object', `Physical device log for '${targetEnvironment}' must include deviceInfo`);
     for (const field of ['os', 'osVersion', 'model', 'wechatVersion']) {
       const val = meta.deviceInfo[field];
@@ -1370,10 +1804,18 @@ function verifyWeChatRuntimeLog({
     assert.fail(`Runtime log metadata reports error: ${redactSensitiveText(meta.error)}`);
   }
 
-  // 5. Diagnostic capture integrity checks (capture success, non-entry file hashes, known game.js wrapper only).
+  // 5. Diagnostic capture integrity checks (capture completeness, non-entry file hashes, known game.js wrapper only).
   let diagnosticDiskVerified = false;
   if (isDiagnosticCapture) {
     assert.equal(meta.diagnosticFileFound, true, 'Diagnostic capture must confirm diagnosticFileFound === true');
+    if (meta.completionStatus !== undefined) {
+      assert.equal(
+        meta.completionStatus,
+        'complete',
+        `Diagnostic capture did not complete cleanly (completionStatus='${meta.completionStatus}', timedOut=${Boolean(meta.timedOut)})`
+      );
+    }
+    assert.notEqual(meta.timedOut, true, 'Diagnostic capture timed out before reaching required completion milestones');
     assert.equal(meta.cliAutoExitCode, 0, `Diagnostic capture cliAutoExitCode must be 0, got ${meta.cliAutoExitCode}`);
     assert(!meta.cliAutoError || !meta.cliAutoError.hasError, `Diagnostic capture reports CLI error: ${JSON.stringify(meta.cliAutoError)}`);
     assert(meta.payloadIntegrity && typeof meta.payloadIntegrity === 'object', 'Diagnostic capture must include payloadIntegrity');
@@ -1414,7 +1856,10 @@ function verifyWeChatRuntimeLog({
     const stagedGameJs = fs.readFileSync(stagedGameJsPath, 'utf8');
     const expectedUniqueFile = meta.uniqueFileName || (meta.runId ? `godotcsx-stage1-009-${meta.runId}.json` : null);
     assert(expectedUniqueFile && meta.runId, 'Diagnostic capture must include runId for entry wrapper verification');
-    const expectedWrapped = buildDiagnosticGameJsWrapper(origGameJs, expectedUniqueFile, meta.runId);
+    const wrapperOptions = (meta.diagnosticWrapperOptions && typeof meta.diagnosticWrapperOptions === 'object')
+      ? meta.diagnosticWrapperOptions
+      : null;
+    const expectedWrapped = buildDiagnosticGameJsWrapper(origGameJs, expectedUniqueFile, meta.runId, wrapperOptions);
     assert.equal(
       stagedGameJs,
       expectedWrapped,
@@ -1422,6 +1867,92 @@ function verifyWeChatRuntimeLog({
     );
     diagnosticDiskVerified = true;
   }
+
+  // Reject cross-session splicing: a single runtime log must belong to at most one diagnostic session,
+  // match wrapper mode attributes, and preserve chronological wall-clock & monotonic record ordering.
+  const hookReadyEntries = lines
+    .map((line, lineIndex) => {
+      if (!line.includes('GODOTCSX_DIAG_HOOK_READY')) return null;
+      return { lineIndex, kv: parseKvTokens(line.slice(line.indexOf('GODOTCSX_DIAG_HOOK_READY'))) };
+    })
+    .filter(Boolean);
+  assert(
+    hookReadyEntries.length <= 1,
+    `Cross-session log splicing detected: found ${hookReadyEntries.length} GODOTCSX_DIAG_HOOK_READY markers (${hookReadyEntries.map(e => e.kv.session).join(', ')})`
+  );
+  if (hookReadyEntries.length === 1 && meta.runId) {
+    assert.equal(
+      hookReadyEntries[0].kv.session,
+      meta.runId,
+      `Cross-session mismatch: log session '${hookReadyEntries[0].kv.session}' differs from metadata runId '${meta.runId}'`
+    );
+  }
+  const wrapperOpts = (meta.diagnosticWrapperOptions && typeof meta.diagnosticWrapperOptions === 'object')
+    ? meta.diagnosticWrapperOptions
+    : null;
+  const isInteractiveProbeCapture = Boolean(
+    (wrapperOpts && wrapperOpts.interactiveProbe === true)
+    || meta.kind === 'diagnostic-copy-event-injection-probe'
+  );
+  const isPlainDiagnosticCapture = Boolean(
+    isDiagnosticCapture
+    && !isInteractiveProbeCapture
+    && ((wrapperOpts && wrapperOpts.interactiveProbe === false) || meta.kind === 'diagnostic-copy-console-mirror')
+  );
+  if (wrapperOpts) {
+    assert.equal(hookReadyEntries.length, 1, 'Diagnostic v2/v3 capture must contain exactly one GODOTCSX_DIAG_HOOK_READY header');
+    const hdr = hookReadyEntries[0].kv;
+    if (hdr.flushMode !== undefined && wrapperOpts.flushMode !== undefined) {
+      assert.equal(hdr.flushMode, String(wrapperOpts.flushMode), `Header flushMode '${hdr.flushMode}' disagrees with diagnosticWrapperOptions '${wrapperOpts.flushMode}'`);
+    }
+    if (hdr.startupMode !== undefined && wrapperOpts.startupMode !== undefined) {
+      assert.equal(hdr.startupMode, String(wrapperOpts.startupMode), `Header startupMode '${hdr.startupMode}' disagrees with diagnosticWrapperOptions '${wrapperOpts.startupMode}'`);
+    }
+    if (hdr.interactiveProbe !== undefined) {
+      assert.equal(hdr.interactiveProbe, String(Boolean(wrapperOpts.interactiveProbe)), `Header interactiveProbe '${hdr.interactiveProbe}' disagrees with diagnosticWrapperOptions`);
+    }
+  }
+  if (isPlainDiagnosticCapture) {
+    assert(
+      !lines.some(l => l.includes('source=event-injection') || l.includes('GODOTCSX_EVENT_INJECTION_PROBE=')),
+      'Cross-session splicing detected: plain diagnostic boot capture (interactiveProbe=false) contains event-injection probe events'
+    );
+  }
+  if (records.length > 1) {
+    let firstT = null;
+    let firstMono = null;
+    let prevT = null;
+    let prevMono = null;
+    for (let i = 0; i < records.length; i++) {
+      const rec = records[i];
+      if (typeof rec.t === 'number') {
+        if (prevT !== null) {
+          assert(rec.t >= prevT, `Non-monotonic record wall-clock timestamp at record#${i}: ${rec.t} < ${prevT}`);
+        }
+        if (firstT === null) firstT = rec.t;
+        prevT = rec.t;
+      }
+      if (typeof rec.tMono === 'number') {
+        if (prevMono !== null) {
+          assert(rec.tMono >= prevMono, `Non-monotonic record tMono timestamp at record#${i}: ${rec.tMono} < ${prevMono}`);
+        }
+        if (firstMono === null) firstMono = rec.tMono;
+        prevMono = rec.tMono;
+        if (typeof rec.t === 'number' && firstT !== null && firstMono !== null) {
+          const wallDelta = rec.t - firstT;
+          const monoDelta = rec.tMono - firstMono;
+          assert(
+            Math.abs(wallDelta - monoDelta) <= 2500,
+            `Record timestamp splice/clock divergence at record#${i}: wallDelta=${wallDelta}ms vs monoDelta=${monoDelta}ms`
+          );
+        }
+      }
+    }
+  }
+  const hostBootCount = lines.filter(line => line.includes('GODOTCSX_GODOT_HOST_BOOT=PASS')).length;
+  assert(hostBootCount <= 1, `Duplicate engine/host initialization detected: GODOTCSX_GODOT_HOST_BOOT=PASS appeared ${hostBootCount} times`);
+  const firstFrameCount = lines.filter(line => line.includes('GODOTCSX_FIRST_FRAME=PASS')).length;
+  assert(firstFrameCount <= 1, `Duplicate first frame / re-init detected: GODOTCSX_FIRST_FRAME=PASS appeared ${firstFrameCount} times`);
 
   // 6. Real game.js host chain markers (strictly excluding Chrome-simulation-only markers).
   for (const marker of REAL_MINIGAME_HOST_MARKERS) {
@@ -1484,54 +2015,204 @@ function verifyWeChatRuntimeLog({
   });
   const runtimeAot = verifyAotRuntime(cleanedAotLines, preflight.aotModules, variant, { requireModuleLines: true });
 
-  // 10. Touch & background/foreground lifecycle tracked strictly from real non-contradictory evidence (a bare passed flag never overrides missing counts/events!).
-  const touchEvidence = meta.touchEvidence || null;
-  let touchStatus = 'not_recorded';
-  if (touchEvidence && typeof touchEvidence === 'object') {
-    if (touchEvidence.status === 'failed' || touchEvidence.passed === false) {
-      assert.fail(`Real touch verification failed: ${JSON.stringify(touchEvidence)}`);
+  // 10. Touch, background/foreground lifecycle, and startup timeline verified strictly from real log chains.
+  // Metadata flags NEVER substitute for verified log chains; interactive probes enforce full configured cycles and completion markers.
+  const parsedTimeline = parseTouchAndLifecycleTimeline(lines);
+  const audioDriver = parsedTimeline.audioDriver;
+  let audioPlaybackStatus = 'not_verified';
+  if (meta.audioEvidence && typeof meta.audioEvidence === 'object') {
+    if (meta.audioEvidence.playbackStatus === 'failed' || (meta.audioEvidence.playbackVerified === false && meta.audioEvidence.playbackStatus === 'failed')) {
+      assert.fail(`Audio playback verification failed: ${JSON.stringify(meta.audioEvidence)}`);
     }
+    const claimsAudioPlayback = meta.audioEvidence.playbackStatus === 'passed' || meta.audioEvidence.playbackVerified === true;
+    if (claimsAudioPlayback) {
+      assert(
+        audioDriver && audioDriver.toLowerCase() !== 'dummy',
+        `Contradictory audioEvidence: audio driver '${audioDriver || 'unknown'}' (Dummy) cannot prove real audio playback`
+      );
+      audioPlaybackStatus = 'passed';
+    }
+  }
+
+  const touchEvidence = (meta.touchEvidence && typeof meta.touchEvidence === 'object') ? meta.touchEvidence : null;
+  const lifecycleEvidence = (meta.lifecycleEvidence && typeof meta.lifecycleEvidence === 'object') ? meta.lifecycleEvidence : null;
+
+  if (touchEvidence && (touchEvidence.status === 'failed' || touchEvidence.passed === false)) {
+    assert.fail(`Real touch verification failed: ${JSON.stringify(touchEvidence)}`);
+  }
+  if (lifecycleEvidence && (lifecycleEvidence.status === 'failed' || lifecycleEvidence.passed === false || lifecycleEvidence.crashedAfterResume === true)) {
+    assert.fail(`Background/foreground resume verification failed: ${JSON.stringify(lifecycleEvidence)}`);
+  }
+
+  const claimsTouchPassed = Boolean(touchEvidence && (touchEvidence.status === 'passed' || touchEvidence.passed === true));
+  const allLifecycleFlags = Boolean(
+    lifecycleEvidence
+    && lifecycleEvidence.hideObserved === true
+    && lifecycleEvidence.showObserved === true
+    && lifecycleEvidence.continuedRunningAfterResume === true
+    && lifecycleEvidence.crashedAfterResume !== true
+  );
+  const claimsLifecyclePassed = Boolean(
+    lifecycleEvidence
+    && (lifecycleEvidence.status === 'passed' || lifecycleEvidence.passed === true || (allLifecycleFlags && lifecycleEvidence.status !== 'not_recorded'))
+  );
+
+  if (claimsTouchPassed) {
     const touchCount = Number(touchEvidence.eventCount);
-    const claimsTouchPassed = touchEvidence.status === 'passed' || touchEvidence.passed === true;
-    if (claimsTouchPassed) {
-      assert(
-        Number.isFinite(touchCount) && touchCount > 0,
-        `Contradictory touchEvidence: passed status requires positive eventCount > 0, got ${JSON.stringify(touchEvidence.eventCount)}`
+    assert(
+      Number.isFinite(touchCount) && touchCount > 0,
+      `Contradictory touchEvidence: passed status requires positive eventCount > 0, got ${JSON.stringify(touchEvidence.eventCount)}`
+    );
+  }
+  if (claimsLifecyclePassed) {
+    assert(
+      allLifecycleFlags,
+      `Contradictory lifecycleEvidence: passed status requires hideObserved=true, showObserved=true, and continuedRunningAfterResume=true (got ${JSON.stringify(lifecycleEvidence)})`
+    );
+  }
+
+  const hasTouchLines = parsedTimeline.hostTouches.length > 0 || parsedTimeline.csharpTouches.length > 0;
+  const hasLifecycleLines = parsedTimeline.hostLifecycles.length > 0 || parsedTimeline.csharpLifecycles.length > 0;
+  const batchProbe = isInteractiveProbeCapture && Number(wrapperOpts?.wrapperVersion) >= 3;
+
+  let touchChainResult = null;
+  if (isInteractiveProbeCapture || claimsTouchPassed || hasTouchLines || Boolean(touchEvidence && touchEvidence.requireChain)) {
+    const claimedSource = isInteractiveProbeCapture
+      ? 'event-injection'
+      : (touchEvidence && typeof touchEvidence.source === 'string'
+        ? touchEvidence.source
+        : (targetEnvironment !== 'wechat-devtools' ? 'manual-touch' : null));
+    touchChainResult = verifyTouchSceneChain(lines, {
+      expectedInputSource: claimedSource,
+      requireBatchedProbe: batchProbe,
+      requireAllPhases: isInteractiveProbeCapture || Boolean(touchEvidence && touchEvidence.requireAllPhases !== false),
+      requirePrimarySwitch: isInteractiveProbeCapture || Boolean(touchEvidence && touchEvidence.requirePrimarySwitch),
+      disallowSimulatedSources: targetEnvironment !== 'wechat-devtools',
+    });
+  }
+
+  let resumeChainResult = null;
+  if (isInteractiveProbeCapture || claimsLifecyclePassed || hasLifecycleLines || Boolean(lifecycleEvidence && lifecycleEvidence.requireChain)) {
+    const claimedLifecycleSource = isInteractiveProbeCapture
+      ? 'event-injection'
+      : (lifecycleEvidence && typeof lifecycleEvidence.source === 'string'
+        ? lifecycleEvidence.source
+        : (targetEnvironment !== 'wechat-devtools' ? 'manual-lifecycle' : null));
+    const requiredCycles = isInteractiveProbeCapture
+      ? Math.max(1, Number((wrapperOpts && wrapperOpts.probeCycles) || (lifecycleEvidence && lifecycleEvidence.minCycles) || 3))
+      : Math.max(1, Number((lifecycleEvidence && lifecycleEvidence.minCycles) || 1));
+    resumeChainResult = verifyBackgroundResumeChain(lines, {
+      minCycles: requiredCycles,
+      requireContinuedFrames: batchProbe,
+      requireHoldTouchCancelOnHide: isInteractiveProbeCapture || Boolean(lifecycleEvidence && lifecycleEvidence.requireHoldTouchCancelOnHide),
+      requirePostResumeTouch: isInteractiveProbeCapture || Boolean(lifecycleEvidence ? lifecycleEvidence.requirePostResumeTouch !== false : true),
+      expectedSource: claimedLifecycleSource,
+      disallowSimulatedSources: targetEnvironment !== 'wechat-devtools',
+    });
+  }
+
+  // Cross-chain instance consistency: touch events and resume lifecycle must execute on the exact same script instances!
+  if (touchChainResult && resumeChainResult) {
+    assert.equal(
+      touchChainResult.playerInstanceId,
+      resumeChainResult.instanceIds.MyCSharpNode,
+      `Cross-chain instance mismatch: MyCSharpNode touch instance=${touchChainResult.playerInstanceId} != resume lifecycle instance=${resumeChainResult.instanceIds.MyCSharpNode}`
+    );
+    assert.equal(
+      touchChainResult.hudInstanceId,
+      resumeChainResult.instanceIds.HudPanelNode,
+      `Cross-chain instance mismatch: HudPanelNode touch instance=${touchChainResult.hudInstanceId} != resume lifecycle instance=${resumeChainResult.instanceIds.HudPanelNode}`
+    );
+  }
+
+  // Interactive event-injection probe must emit matching completion marker AFTER the final touch & lifecycle events.
+  if (isInteractiveProbeCapture) {
+    const expectedCycles = Math.max(1, Number((wrapperOpts && wrapperOpts.probeCycles) || 3));
+    const completionMatches = [];
+    for (let i = 0; i < lines.length; i++) {
+      if (lines[i].includes('GODOTCSX_EVENT_INJECTION_PROBE=PASS')) {
+        completionMatches.push({ lineIndex: i, kv: parseKvTokens(lines[i].slice(lines[i].indexOf('GODOTCSX_EVENT_INJECTION_PROBE=PASS'))) });
+      }
+    }
+    assert.equal(
+      completionMatches.length,
+      1,
+      `Interactive probe must emit exactly one GODOTCSX_EVENT_INJECTION_PROBE=PASS completion marker (found ${completionMatches.length})`
+    );
+    const comp = completionMatches[0];
+    assert.equal(comp.kv.source, 'event-injection', `Unexpected probe completion source: ${comp.kv.source}`);
+    assert.equal(Number(comp.kv.cycles), expectedCycles, `Probe completion cycles=${comp.kv.cycles} mismatches expected ${expectedCycles}`);
+    if (batchProbe || (comp.kv.session !== undefined && meta.runId)) {
+      assert.equal(comp.kv.session, meta.runId, `Probe completion session '${comp.kv.session}' mismatches runId '${meta.runId}'`);
+    }
+    const lastTouchLineIdx = parsedTimeline.hudFeedbacks[parsedTimeline.hudFeedbacks.length - 1].lineIndex;
+    const lastLifecycleLineIdx = parsedTimeline.hostLifecycles[parsedTimeline.hostLifecycles.length - 1].lineIndex;
+    assert(
+      comp.lineIndex > lastTouchLineIdx && comp.lineIndex > lastLifecycleLineIdx,
+      `Probe completion marker@${comp.lineIndex} appeared before final touch@${lastTouchLineIdx} or lifecycle@${lastLifecycleLineIdx}`
+    );
+  }
+
+  const requireStartupTimeline = Boolean(
+    Number(meta.schema) >= 2
+    || wrapperOpts
+    || (meta.startupEvidence && meta.startupEvidence.requireTimeline)
+    || parsedTimeline.startupTimeline
+  );
+  let startupTimelineResult = null;
+  if (requireStartupTimeline) {
+    startupTimelineResult = verifyStartupTimeline(lines, { requireTimeline: true });
+    if (wrapperOpts && wrapperOpts.startupMode) {
+      assert.equal(
+        startupTimelineResult.startupMode,
+        wrapperOpts.startupMode,
+        `Startup timeline startupMode '${startupTimelineResult.startupMode}' mismatches diagnosticWrapperOptions '${wrapperOpts.startupMode}'`
       );
-      touchStatus = 'passed';
     }
   }
 
-  const lifecycleEvidence = meta.lifecycleEvidence || null;
+  let touchStatus = 'not_recorded';
+  let touchSource = touchChainResult ? touchChainResult.dominantSource : null;
+  if (claimsTouchPassed) {
+    assert(
+      touchChainResult && touchChainResult.status === 'passed',
+      'Metadata-only touchEvidence cannot pass without verified host -> Godot -> C# scene response chain in console lines'
+    );
+    touchStatus = touchChainResult.dominantSource === 'event-injection' ? 'event_injection_passed' : 'passed';
+    touchSource = touchEvidence.source || touchChainResult.dominantSource;
+  } else if (touchChainResult && touchChainResult.status === 'passed') {
+    touchStatus = touchChainResult.dominantSource === 'event-injection' ? 'event_injection_passed' : 'passed';
+  }
+
   let backgroundResumeStatus = 'not_recorded';
-  if (lifecycleEvidence && typeof lifecycleEvidence === 'object') {
-    if (lifecycleEvidence.status === 'failed' || lifecycleEvidence.passed === false || lifecycleEvidence.crashedAfterResume === true) {
-      assert.fail(`Background/foreground resume verification failed: ${JSON.stringify(lifecycleEvidence)}`);
-    }
-    const allLifecycleObserved = lifecycleEvidence.hideObserved === true
-      && lifecycleEvidence.showObserved === true
-      && lifecycleEvidence.continuedRunningAfterResume === true
-      && lifecycleEvidence.crashedAfterResume !== true;
-    const claimsLifecyclePassed = lifecycleEvidence.status === 'passed' || lifecycleEvidence.passed === true;
-    if (claimsLifecyclePassed) {
-      assert(
-        allLifecycleObserved,
-        `Contradictory lifecycleEvidence: passed status requires hideObserved=true, showObserved=true, and continuedRunningAfterResume=true (got ${JSON.stringify(lifecycleEvidence)})`
-      );
-      backgroundResumeStatus = 'passed';
-    } else if (allLifecycleObserved && lifecycleEvidence.status !== 'not_recorded') {
-      backgroundResumeStatus = 'passed';
-    }
+  let backgroundResumeSource = resumeChainResult ? resumeChainResult.dominantSource : null;
+  if (claimsLifecyclePassed) {
+    assert(
+      resumeChainResult && resumeChainResult.status === 'passed',
+      'Metadata-only lifecycleEvidence cannot pass without verified hide -> focus_out -> show -> focus_in -> post-resume script frame chain in console lines'
+    );
+    backgroundResumeStatus = resumeChainResult.dominantSource === 'event-injection' ? 'event_injection_passed' : 'passed';
+    backgroundResumeSource = lifecycleEvidence.source || resumeChainResult.dominantSource;
+  } else if (resumeChainResult && resumeChainResult.status === 'passed') {
+    backgroundResumeStatus = resumeChainResult.dominantSource === 'event-injection' ? 'event_injection_passed' : 'passed';
   }
 
-  // 11. Memory in MB.
-  const wasmMemValues = lines
-    .map(line => {
-      const m = line.match(/GODOTCSX_MEMORY_(?:BASELINE|BENCHMARK|SAMPLE)=(\d+)/);
-      return m ? Number(m[1]) : null;
-    })
+  // 11. Memory in MB — explicitly separate baseline-only memory from periodic runtime sampling!
+  const memoryBaselineValues = lines
+    .map(line => { const m = line.match(/GODOTCSX_MEMORY_BASELINE=(\d+)/); return m ? Number(m[1]) : null; })
     .filter(v => typeof v === 'number' && Number.isFinite(v) && v > 0);
-  const peakWasmMemoryBytes = wasmMemValues.length ? Math.max(...wasmMemValues) : 0;
+  const memoryPeriodicSamples = lines
+    .map(line => { const m = line.match(/GODOTCSX_MEMORY_SAMPLE=(\d+)/); return m ? Number(m[1]) : null; })
+    .filter(v => typeof v === 'number' && Number.isFinite(v) && v > 0);
+  const memoryBenchmarkValues = lines
+    .map(line => { const m = line.match(/GODOTCSX_MEMORY_BENCHMARK=(\d+)/); return m ? Number(m[1]) : null; })
+    .filter(v => typeof v === 'number' && Number.isFinite(v) && v > 0);
+  const allWasmMemValues = [...memoryBaselineValues, ...memoryPeriodicSamples, ...memoryBenchmarkValues];
+  const memoryBaselineBytes = memoryBaselineValues.length ? Math.max(...memoryBaselineValues) : 0;
+  const memoryPeriodicPeakBytes = memoryPeriodicSamples.length ? Math.max(...memoryPeriodicSamples) : 0;
+  const peakWasmMemoryBytes = allWasmMemValues.length ? Math.max(...allWasmMemValues) : 0;
+  const memoryBaselineMB = memoryBaselineBytes > 0 ? bytesToMB(memoryBaselineBytes, 3) : null;
+  const memoryPeriodicPeakMB = memoryPeriodicPeakBytes > 0 ? bytesToMB(memoryPeriodicPeakBytes, 3) : null;
   const peakWasmMemoryMB = peakWasmMemoryBytes > 0 ? bytesToMB(peakWasmMemoryBytes, 3) : null;
   const platformMemoryMB = typeof meta.platformMemoryMB === 'number' && Number.isFinite(meta.platformMemoryMB)
     ? Number(meta.platformMemoryMB.toFixed(3))
@@ -1553,6 +2234,7 @@ function verifyWeChatRuntimeLog({
     wasmDecompressedSha256: preflight.hashes.wasmDecompressedSha256,
     pckSha256: preflight.hashes.pckSha256,
     captureKind: meta.kind || 'standard',
+    completionStatus: meta.completionStatus || 'complete',
     diagnosticDiskVerified,
     realHostMarkerCount: REAL_MINIGAME_HOST_MARKERS.length,
     chromeSimulationOnlyMarkersExcluded: CHROME_SIMULATION_ONLY_MARKERS,
@@ -1561,12 +2243,714 @@ function verifyWeChatRuntimeLog({
     fatalCount: 0,
     runtimeAot,
     nativeEntryVerified,
+    audioDriver,
+    audioPlaybackStatus,
     touchStatus,
+    touchSource,
+    touchChain: touchChainResult,
     backgroundResumeStatus,
+    backgroundResumeSource,
+    resumeChain: resumeChainResult,
+    startupTimeline: startupTimelineResult,
+    memoryBaselineMB,
+    memoryPeriodicSampleCount: memoryPeriodicSamples.length,
+    memoryPeriodicPeakMB,
+    periodicMemorySamplingObserved: memoryPeriodicSamples.length > 0,
     peakWasmMemoryBytes: peakWasmMemoryBytes || null,
     peakWasmMemoryMB,
     platformMemoryMB,
   };
+}
+
+function parseKvTokens(line) {
+  const out = {};
+  const parts = String(line).trim().split(/\s+/);
+  for (const part of parts.slice(1)) {
+    const eq = part.indexOf('=');
+    if (eq > 0) {
+      out[part.slice(0, eq)] = part.slice(eq + 1);
+    }
+  }
+  return out;
+}
+
+function parsePair(text) {
+  if (!text || !text.includes(',')) return null;
+  const [a, b] = text.split(',').map(Number);
+  if (!Number.isFinite(a) || !Number.isFinite(b)) return null;
+  return [a, b];
+}
+
+function parseDimPair(text) {
+  if (!text || !text.includes('x')) return null;
+  const parts = String(text).split('x');
+  if (parts.length !== 2) return null;
+  const a = Number(parts[0]);
+  const b = Number(parts[1]);
+  if (!Number.isFinite(a) || !Number.isFinite(b)) return null;
+  return [a, b];
+}
+
+function parseBatchTag(text) {
+  if (!text) return null;
+  const m = String(text).match(/^(\d+):(\d+)\/(\d+)$/);
+  if (!m) return null;
+  return { batchId: Number(m[1]), index: Number(m[2]), size: Number(m[3]) };
+}
+
+function parseTouchAndLifecycleTimeline(lines) {
+  const hostTouches = [];
+  const godotInputs = [];
+  const csharpTouches = [];
+  const hudFeedbacks = [];
+  const hostLifecycles = [];
+  const godotWindowEvents = [];
+  const csharpLifecycles = [];
+  const postResumeFrames = [];
+  let audioDriver = null;
+  let startupTimeline = null;
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = String(lines[i] || '');
+    if (line.includes('GODOTCSX_HOST_TOUCH ')) {
+      const kv = parseKvTokens(line.slice(line.indexOf('GODOTCSX_HOST_TOUCH ')));
+      hostTouches.push({
+        lineIndex: i,
+        seq: Number(kv.seq),
+        phase: kv.phase,
+        source: kv.source,
+        id: Number(kv.id),
+        css: parsePair(kv.css),
+        canvas: parsePair(kv.canvas),
+        dpr: kv.dpr || null,
+        dprPair: parseDimPair(kv.dpr),
+        active: Number(kv.active),
+        primary: Number(kv.primary),
+        batch: parseBatchTag(kv.batch),
+        reason: kv.reason || 'platform',
+      });
+    } else if (line.includes('GODOTCSX_GODOT_INPUT ')) {
+      const kv = parseKvTokens(line.slice(line.indexOf('GODOTCSX_GODOT_INPUT ')));
+      godotInputs.push({
+        lineIndex: i,
+        type: kv.type,
+        phase: kv.phase,
+        rawPhase: kv.raw_phase || kv.phase,
+        index: Number(kv.index),
+        pressed: kv.pressed !== undefined ? kv.pressed === '1' : null,
+        canceled: kv.canceled !== undefined ? kv.canceled === '1' : null,
+        hostCanceled: kv.host_canceled !== undefined ? kv.host_canceled === '1' : null,
+        cancelReason: kv.cancel_reason || null,
+        pos: parsePair(kv.pos),
+        rel: parsePair(kv.rel),
+      });
+    } else if (line.includes('GODOTCSX_CSHARP_TOUCH ')) {
+      const kv = parseKvTokens(line.slice(line.indexOf('GODOTCSX_CSHARP_TOUCH ')));
+      csharpTouches.push({
+        lineIndex: i,
+        script: kv.script,
+        instance: Number(kv.instance),
+        frame: Number(kv.frame),
+        phase: kv.phase,
+        cancelReason: kv.cancel_reason || null,
+        index: Number(kv.index),
+        pos: parsePair(kv.pos),
+        engineRel: parsePair(kv.engine_rel || kv.rel),
+        touchDelta: parsePair(kv.touch_delta),
+        nodePos: parsePair(kv.node_pos),
+        active: Number(kv.active),
+        primary: Number(kv.primary),
+        starts: Number(kv.starts),
+        moves: Number(kv.moves),
+        ends: Number(kv.ends),
+        cancels: kv.cancels !== undefined ? Number(kv.cancels) : null,
+        postResumeStarts: Number(kv.post_resume_starts),
+      });
+    } else if (line.includes('GODOTCSX_HUD_TOUCH_FEEDBACK ')) {
+      const kv = parseKvTokens(line.slice(line.indexOf('GODOTCSX_HUD_TOUCH_FEEDBACK ')));
+      hudFeedbacks.push({
+        lineIndex: i,
+        script: kv.script,
+        instance: Number(kv.instance),
+        frame: Number(kv.frame),
+        phase: kv.phase,
+        cancelReason: kv.cancel_reason || null,
+        size: kv.size || null,
+        sizePair: parseDimPair(kv.size),
+        active: Number(kv.active),
+        touches: Number(kv.touches),
+        completedTaps: kv.completed_taps !== undefined ? Number(kv.completed_taps) : null,
+        cancels: kv.cancels !== undefined ? Number(kv.cancels) : null,
+      });
+    } else if (line.includes('GODOTCSX_HOST_LIFECYCLE ')) {
+      const kv = parseKvTokens(line.slice(line.indexOf('GODOTCSX_HOST_LIFECYCLE ')));
+      hostLifecycles.push({
+        lineIndex: i,
+        seq: Number(kv.seq),
+        phase: kv.phase,
+        cycle: Number(kv.cycle),
+        source: kv.source,
+        visibility: kv.visibility,
+        hidden: kv.hidden === 'true',
+        canceledTouches: kv.canceled_touches !== undefined ? Number(kv.canceled_touches) : null,
+        activeAfter: kv.active_after !== undefined ? Number(kv.active_after) : (kv.active_touches !== undefined ? Number(kv.active_touches) : null),
+      });
+    } else if (line.includes('GODOTCSX_GODOT_WINDOW_EVENT=')) {
+      const m = line.match(/GODOTCSX_GODOT_WINDOW_EVENT=(focus_out|focus_in)\s+what=(\d+)/);
+      if (m) godotWindowEvents.push({ lineIndex: i, phase: m[1], what: Number(m[2]) });
+    } else if (line.includes('GODOTCSX_CSHARP_LIFECYCLE ')) {
+      const kv = parseKvTokens(line.slice(line.indexOf('GODOTCSX_CSHARP_LIFECYCLE ')));
+      csharpLifecycles.push({
+        lineIndex: i,
+        script: kv.script,
+        instance: Number(kv.instance),
+        phase: kv.phase,
+        cycle: Number(kv.cycle),
+        frame: Number(kv.frame),
+        activeTouches: kv.active_touches !== undefined ? Number(kv.active_touches) : null,
+      });
+    } else if (line.includes('GODOTCSX_CSHARP_POST_RESUME_FRAME ')) {
+      const kv = parseKvTokens(line.slice(line.indexOf('GODOTCSX_CSHARP_POST_RESUME_FRAME ')));
+      postResumeFrames.push({
+        lineIndex: i,
+        script: kv.script,
+        instance: Number(kv.instance),
+        cycle: Number(kv.cycle),
+        frame: Number(kv.frame),
+        postResumeFrames: Number(kv.post_resume_frames),
+      });
+    } else if (line.includes('GODOTCSX_AUDIO_DRIVER=name=')) {
+      const m = line.match(/GODOTCSX_AUDIO_DRIVER=name=([^\s]+)/);
+      if (m) audioDriver = m[1];
+    } else if (line.includes('GODOTCSX_STARTUP_TIMELINE=')) {
+      const raw = line.slice(line.indexOf('GODOTCSX_STARTUP_TIMELINE=') + 'GODOTCSX_STARTUP_TIMELINE='.length);
+      try { startupTimeline = JSON.parse(raw); } catch {}
+    }
+  }
+
+  return {
+    hostTouches,
+    godotInputs,
+    csharpTouches,
+    hudFeedbacks,
+    hostLifecycles,
+    godotWindowEvents,
+    csharpLifecycles,
+    postResumeFrames,
+    audioDriver,
+    startupTimeline,
+  };
+}
+
+function verifyTouchSceneChain(lines, {
+  expectedInputSource = null,
+  requireBatchedProbe = false,
+  requireAllPhases = true,
+  requirePrimarySwitch = false,
+  disallowSimulatedSources = false,
+} = {}) {
+  const parsed = parseTouchAndLifecycleTimeline(lines);
+  const { hostTouches, godotInputs, csharpTouches, hudFeedbacks } = parsed;
+
+  assert(hostTouches.length > 0, 'Missing GODOTCSX_HOST_TOUCH events');
+  assert(godotInputs.length > 0, 'Host touch callbacks alone cannot pass: missing GODOTCSX_GODOT_INPUT engine events');
+  assert(csharpTouches.length > 0, 'Host/Godot input alone cannot pass: missing GODOTCSX_CSHARP_TOUCH scene response events');
+  assert(hudFeedbacks.length > 0, 'Missing GODOTCSX_HUD_TOUCH_FEEDBACK visual HUD response events');
+
+  assert(hostTouches.every(t => t.source), 'HOST_TOUCH events must declare explicit input source');
+  const sources = [...new Set(hostTouches.map(t => t.source))];
+  if (disallowSimulatedSources) {
+    assert(
+      !sources.some(s => s === 'event-injection' || s === 'chrome-worker-simulation'),
+      `Rejected simulated/event-injection touch source (${sources.join(', ')}) for physical target`
+    );
+  }
+  if (expectedInputSource === 'manual-touch') {
+    assert(
+      !sources.some(s => s === 'event-injection' || s === 'automation' || s === 'chrome-worker-simulation'),
+      `Rejected non-manual touch source (${sources.join(', ')}) masquerading as manual-touch`
+    );
+  } else if (expectedInputSource === 'automation') {
+    assert(
+      !sources.some(s => s === 'event-injection' || s === 'chrome-worker-simulation'),
+      `Rejected simulated/event-injection touch source (${sources.join(', ')}) masquerading as automation`
+    );
+  } else if (expectedInputSource === 'event-injection' || expectedInputSource === 'chrome-worker-simulation') {
+    assert(
+      sources.every(s => s === expectedInputSource),
+      `Expected ${expectedInputSource} touch source, got (${sources.join(', ')})`
+    );
+  }
+
+  if (requireBatchedProbe) {
+    let first = 0;
+    let batchId = 0;
+    while (first < hostTouches.length) {
+      const h = hostTouches[first];
+      assert(h.batch && h.batch.size > 0 && first + h.batch.size <= hostTouches.length, `Incomplete touch batch at seq=${h.seq}`);
+      batchId++;
+      const ids = new Set();
+      for (let j = 0; j < h.batch.size; j++) {
+        const t = hostTouches[first + j];
+        assert(t.batch && t.batch.batchId === batchId && t.batch.index === j + 1 && t.batch.size === h.batch.size
+          && t.phase === h.phase && t.reason === h.reason && !ids.has(t.id), `Invalid touch batch at seq=${t.seq}`);
+        ids.add(t.id);
+      }
+      first += h.batch.size;
+    }
+  }
+
+  // Strictly monotonic host sequence and CSS * DPR = canvas validation on every host touch event.
+  for (let i = 0; i < hostTouches.length; i++) {
+    const h = hostTouches[i];
+    assert.equal(h.seq, i + 1, `Out-of-order or missing HOST_TOUCH sequence: expected seq=${i + 1}, got seq=${h.seq}`);
+    assert(h.css, `HOST_TOUCH seq=${h.seq} missing CSS coordinates`);
+    assert(h.canvas, `HOST_TOUCH seq=${h.seq} missing scaled canvas coordinates`);
+    assert(h.dprPair && h.dprPair[0] > 0 && h.dprPair[1] > 0, `HOST_TOUCH seq=${h.seq} has invalid DPR '${h.dpr}' (must be > 0)`);
+    const expectedCanvasX = h.css[0] * h.dprPair[0];
+    const expectedCanvasY = h.css[1] * h.dprPair[1];
+    assert(
+      Math.abs(expectedCanvasX - h.canvas[0]) <= 1.5 && Math.abs(expectedCanvasY - h.canvas[1]) <= 1.5,
+      `CSS*DPR scaling mismatch at seq=${h.seq}: css=${h.css} * dpr=${h.dprPair} != canvas=${h.canvas}`
+    );
+  }
+
+  assert.equal(
+    godotInputs.length,
+    hostTouches.length,
+    `Touch event count mismatch between host (${hostTouches.length}) and Godot input (${godotInputs.length}) — dropped or duplicate trigger detected`
+  );
+  assert.equal(
+    csharpTouches.length,
+    hostTouches.length,
+    `Touch event count mismatch between host (${hostTouches.length}) and C# MyCSharpNode (${csharpTouches.length}) — dropped or duplicate trigger detected`
+  );
+  assert.equal(
+    hudFeedbacks.length,
+    hostTouches.length,
+    `Touch event count mismatch between host (${hostTouches.length}) and C# HudPanelNode (${hudFeedbacks.length}) — dropped or duplicate trigger detected`
+  );
+
+  const playerInstanceId = csharpTouches[0].instance;
+  const hudInstanceId = hudFeedbacks[0].instance;
+  let prevStarts = 0;
+  let prevEnds = 0;
+  let prevCancels = 0;
+  let prevHudCompletedTaps = 0;
+  let prevHudCancels = 0;
+  let sawMultiTouch = false;
+  let sawPrimarySwitch = false;
+  let sawBatchedStart = false;
+  let sawBatchedCancel = false;
+  let cancelDistinguishedInManaged = false;
+  let prevPrimary = -1;
+  let prevActive = 0;
+  const activeTouchLastCanvas = new Map();
+
+  for (let i = 0; i < hostTouches.length; i++) {
+    const h = hostTouches[i];
+    const g = godotInputs[i];
+    const c = csharpTouches[i];
+    const u = hudFeedbacks[i];
+
+    assert(h.lineIndex < g.lineIndex && g.lineIndex < c.lineIndex && c.lineIndex < u.lineIndex,
+      `Out-of-order touch pipeline at seq=${h.seq}: host@${h.lineIndex} godot@${g.lineIndex} csharp@${c.lineIndex} hud@${u.lineIndex}`);
+    assert.equal(g.index, h.id, `Touch identifier mismatch at seq=${h.seq}: host id=${h.id}, godot index=${g.index}`);
+    assert.equal(c.index, h.id, `Touch identifier mismatch at seq=${h.seq}: host id=${h.id}, csharp index=${c.index}`);
+    assert.equal(c.instance, playerInstanceId, `Unexpected MyCSharpNode re-instantiation during touch sequence (expected instance=${playerInstanceId}, got ${c.instance})`);
+    assert.equal(u.instance, hudInstanceId, `Unexpected HudPanelNode re-instantiation during touch sequence (expected instance=${hudInstanceId}, got ${u.instance})`);
+
+    // Coordinate scaling correlation between host canvas coords and Godot InputEvent coords.
+    assert(g.pos && Math.abs(g.pos[0] - h.canvas[0]) <= 1.5 && Math.abs(g.pos[1] - h.canvas[1]) <= 1.5,
+      `Coordinate scaling mismatch at seq=${h.seq}: host canvas=${h.canvas} vs godot pos=${g.pos}`);
+    assert.equal(c.active, h.active, `Active touch count mismatch at seq=${h.seq}: host=${h.active}, csharp=${c.active}`);
+    assert.equal(u.active, h.active, `Active touch count mismatch at seq=${h.seq}: host=${h.active}, hud=${u.active}`);
+    assert.equal(c.primary, h.primary, `Primary touch mismatch at seq=${h.seq}: host=${h.primary}, csharp=${c.primary}`);
+
+    // Strict HUD size & feedback verification (width reflects pressed/idle; height reflects tap/cancel state).
+    assert(u.sizePair && u.sizePair[0] > 0 && u.sizePair[1] > 0, `Invalid HUD feedback size '${u.size}' at seq=${h.seq} (must be positive WxH)`);
+    const expectedHudWidth = h.active > 0 ? 280 : 320;
+    assert.equal(
+      u.sizePair[0],
+      expectedHudWidth,
+      `HUD width mismatch at seq=${h.seq}: got ${u.sizePair[0]} expected ${expectedHudWidth} (active=${h.active})`
+    );
+    const hasManagedCancelSemantics = c.cancels !== null && u.cancels !== null && u.completedTaps !== null;
+    if (requireBatchedProbe) assert(hasManagedCancelSemantics, `Missing managed cancel counters at seq=${h.seq}`);
+    if (hasManagedCancelSemantics) {
+      assert.equal(c.phase, h.phase, `Managed MyCSharpNode phase mismatch at seq=${h.seq}: host=${h.phase}, csharp=${c.phase}`);
+      assert.equal(u.phase, h.phase, `Managed HudPanelNode phase mismatch at seq=${h.seq}: host=${h.phase}, hud=${u.phase}`);
+      const expectedHudHeight = h.phase === 'cancel'
+        ? 96
+        : (h.active > 0 ? 96 + (u.touches % 4) * 12 : 96 + (u.completedTaps % 4) * 12);
+      assert.equal(
+        u.sizePair[1],
+        expectedHudHeight,
+        `HUD height mismatch at seq=${h.seq}: got ${u.sizePair[1]} expected ${expectedHudHeight} (phase=${h.phase}, active=${h.active}, touches=${u.touches}, completed_taps=${u.completedTaps})`
+      );
+    } else {
+      const expectedLegacyHeight = 96 + (u.touches % 4) * 12;
+      assert.equal(
+        u.sizePair[1],
+        expectedLegacyHeight,
+        `HUD height mismatch at seq=${h.seq}: got ${u.sizePair[1]} expected ${expectedLegacyHeight} (touches=${u.touches})`
+      );
+    }
+
+    if (h.phase === 'start') {
+      assert.equal(g.type, 'screen_touch', `seq=${h.seq} start must reach Godot as screen_touch`);
+      assert.equal(g.pressed, true, `seq=${h.seq} start must have pressed=1`);
+      assert.equal(c.starts, prevStarts + 1, `Duplicate or missing start trigger at seq=${h.seq}: starts=${c.starts}, expected=${prevStarts + 1}`);
+      prevStarts = c.starts;
+      if (h.id === h.primary) {
+        assert(c.nodePos && Math.abs(c.nodePos[0] - h.canvas[0]) <= 1.5 && Math.abs(c.nodePos[1] - h.canvas[1]) <= 1.5,
+          `C# MyCSharpNode SetPosition did not track primary touch start at seq=${h.seq}: node_pos=${c.nodePos} vs canvas=${h.canvas}`);
+      }
+      activeTouchLastCanvas.set(h.id, h.canvas);
+      if (h.batch && h.batch.size >= 2) sawBatchedStart = true;
+    } else if (h.phase === 'move') {
+      assert.equal(g.type, 'screen_drag', `seq=${h.seq} move must reach Godot as screen_drag`);
+      assert.equal(c.starts, prevStarts, `Touch move must not double-trigger start count at seq=${h.seq}`);
+      const prevCanvas = activeTouchLastCanvas.get(h.id);
+      if (requireBatchedProbe) assert(c.touchDelta && prevCanvas, `Missing per-touch displacement or prior position at seq=${h.seq}`);
+      if (c.touchDelta && prevCanvas) {
+        const expectedDx = h.canvas[0] - prevCanvas[0];
+        const expectedDy = h.canvas[1] - prevCanvas[1];
+        assert(
+          Math.abs(c.touchDelta[0] - expectedDx) <= 1.5 && Math.abs(c.touchDelta[1] - expectedDy) <= 1.5,
+          `Per-touch displacement mismatch at seq=${h.seq} id=${h.id}: touch_delta=${c.touchDelta} vs expected=[${expectedDx},${expectedDy}]`
+        );
+      }
+      if (h.id === h.primary) {
+        assert(c.nodePos && Math.abs(c.nodePos[0] - h.canvas[0]) <= 1.5 && Math.abs(c.nodePos[1] - h.canvas[1]) <= 1.5,
+          `C# MyCSharpNode SetPosition did not track primary touch move at seq=${h.seq}: node_pos=${c.nodePos} vs canvas=${h.canvas}`);
+      }
+      activeTouchLastCanvas.set(h.id, h.canvas);
+    } else {
+      assert.equal(g.type, 'screen_touch', `seq=${h.seq} ${h.phase} must reach Godot as screen_touch`);
+      assert.equal(g.pressed, false, `seq=${h.seq} ${h.phase} must have pressed=0`);
+      assert.equal(c.starts, prevStarts, `Touch ${h.phase} must not increment start count at seq=${h.seq}`);
+      activeTouchLastCanvas.delete(h.id);
+      if (hasManagedCancelSemantics) {
+        if (h.phase === 'cancel') {
+          cancelDistinguishedInManaged = true;
+          assert.equal(g.hostCanceled, true, `seq=${h.seq} cancel must propagate host_canceled=1 to MonoWasmHost`);
+          assert.equal(g.cancelReason, h.reason, `seq=${h.seq} Godot cancel_reason '${g.cancelReason}' mismatches host reason '${h.reason}'`);
+          assert.equal(c.cancelReason, h.reason, `seq=${h.seq} C# MyCSharpNode cancel_reason '${c.cancelReason}' mismatches host reason '${h.reason}'`);
+          assert.equal(u.cancelReason, h.reason, `seq=${h.seq} C# HudPanelNode cancel_reason '${u.cancelReason}' mismatches host reason '${h.reason}'`);
+          assert.equal(c.cancels, prevCancels + 1, `seq=${h.seq} cancel must increment MyCSharpNode cancels`);
+          assert.equal(c.ends, prevEnds, `seq=${h.seq} cancel must NOT increment MyCSharpNode normal ends`);
+          assert.equal(u.cancels, prevHudCancels + 1, `seq=${h.seq} cancel must increment HudPanelNode cancels`);
+          assert.equal(u.completedTaps, prevHudCompletedTaps, `seq=${h.seq} cancel must NOT increment HudPanelNode completed_taps`);
+          prevCancels = c.cancels;
+          prevHudCancels = u.cancels;
+          if (h.batch && h.batch.size >= 2) sawBatchedCancel = true;
+        } else {
+          assert.notEqual(g.hostCanceled, true, `seq=${h.seq} normal end must have host_canceled=0`);
+          assert.equal(c.ends, prevEnds + 1, `seq=${h.seq} normal end must increment MyCSharpNode ends`);
+          assert.equal(c.cancels, prevCancels, `seq=${h.seq} normal end must NOT increment MyCSharpNode cancels`);
+          assert.equal(u.completedTaps, prevHudCompletedTaps + 1, `seq=${h.seq} normal end must increment HudPanelNode completed_taps`);
+          assert.equal(u.cancels, prevHudCancels, `seq=${h.seq} normal end must NOT increment HudPanelNode cancels`);
+          prevEnds = c.ends;
+          prevHudCompletedTaps = u.completedTaps;
+        }
+      }
+    }
+
+    if (h.active >= 2) sawMultiTouch = true;
+    if (prevActive >= 2 && h.active >= 1 && prevPrimary >= 0 && h.primary >= 0 && h.primary !== prevPrimary && c.primary === h.primary) {
+      sawPrimarySwitch = true;
+    }
+    prevPrimary = h.primary;
+    prevActive = h.active;
+  }
+
+  const phasesSeen = new Set(hostTouches.map(t => t.phase));
+  if (requireAllPhases) {
+    for (const reqPhase of ['start', 'move', 'end', 'cancel']) {
+      assert(phasesSeen.has(reqPhase), `Missing required touch phase '${reqPhase}' in touch sequence`);
+    }
+  }
+  if (requirePrimarySwitch) {
+    assert(sawMultiTouch && sawPrimarySwitch, 'Primary touch switching under multi-touch was not verified');
+  }
+  if (requireBatchedProbe) {
+    assert(sawBatchedStart && sawBatchedCancel, 'Missing batched multi-touch start or cancel');
+  }
+
+  const lastHost = hostTouches[hostTouches.length - 1];
+  const lastCsharp = csharpTouches[csharpTouches.length - 1];
+  const lastHud = hudFeedbacks[hudFeedbacks.length - 1];
+  assert.equal(lastHost.active, 0, `Stuck active touch remaining on host after sequence: active=${lastHost.active}`);
+  assert.equal(lastCsharp.active, 0, `Stuck active touch remaining in C# MyCSharpNode after sequence: active=${lastCsharp.active}`);
+  assert.equal(lastHud.active, 0, `Stuck active touch remaining in C# HudPanelNode after sequence: active=${lastHud.active}`);
+
+  return {
+    status: 'passed',
+    dominantSource: sources.length === 1 ? sources[0] : sources.join(','),
+    sources,
+    eventCount: hostTouches.length,
+    phasesSeen: [...phasesSeen].sort(),
+    sawMultiTouch,
+    sawPrimarySwitch,
+    sawBatchedStart,
+    sawBatchedCancel,
+    cancelDistinguishedInManaged,
+    playerInstanceId,
+    hudInstanceId,
+    finalActiveTouches: 0,
+    totalStarts: prevStarts,
+    totalMoves: hostTouches.filter(t => t.phase === 'move').length,
+    totalEnds: hostTouches.filter(t => t.phase === 'end').length,
+    totalCancels: hostTouches.filter(t => t.phase === 'cancel').length,
+  };
+}
+
+function verifyBackgroundResumeChain(lines, {
+  minCycles = 3,
+  requireContinuedFrames = false,
+  requireHoldTouchCancelOnHide = true,
+  requirePostResumeTouch = true,
+  expectedSource = null,
+  disallowSimulatedSources = false,
+} = {}) {
+  const parsed = parseTouchAndLifecycleTimeline(lines);
+  const { hostLifecycles, godotWindowEvents, csharpLifecycles, postResumeFrames, hostTouches, csharpTouches } = parsed;
+
+  assert(hostLifecycles.length > 0, 'Missing GODOTCSX_HOST_LIFECYCLE hide/show events');
+  assert(hostLifecycles.every(e => e.source), 'HOST_LIFECYCLE events must declare explicit input source');
+  const sources = [...new Set(hostLifecycles.map(e => e.source))];
+  if (disallowSimulatedSources) {
+    assert(
+      !sources.some(s => s === 'event-injection' || s === 'chrome-worker-simulation'),
+      `Rejected simulated/event-injection lifecycle source (${sources.join(', ')}) for physical target`
+    );
+  }
+  if (expectedSource === 'manual-lifecycle') {
+    assert(
+      !sources.some(s => s === 'event-injection' || s === 'automation' || s === 'chrome-worker-simulation'),
+      `Rejected non-manual lifecycle source (${sources.join(', ')}) masquerading as manual-lifecycle`
+    );
+  } else if (expectedSource === 'event-injection' || expectedSource === 'chrome-worker-simulation') {
+    assert(
+      sources.every(s => s === expectedSource),
+      `Expected ${expectedSource} lifecycle source, got (${sources.join(', ')})`
+    );
+  }
+
+  const hides = hostLifecycles.filter(e => e.phase === 'hide');
+  const shows = hostLifecycles.filter(e => e.phase === 'show');
+  assert(hides.length >= minCycles, `Expected at least ${minCycles} hide events, got ${hides.length}`);
+  assert(shows.length >= minCycles, `Expected at least ${minCycles} show events, got ${shows.length}`);
+  assert.equal(hides.length, shows.length, `Unpaired hide (${hides.length}) / show (${shows.length}) lifecycle events`);
+
+  // Strictly alternating hide -> show order and monotonic seq.
+  for (let i = 0; i < hostLifecycles.length; i++) {
+    assert.equal(hostLifecycles[i].seq, i + 1, `Out-of-order HOST_LIFECYCLE seq at index ${i}: got ${hostLifecycles[i].seq}`);
+    const expectedPhase = i % 2 === 0 ? 'hide' : 'show';
+    assert.equal(hostLifecycles[i].phase, expectedPhase, `Out-of-order lifecycle phase at seq=${i + 1}: expected ${expectedPhase}, got ${hostLifecycles[i].phase}`);
+  }
+
+  // Zero duplicate init!
+  assert.equal(lines.filter(l => l.includes('GODOTCSX_CHECK_SCRIPT_INIT=PASS')).length, 2, 'Duplicate MyCSharpNode init detected across hide/show');
+  assert.equal(lines.filter(l => l.includes('GODOTCSX_CHECK_HUD_INIT=PASS')).length, 2, 'Duplicate HudPanelNode init detected across hide/show');
+  assert.equal(lines.filter(l => l.includes('GODOTCSX_CHECK_GAMESTATE_INIT=PASS')).length, 2, 'Duplicate GameStateNode init detected across hide/show');
+
+  const trackedScripts = ['MyCSharpNode', 'HudPanelNode', 'GameStateNode'];
+  const instanceIds = {};
+  const lastKnownFrameByScript = {};
+  let holdTouchCancelCount = 0;
+  const cyclesSummary = [];
+
+  for (let c = 1; c <= hides.length; c++) {
+    const hideEvt = hides[c - 1];
+    const showEvt = shows[c - 1];
+    const prevShowIdx = c > 1 ? shows[c - 2].lineIndex : -1;
+    const nextHideIdx = c < hides.length ? hides[c].lineIndex : Infinity;
+
+    assert.equal(hideEvt.cycle, c, `Expected hide cycle=${c}, got ${hideEvt.cycle}`);
+    assert.equal(showEvt.cycle, c, `Expected show cycle=${c}, got ${showEvt.cycle}`);
+    assert(hideEvt.lineIndex < showEvt.lineIndex, `Cycle ${c}: show@${showEvt.lineIndex} occurred before hide@${hideEvt.lineIndex}`);
+    assert.equal(hideEvt.visibility, 'hidden', `Cycle ${c}: hide must set visibilityState=hidden`);
+    assert.equal(hideEvt.hidden, true, `Cycle ${c}: hide must set hidden=true`);
+    assert.equal(hideEvt.activeAfter, 0, `Cycle ${c}: stuck active touch remained after hide (active_after=${hideEvt.activeAfter})`);
+    assert.equal(showEvt.visibility, 'visible', `Cycle ${c}: show must restore visibilityState=visible`);
+    assert.equal(showEvt.hidden, false, `Cycle ${c}: show must restore hidden=false`);
+
+    // Strictly match wx.onHide cancel touches inside THIS cycle's window (prevShowIdx < lineIndex < hideEvt.lineIndex),
+    // preventing reuse of a cancel touch from an earlier cycle!
+    const cycleCancelTouches = hostTouches.filter(
+      t => t.phase === 'cancel' && t.reason === 'wx.onHide' && t.lineIndex > prevShowIdx && t.lineIndex < hideEvt.lineIndex
+    );
+    if (hideEvt.canceledTouches > 0) {
+      holdTouchCancelCount++;
+      assert.equal(
+        cycleCancelTouches.length,
+        hideEvt.canceledTouches,
+        `Cycle ${c}: hide claimed canceled_touches=${hideEvt.canceledTouches} but found ${cycleCancelTouches.length} wx.onHide touchcancel events in this cycle window`
+      );
+      assert.equal(
+        cycleCancelTouches[cycleCancelTouches.length - 1].active,
+        0,
+        `Cycle ${c}: final wx.onHide touchcancel did not clear active touches to 0`
+      );
+    }
+
+    const focusOutWin = godotWindowEvents.find(e => e.phase === 'focus_out' && e.lineIndex > hideEvt.lineIndex && e.lineIndex < showEvt.lineIndex);
+    const focusInWin = godotWindowEvents.find(e => e.phase === 'focus_in' && e.lineIndex > showEvt.lineIndex && e.lineIndex < nextHideIdx);
+    assert(focusOutWin, `Cycle ${c}: Godot did not receive WINDOW_EVENT_FOCUS_OUT between hide and show`);
+    assert(focusInWin, `Cycle ${c}: Godot did not receive WINDOW_EVENT_FOCUS_IN after show`);
+
+    const cycleFrames = {};
+    for (const scriptName of trackedScripts) {
+      const outRec = csharpLifecycles.find(e => e.script === scriptName && e.phase === 'focus_out' && e.cycle === c && e.lineIndex > hideEvt.lineIndex && e.lineIndex < showEvt.lineIndex);
+      const inRec = csharpLifecycles.find(e => e.script === scriptName && e.phase === 'focus_in' && e.cycle === c && e.lineIndex > showEvt.lineIndex && e.lineIndex < nextHideIdx);
+      assert(outRec, `Cycle ${c}: ${scriptName} did not receive C# focus_out notification`);
+      assert(inRec, `Cycle ${c}: ${scriptName} did not receive C# focus_in notification`);
+      if (instanceIds[scriptName] === undefined) instanceIds[scriptName] = outRec.instance;
+      assert.equal(outRec.instance, instanceIds[scriptName], `Cycle ${c}: ${scriptName} instance changed on focus_out`);
+      assert.equal(inRec.instance, instanceIds[scriptName], `Cycle ${c}: ${scriptName} instance changed on focus_in`);
+      if (lastKnownFrameByScript[scriptName] !== undefined) {
+        assert(
+          outRec.frame >= lastKnownFrameByScript[scriptName],
+          `Cycle ${c}: ${scriptName} frame reversed before focus_out (${outRec.frame} < ${lastKnownFrameByScript[scriptName]})`
+        );
+      }
+      assert(inRec.frame >= outRec.frame, `Cycle ${c}: ${scriptName} frame reversed between focus_out (${outRec.frame}) and focus_in (${inRec.frame})`);
+
+      const resumedFrames = postResumeFrames.filter(e =>
+        e.script === scriptName && e.cycle === c && e.instance === instanceIds[scriptName]
+        && e.lineIndex > inRec.lineIndex && e.lineIndex < nextHideIdx
+      );
+      assert(resumedFrames.length > 0, `Cycle ${c}: ${scriptName} received show/focus_in with NO post-resume script frames`);
+      let prevFrame = inRec.frame;
+      let prevPostResume = 0;
+      for (const rf of resumedFrames) {
+        assert(
+          Number.isFinite(rf.frame) && rf.frame > prevFrame,
+          `Cycle ${c}: ${scriptName} post-resume frame did not advance strictly monotonically (got frame=${rf.frame}, previous=${prevFrame}, post_resume_frames=${rf.postResumeFrames})`
+        );
+        assert(
+          Number.isFinite(rf.postResumeFrames) && rf.postResumeFrames > prevPostResume,
+          `Cycle ${c}: ${scriptName} post_resume_frames did not advance strictly monotonically (got ${rf.postResumeFrames}, previous=${prevPostResume})`
+        );
+        prevFrame = rf.frame;
+        prevPostResume = rf.postResumeFrames;
+      }
+      if (requireContinuedFrames) {
+        assert(resumedFrames[0].postResumeFrames === 1 && prevPostResume >= 3,
+          `Cycle ${c}: ${scriptName} missing first or continued post-resume frames`);
+      }
+      lastKnownFrameByScript[scriptName] = prevFrame;
+      cycleFrames[scriptName] = {
+        instance: instanceIds[scriptName],
+        frameAtHide: outRec.frame,
+        frameAtShow: inRec.frame,
+        maxResumedFrame: prevFrame,
+        resumedFrameMarkers: resumedFrames.length,
+      };
+    }
+
+    const postTouches = csharpTouches.filter(t => t.lineIndex > showEvt.lineIndex && t.lineIndex < nextHideIdx);
+    if (requirePostResumeTouch) {
+      const firstPostStart = postTouches.find(t => t.phase === 'start');
+      const lastPostEnd = [...postTouches].reverse().find(t => t.phase === 'end');
+      assert(
+        firstPostStart && lastPostEnd && firstPostStart.lineIndex < lastPostEnd.lineIndex && postTouches[postTouches.length - 1].active === 0,
+        `Cycle ${c}: missing completed post-resume touch interaction (start -> end -> active=0)`
+      );
+    }
+
+    cyclesSummary.push({
+      cycle: c,
+      canceledTouchesOnHide: hideEvt.canceledTouches,
+      postResumeTouchEvents: postTouches.length,
+      scripts: cycleFrames,
+    });
+  }
+
+  if (requireHoldTouchCancelOnHide) {
+    assert(holdTouchCancelCount >= 1, 'Expected at least one hide cycle with held active touch canceled cleanly on hide');
+  }
+
+  return {
+    status: 'passed',
+    dominantSource: sources.length === 1 ? sources[0] : sources.join(','),
+    sources,
+    completedCycles: hides.length,
+    holdTouchCancelCount,
+    instanceIds,
+    cycles: cyclesSummary,
+  };
+}
+
+function verifyStartupTimeline(lines, { requireTimeline = true } = {}) {
+  const parsed = parseTouchAndLifecycleTimeline(lines);
+  const tl = parsed.startupTimeline;
+  if (!tl) {
+    if (requireTimeline) assert.fail('Missing GODOTCSX_STARTUP_TIMELINE JSON marker');
+    return null;
+  }
+  assert(tl.clockSource && typeof tl.clockSource === 'string', 'Startup timeline missing clockSource');
+  assert(tl.phases && typeof tl.phases === 'object', 'Startup timeline missing phases');
+  assert(tl.milestonesMs && typeof tl.milestonesMs === 'object', 'Startup timeline missing milestonesMs');
+
+  const spanPhases = ['js_entry', 'subpackage_godot', 'subpackage_assets', 'entropy', 'pck_read', 'wasm_instantiate', 'pck_mount', 'call_main', 'aot_init'];
+  for (const phase of spanPhases) {
+    const entry = tl.phases[phase];
+    assert(entry && typeof entry === 'object', `Startup timeline missing required phase: ${phase}`);
+    assert(typeof entry.startMs === 'number' && Number.isFinite(entry.startMs) && entry.startMs >= 0, `Invalid startMs for phase ${phase}: ${entry.startMs}`);
+    assert(typeof entry.endMs === 'number' && Number.isFinite(entry.endMs) && entry.endMs >= entry.startMs, `Invalid endMs for phase ${phase}: start=${entry.startMs}, end=${entry.endMs}`);
+    assert(typeof entry.durationMs === 'number' && Number.isFinite(entry.durationMs) && entry.durationMs >= 0, `Invalid durationMs for phase ${phase}: ${entry.durationMs}`);
+    assert(
+      Math.abs((entry.endMs - entry.startMs) - entry.durationMs) <= 0.5,
+      `Phase ${phase} durationMs (${entry.durationMs}) disagrees with endMs-startMs (${entry.endMs - entry.startMs})`
+    );
+  }
+  for (const pointPhase of ['first_frame', 'queue_free']) {
+    const entry = tl.phases[pointPhase];
+    assert(entry && typeof entry === 'object', `Startup timeline missing required point phase: ${pointPhase}`);
+    assert(typeof entry.atMs === 'number' && Number.isFinite(entry.atMs) && entry.atMs > 0, `Invalid atMs for phase ${pointPhase}: ${entry.atMs}`);
+  }
+
+  const m = tl.milestonesMs;
+  for (const key of ['jsEntryMs', 'subpackageGodotDoneMs', 'subpackageAssetsDoneMs', 'pckReadDoneMs', 'wasmReadyMs', 'pckMountDoneMs', 'callMainDoneMs', 'aotRegisteredMs', 'firstFrameMs', 'queueFreeMs']) {
+    assert(typeof m[key] === 'number' && Number.isFinite(m[key]) && m[key] >= 0, `Startup timeline missing valid numeric milestone ${key}: ${m[key]}`);
+  }
+  assert(m.firstFrameMs > 0, `Startup timeline firstFrameMs must be > 0, got ${m.firstFrameMs}`);
+  assert(m.queueFreeMs > 0, `Startup timeline queueFreeMs must be > 0, got ${m.queueFreeMs}`);
+  assert(m.pckMountDoneMs >= m.wasmReadyMs, `Non-monotonic startup timeline: pckMountDoneMs (${m.pckMountDoneMs}) < wasmReadyMs (${m.wasmReadyMs})`);
+  assert(m.pckMountDoneMs >= m.pckReadDoneMs, `Non-monotonic startup timeline: pckMountDoneMs (${m.pckMountDoneMs}) < pckReadDoneMs (${m.pckReadDoneMs})`);
+  assert(m.callMainDoneMs >= m.pckMountDoneMs, `Non-monotonic startup timeline: callMainDoneMs (${m.callMainDoneMs}) < pckMountDoneMs (${m.pckMountDoneMs})`);
+  // Godot can pump the first frame synchronously inside callMain or on a later tick.
+  // Both paths enter callMain after mounting the PCK and before initializing AOT.
+  assert(tl.phases.call_main.startMs >= m.pckMountDoneMs, 'Non-monotonic startup timeline: call_main started before PCK mount completed');
+  assert(tl.phases.aot_init.startMs >= tl.phases.call_main.startMs, 'Non-monotonic startup timeline: aot_init started before call_main');
+  assert(m.firstFrameMs >= m.aotRegisteredMs, `Non-monotonic startup timeline: firstFrameMs (${m.firstFrameMs}) < aotRegisteredMs (${m.aotRegisteredMs})`);
+  assert(m.queueFreeMs >= m.firstFrameMs, `Non-monotonic startup timeline: queueFreeMs (${m.queueFreeMs}) < firstFrameMs (${m.firstFrameMs})`);
+
+  // Cross-check every phase endpoint against its corresponding milestone (prevents partial tampering like setting queueFreeMs=0!).
+  const phaseMilestonePairs = [
+    ['subpackage_godot', 'endMs', 'subpackageGodotDoneMs'],
+    ['subpackage_assets', 'endMs', 'subpackageAssetsDoneMs'],
+    ['pck_read', 'endMs', 'pckReadDoneMs'],
+    ['wasm_instantiate', 'endMs', 'wasmReadyMs'],
+    ['pck_mount', 'endMs', 'pckMountDoneMs'],
+    ['call_main', 'endMs', 'callMainDoneMs'],
+    ['aot_init', 'endMs', 'aotRegisteredMs'],
+    ['first_frame', 'atMs', 'firstFrameMs'],
+    ['queue_free', 'atMs', 'queueFreeMs'],
+  ];
+  for (const [phaseName, field, milestoneKey] of phaseMilestonePairs) {
+    const pv = tl.phases[phaseName][field];
+    const mv = m[milestoneKey];
+    assert(
+      Math.abs(pv - mv) <= 0.5,
+      `Startup timeline phase/milestone inconsistency: phases.${phaseName}.${field} (${pv}) != milestonesMs.${milestoneKey} (${mv})`
+    );
+  }
+
+  return tl;
 }
 
 function scrubStagedAppId(stagedDir) {
@@ -1633,5 +3017,9 @@ module.exports = {
   detectWeChatDevTools,
   runDevToolsCli,
   detectConnectedDevices,
+  parseTouchAndLifecycleTimeline,
+  verifyTouchSceneChain,
+  verifyBackgroundResumeChain,
+  verifyStartupTimeline,
   verifyWeChatRuntimeLog,
 };

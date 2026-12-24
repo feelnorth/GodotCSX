@@ -22,7 +22,7 @@ const {
   verifyWeChatRuntimeLog,
 } = require('./wechat-devtools-lib.cjs');
 
-const DEFAULT_ACCEPTANCE = '.generated-checks/work-orders/stage1/stage1-009/implementation-03/acceptance.json';
+const DEFAULT_ACCEPTANCE = '.generated-checks/work-orders/stage1/stage1-010/implementation-02/acceptance.json';
 
 function parseArgs(argv) {
   const command = argv[0];
@@ -99,7 +99,7 @@ function resolvePreflight(opts) {
 
 function runLaunch(opts) {
   const runId = `devtools-${crypto.randomUUID()}`;
-  const outputDir = path.resolve(opts.outputDir || path.join(REPO_ROOT, '.generated-checks/work-orders/stage1/stage1-009/local-probe'));
+  const outputDir = path.resolve(opts.outputDir || path.join(REPO_ROOT, '.generated-checks/work-orders/stage1/stage1-010/local-probe'));
   fs.mkdirSync(outputDir, { recursive: true });
 
   const preflight = resolvePreflight(opts);
@@ -364,18 +364,37 @@ function buildDeviceCaptureTemplate(preflight, target) {
     firstFrameMs: null,
     platformMemoryMB: null,
     platformMemoryNotes: 'Fill MB value if exposed by WeChat performance panel/profiler; otherwise leave null and note unavailable.',
+    audioEvidence: {
+      driver: '<observed GODOTCSX_AUDIO_DRIVER name, e.g. Dummy>',
+      playbackStatus: 'not_verified',
+      playbackVerified: false,
+      notes: 'Dummy audio driver NEVER proves audio playback works; set playbackStatus=passed only after real audible playback on non-Dummy driver.',
+    },
     touchEvidence: {
       status: 'not_recorded',
+      source: 'manual-touch',
       eventCount: 0,
-      notes: 'Set status=passed with real touch eventCount >= 1 only after real touch input is observed.',
+      requireChain: true,
+      requireAllPhases: true,
+      notes: 'Set status=passed with source=manual-touch|automation|event-injection ONLY with matching GODOTCSX_HOST_TOUCH -> GODOTCSX_GODOT_INPUT -> GODOTCSX_CSHARP_TOUCH -> GODOTCSX_HUD_TOUCH_FEEDBACK lines in the same session log.',
     },
     lifecycleEvidence: {
       status: 'not_recorded',
+      source: 'manual-lifecycle',
+      minCycles: 3,
       hideObserved: false,
       showObserved: false,
       continuedRunningAfterResume: false,
       crashedAfterResume: false,
-      notes: 'Set status=passed only after switching app to background (onHide), returning (onShow), and confirming rendering/script ticks continue without error.',
+      requireChain: true,
+      requireHoldTouchCancelOnHide: true,
+      requirePostResumeTouch: true,
+      notes: 'Set status=passed only after observing real hide -> focus_out -> show -> focus_in -> same-instance GODOTCSX_CSHARP_POST_RESUME_FRAME -> post-resume tap without error.',
+    },
+    startupEvidence: {
+      requireTimeline: true,
+      coldOrWarm: '<cold|warm>',
+      notes: 'Preserve GODOTCSX_STARTUP_TIMELINE JSON line emitted on the single monotonic host clock.',
     },
     lines: [
       '<Paste raw console lines captured from WeChat DevTools Console / vConsole here. Do NOT paste Chrome worker simulation logs.>',
@@ -397,7 +416,7 @@ function main() {
       '  device-template  Generate a package-bound real-device/IDE log capture template JSON',
       '',
       'Options:',
-      '  --acceptance <path>    Acceptance JSON path (default STAGE1-008 acceptance.json)',
+      '  --acceptance <path>    Acceptance JSON path (default STAGE1-010 implementation-02 acceptance.json)',
       '  --case <name>          Case name in acceptance JSON (default baseline-aot-strip)',
       '  --package-dir <path>   Explicit mini-game package directory (overrides --acceptance)',
       '  --run-dir <path>       Explicit run directory (when using --package-dir)',
@@ -424,7 +443,7 @@ function main() {
 
   if (command === 'stage') {
     const preflight = resolvePreflight(opts);
-    const outDir = path.resolve(opts.outputDir || path.join(REPO_ROOT, '.generated-checks/work-orders/stage1/stage1-009/local-stage'));
+    const outDir = path.resolve(opts.outputDir || path.join(REPO_ROOT, '.generated-checks/work-orders/stage1/stage1-010/local-stage'));
     const resolvedAppId = resolveRequestedAppId({
       explicitAppId: opts.appId,
       envAppId: process.env.GODOTCSX_WECHAT_APP_ID,
