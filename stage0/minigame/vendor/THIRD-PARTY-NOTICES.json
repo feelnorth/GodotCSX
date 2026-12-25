@@ -45,5 +45,29 @@
     }
   ],
   "totalVendoredRuntimeBytes": 38447,
-  "totalVendoredRuntimeMB": 0.037
+  "totalVendoredRuntimeMB": 0.037,
+  "acceptanceOnlyPackages": [
+    {
+      "name": "fflate",
+      "version": "0.8.2",
+      "scope": "acceptance-panel-isolated-copy-only (NOT included in base acceptance-package or godot subpackage)",
+      "license": "MIT",
+      "licenseFile": "fflate-0.8.2.LICENSE",
+      "licenseSha256": "805f6cb28bb8b6d3a0badd83c93bccd9671fa01a3b4b92b7042b0743325ac243",
+      "repository": "https://github.com/101arrowz/fflate",
+      "npmTarball": "https://registry.npmjs.org/fflate/-/fflate-0.8.2.tgz",
+      "npmIntegrity": "sha512-cPJU47OaAoCbg0pBvzsgpTPhmhqI5eJjh/JIu8tPj5q+T7iLvW/JAYUqmE7KOB4R1ZyEhzBaIQpQpardBF5z8A==",
+      "purpose": "Pure-JS zlib/DEFLATE compression inside the isolated Android acceptance-panel copy so exported session records fit compactly into <= 8,000-character WeChat clipboard chunks.",
+      "files": [
+        {
+          "path": "fflate-0.8.2.umd.min.js",
+          "rawBytes": 32665,
+          "rawMB": 0.031,
+          "sha256": "c3b34f2e9f5e74d4d7d64e01cac7a0c01954c6c406414d42185c7b53d6875ddf"
+        }
+      ]
+    }
+  ],
+  "totalAcceptanceOnlyBytes": 32665,
+  "totalAcceptanceOnlyMB": 0.031
 }

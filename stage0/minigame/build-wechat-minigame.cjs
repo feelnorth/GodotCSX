@@ -73,6 +73,7 @@ function parseArgs(argv) {
     audioFilePath: null,
     noAudioCue: false,
     dataPatchPublicKey: null,
+    dataPatchMinVersion: 0,
     maxMainPackageMB: 4.0,
     maxGodotSubpackageMB: 5.0,
     maxTotalPackageMB: 30.0,
@@ -91,6 +92,8 @@ function parseArgs(argv) {
       options.noAudioCue = true;
     } else if (arg === '--data-patch-pubkey') {
       options.dataPatchPublicKey = argv[++i];
+    } else if (arg === '--data-patch-min-version') {
+      options.dataPatchMinVersion = Number(argv[++i]);
     } else if (arg === '--max-main-mb') {
       options.maxMainPackageMB = Number(argv[++i]);
     } else if (arg === '--max-godot-subpackage-mb') {
@@ -288,13 +291,21 @@ function buildWeChatMiniGamePackage(sourceDirArg, packageDirArg, options = {}) {
   }
   fs.writeFileSync(path.join(packageDirectory, 'code/godot.runtime.js'), runtime);
 
-  // Embed Ed25519 PUBLIC key metadata ONLY (never a private key!) for Stage 1-012 signed data hot-patch verification.
+  // Embed Ed25519 PUBLIC key metadata ONLY (never a private key!) + monotonic floor for signed data hot-patch verification.
+  const embeddedMinPatchVersion = options.dataPatchMinVersion === undefined || options.dataPatchMinVersion === null
+    ? 0
+    : Number(options.dataPatchMinVersion);
+  if (!Number.isInteger(embeddedMinPatchVersion) || embeddedMinPatchVersion < 0) {
+    fs.rmSync(packageDirectory, { recursive: true, force: true });
+    throw new Error(`Invalid --data-patch-min-version (must be integer >= 0): ${options.dataPatchMinVersion}`);
+  }
   let dataPatchPublicKey = {
-    schema: 1,
+    schema: 2,
     algorithm: 'Ed25519',
     configured: false,
     publicKeyId: null,
     publicKeyBase64: null,
+    minPatchVersion: embeddedMinPatchVersion,
   };
   if (options.dataPatchPublicKey) {
     let rawPubBytes = null;
@@ -332,11 +343,12 @@ function buildWeChatMiniGamePackage(sourceDirArg, packageDirArg, options = {}) {
       throw new Error(`Ed25519 public key must decode to 32 bytes, got ${rawPubBytes ? rawPubBytes.length : 0}`);
     }
     dataPatchPublicKey = {
-      schema: 1,
+      schema: 2,
       algorithm: 'Ed25519',
       configured: true,
       publicKeyId: sha256(rawPubBytes).slice(0, 16),
       publicKeyBase64: rawPubBytes.toString('base64'),
+      minPatchVersion: embeddedMinPatchVersion,
     };
   }
   fs.writeFileSync(

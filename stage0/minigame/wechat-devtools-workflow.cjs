@@ -19,6 +19,8 @@ const {
   scrubStagedAppId,
   detectWeChatDevTools,
   runDevToolsCli,
+  sleepSync,
+  closeDevToolsProjectAndWaitIdleSync,
   detectConnectedDevices,
   verifyWeChatRuntimeLog,
 } = require('./wechat-devtools-lib.cjs');
@@ -162,6 +164,8 @@ function runLaunch(opts) {
   let postCloseAppIdScrubbed = false;
   let postCloseScrubDetail = null;
   let projectCloseAttempted = false;
+  let usedAutoPort = null;
+  let closeQuiescence = null;
 
   try {
     if (!devtools.cliAvailable) {
@@ -224,8 +228,10 @@ function runLaunch(opts) {
         }
 
         if (opts.tryAuto) {
-          const autoPort = String(39420 + Math.floor(Math.random() * 500));
-          const autoProbe = runDevToolsCli(devtools.cliPath, ['auto', '--project', stagedDir, '--auto-port', autoPort, '--trust-project'], {
+          // Give the just-opened project window a brief settle window before attaching `cli auto`.
+          sleepSync(1500);
+          usedAutoPort = 39420 + Math.floor(Math.random() * 500);
+          const autoProbe = runDevToolsCli(devtools.cliPath, ['auto', '--project', stagedDir, '--auto-port', String(usedAutoPort), '--trust-project'], {
             timeoutMs: opts.timeoutMs,
             secrets,
           });
@@ -241,12 +247,16 @@ function runLaunch(opts) {
 
         if (opts.closeAfter && stages.projectOpened === 'passed') {
           projectCloseAttempted = true;
-          const closeProbe = runDevToolsCli(devtools.cliPath, ['close', '--project', stagedDir], {
-            timeoutMs: 20000,
+          closeQuiescence = closeDevToolsProjectAndWaitIdleSync({
+            cliPath: devtools.cliPath,
+            stagedDir,
+            autoPort: usedAutoPort,
+            settleMs: 4000,
+            portWaitTimeoutMs: 15000,
             secrets,
           });
-          cliLogs.close = closeProbe;
-          fs.writeFileSync(path.join(outputDir, 'cli-close.redacted.log'), `${closeProbe.output}\n`, 'utf8');
+          cliLogs.close = closeQuiescence.closeProbe;
+          fs.writeFileSync(path.join(outputDir, 'cli-close.redacted.log'), `${(closeQuiescence.closeProbe && closeQuiescence.closeProbe.output) || ''}\n`, 'utf8');
         }
       }
 
@@ -271,7 +281,14 @@ function runLaunch(opts) {
     if (opts.closeAfter) {
       if (devtools.cliAvailable && !projectCloseAttempted && stages.projectOpened === 'passed') {
         try {
-          runDevToolsCli(devtools.cliPath, ['close', '--project', stagedDir], { timeoutMs: 20000, secrets });
+          closeQuiescence = closeDevToolsProjectAndWaitIdleSync({
+            cliPath: devtools.cliPath,
+            stagedDir,
+            autoPort: usedAutoPort,
+            settleMs: 3500,
+            portWaitTimeoutMs: 15000,
+            secrets,
+          });
         } catch {}
       }
       if (!staging.isPlaceholderAppId || staging.urlCheckTemporarilyDisabled) {
@@ -338,6 +355,14 @@ function runLaunch(opts) {
       postOpenAudit,
       postCloseAppIdScrubbed,
       postCloseScrubDetail,
+      closeQuiescence: closeQuiescence ? {
+        autoPort: closeQuiescence.autoPort,
+        portClosed: closeQuiescence.portClosed,
+        portClosedAfterMs: closeQuiescence.portClosedAfterMs,
+        settleMs: closeQuiescence.settleMs,
+        serviceResponsiveAfterClose: closeQuiescence.serviceResponsiveAfterClose,
+        totalIdleWaitMs: closeQuiescence.totalIdleWaitMs,
+      } : null,
     },
     stages,
     blockingReasons,

@@ -151,6 +151,7 @@ function Assert-SafeStage1012OutputDir([string]$CandidateOutRoot, [string]$RepoR
             "evidence-summary.json",
             "probe-replay.json",
             "devtools-launch.log",
+            "devtools-sessions.log",
             "repackage.log",
             "tests-regression.log",
             "REPORT.md",
@@ -185,6 +186,13 @@ Assert-SafeStage1012OutputDir -CandidateOutRoot $outRoot -RepoRoot $repo -Protec
 
 $prevActiveWo = $env:GODOTCSX_ACTIVE_WORK_ORDER
 $prevProtSnap = $env:GODOTCSX_PROTECTED_DIRS_SNAPSHOT
+$prevOutputEncoding = $OutputEncoding
+$prevConsoleOutputEncoding = $null
+try { $prevConsoleOutputEncoding = [Console]::OutputEncoding } catch {}
+$utf8NoBomEnc = [System.Text.UTF8Encoding]::new($false)
+$OutputEncoding = $utf8NoBomEnc
+try { [Console]::OutputEncoding = $utf8NoBomEnc } catch {}
+
 $env:GODOTCSX_ACTIVE_WORK_ORDER = "stage1-012"
 $env:GODOTCSX_PROTECTED_DIRS_SNAPSHOT = (ConvertTo-Json -InputObject @($protectedSnapshotAtStart) -Compress)
 
@@ -503,6 +511,80 @@ fs.writeFileSync(path.join(process.argv[3], "data", "stage1-config.json"), JSON.
     $patchFallbackCapture = $null
     $patchFallbackParsed = $null
     $evidenceSummaryObj = $null
+    $sessionLogPath = Join-Path $outRoot "devtools-sessions.log"
+    $sessionStabilityRecords = [System.Collections.Generic.List[object]]::new()
+
+    function Write-DevToolsSessionLog([string]$Line) {
+        $entry = "$([DateTime]::UtcNow.ToString('o')) $(Redact-Text $Line $outerSecrets)"
+        Add-Content -LiteralPath $sessionLogPath -Value $entry -Encoding utf8
+    }
+
+    function Invoke-DevToolsSessionWithSingleRetry {
+        param(
+            [Parameter(Mandatory)][string]$Label,
+            [Parameter(Mandatory)][scriptblock]$CaptureAction
+        )
+        $attempts = [System.Collections.Generic.List[object]]::new()
+        $maxAttempts = 2
+        $retryReason = $null
+        for ($attempt = 1; $attempt -le $maxAttempts; $attempt++) {
+            $t0 = [DateTime]::UtcNow
+            $info = & $CaptureAction
+            $elapsedMs = [int]([DateTime]::UtcNow - $t0).TotalMilliseconds
+            $cat = if ($info -and $info.failureCategory) { [string]$info.failureCategory } else { "" }
+            $rsn = if ($info -and $info.failureReason) { [string]$info.failureReason } else { "complete" }
+            $comp = if ($info -and $info.completionStatus) { [string]$info.completionStatus } else { "unknown" }
+            $closeMs = if ($info -and $null -ne $info.closeAndIdleMs) { [int]$info.closeAndIdleMs } else { $null }
+
+            if ($comp -eq "complete" -and -not $cat) {
+                $attempts.Add([ordered]@{
+                    attempt = $attempt
+                    status = "passed"
+                    durationMs = $elapsedMs
+                    closeAndIdleMs = $closeMs
+                    failureCategory = $null
+                    reason = $rsn
+                    runId = $info.runId
+                })
+                Write-DevToolsSessionLog "[DEVTOOLS_SESSION] label=$Label attempt=$attempt/$maxAttempts status=passed runId=$($info.runId) duration_ms=$elapsedMs close_idle_ms=$closeMs"
+                $summary = [ordered]@{
+                    label = $Label
+                    status = "passed"
+                    attempts = @($attempts)
+                    attemptCount = $attempts.Count
+                    retried = ($attempt -gt 1)
+                    retryCount = ($attempt - 1)
+                    retryReason = $retryReason
+                    failureCategory = $null
+                    finalRunId = $info.runId
+                    durationMs = $elapsedMs
+                    closeAndIdleMs = $closeMs
+                }
+                $sessionStabilityRecords.Add($summary)
+                return [pscustomobject]@{ info = $info; stability = $summary }
+            }
+
+            $attempts.Add([ordered]@{
+                attempt = $attempt
+                status = "failed"
+                durationMs = $elapsedMs
+                closeAndIdleMs = $closeMs
+                failureCategory = if ($cat) { $cat } else { "verification_failure" }
+                reason = $rsn
+                runId = if ($info) { $info.runId } else { $null }
+            })
+            if ($cat -eq "environment_timeout" -and $attempt -lt $maxAttempts) {
+                $retryReason = $rsn
+                Write-DevToolsSessionLog "[DEVTOOLS_ENV_TIMEOUT_RETRY] label=$Label attempt=$attempt/$maxAttempts category=environment_timeout reason=$rsn runId=$($info.runId) duration_ms=$elapsedMs retry_wait_ms=4000"
+                Start-Sleep -Milliseconds 4000
+                continue
+            }
+
+            $finalCat = if ($cat) { $cat } else { "verification_failure" }
+            Write-DevToolsSessionLog "[DEVTOOLS_SESSION_FAILED] label=$Label attempt=$attempt/$maxAttempts category=$finalCat retry_allowed=false reason=$rsn runId=$($info.runId) duration_ms=$elapsedMs"
+            throw "WeChat DevTools session '$Label' failed [category=$finalCat, attempt=$attempt/$maxAttempts, reason=$rsn, runId=$($info.runId)]"
+        }
+    }
 
     function Invoke-LoopbackPatchIdeCapture {
         param(
@@ -537,7 +619,7 @@ fs.writeFileSync(path.join(process.argv[3], "data", "stage1-config.json"), JSON.
             if ($DevToolsCli) { $capArgs += @("--cli-path", $DevToolsCli) }
             if ($AppIdConfig) { $capArgs += @("--appid-config", $AppIdConfig) }
             $capRaw = & $node @capArgs
-            if ($LASTEXITCODE -ne 0) { throw "WeChat DevTools data-patch capture failed ($Label)" }
+            if ($LASTEXITCODE -ne 0) { throw "WeChat DevTools data-patch capture script exited $LASTEXITCODE ($Label)" }
             return (($capRaw -join "`n") | ConvertFrom-Json)
         } finally {
             if ($srvProc -and -not $srvProc.HasExited) { Stop-Process -Id $srvProc.Id -ErrorAction SilentlyContinue }
@@ -545,26 +627,33 @@ fs.writeFileSync(path.join(process.argv[3], "data", "stage1-config.json"), JSON.
     }
 
     # 8. Four real WeChat DevTools sessions: plain boot, event-injection+audio, data-patch applied, data-patch fallback!
+    # Environment timeouts may retry ONCE after quiescence; verification failures NEVER retry.
     if ($hasConfiguredAppId -and $probe.devtools.cliAvailable -and $probe.stages.projectOpened -eq "passed") {
         # 8a. Plain sequential boot (base package, no patch URL)
-        $plainArgs = @(
-            $diagScript,
-            "--package-dir", $pkgDir,
-            "--run-dir", $runDir,
-            "--output-dir", $diagDir,
-            "--wrapper-version", "5",
-            "--flush-mode", "coalesced",
-            "--startup-mode", "sequential",
-            "--label", "stage1-012-plain-boot-sequential",
-            "--timeout-ms", "45000"
-        )
-        if ($DevToolsCli) { $plainArgs += @("--cli-path", $DevToolsCli) }
-        if ($AppIdConfig) { $plainArgs += @("--appid-config", $AppIdConfig) }
-        $plainRaw = & $node @plainArgs
-        if ($LASTEXITCODE -ne 0) { throw "WeChat DevTools plain diagnostic capture failed" }
-        $plainInfo = ($plainRaw -join "`n") | ConvertFrom-Json
+        $plainRun = Invoke-DevToolsSessionWithSingleRetry -Label "stage1-012-plain-boot-sequential" -CaptureAction {
+            $plainArgs = @(
+                $diagScript,
+                "--package-dir", $pkgDir,
+                "--run-dir", $runDir,
+                "--output-dir", $diagDir,
+                "--wrapper-version", "5",
+                "--flush-mode", "coalesced",
+                "--startup-mode", "sequential",
+                "--label", "stage1-012-plain-boot-sequential",
+                "--timeout-ms", "45000"
+            )
+            if ($DevToolsCli) { $plainArgs += @("--cli-path", $DevToolsCli) }
+            if ($AppIdConfig) { $plainArgs += @("--appid-config", $AppIdConfig) }
+            $plainRaw = & $node @plainArgs
+            if ($LASTEXITCODE -ne 0) { throw "WeChat DevTools plain diagnostic capture exited $LASTEXITCODE" }
+            return (($plainRaw -join "`n") | ConvertFrom-Json)
+        }
+        $plainInfo = $plainRun.info
         & $node $workflowScript verify-log --preflight $preflightPath --log $plainInfo.outPath --target wechat-devtools --output $devtoolsRuntimeVerifiedPath | Out-Null
-        if ($LASTEXITCODE -ne 0) { throw "WeChat DevTools plain runtime log verification failed" }
+        if ($LASTEXITCODE -ne 0) {
+            Write-DevToolsSessionLog "[DEVTOOLS_VERIFICATION_FAILURE] label=stage1-012-plain-boot-sequential retry_allowed=false reason=verify_log_failed runId=$($plainInfo.runId)"
+            throw "WeChat DevTools plain runtime log verification failed (category=verification_failure, no retry)"
+        }
         $devtoolsRuntimeVerified = Get-Content -LiteralPath $devtoolsRuntimeVerifiedPath -Raw | ConvertFrom-Json
         $devtoolsCaptureRecord = Get-Content -LiteralPath $plainInfo.outPath -Raw | ConvertFrom-Json
 
@@ -573,27 +662,33 @@ fs.writeFileSync(path.join(process.argv[3], "data", "stage1-config.json"), JSON.
         if ($LASTEXITCODE -ne 0) { throw "Zero-edit evidence import failed for plain boot capture" }
 
         # 8b. Event-injection + audio probe (011口径)
-        $injArgs = @(
-            $diagScript,
-            "--package-dir", $pkgDir,
-            "--run-dir", $runDir,
-            "--output-dir", $diagDir,
-            "--wrapper-version", "5",
-            "--flush-mode", "coalesced",
-            "--startup-mode", "sequential",
-            "--interactive-probe",
-            "--audio-probe",
-            "--probe-cycles", "3",
-            "--label", "stage1-012-audio-touch-resume-probe",
-            "--timeout-ms", "65000"
-        )
-        if ($DevToolsCli) { $injArgs += @("--cli-path", $DevToolsCli) }
-        if ($AppIdConfig) { $injArgs += @("--appid-config", $AppIdConfig) }
-        $injRaw = & $node @injArgs
-        if ($LASTEXITCODE -ne 0) { throw "WeChat DevTools audio+touch+resume probe failed" }
-        $injInfo = ($injRaw -join "`n") | ConvertFrom-Json
+        $injRun = Invoke-DevToolsSessionWithSingleRetry -Label "stage1-012-audio-touch-resume-probe" -CaptureAction {
+            $injArgs = @(
+                $diagScript,
+                "--package-dir", $pkgDir,
+                "--run-dir", $runDir,
+                "--output-dir", $diagDir,
+                "--wrapper-version", "5",
+                "--flush-mode", "coalesced",
+                "--startup-mode", "sequential",
+                "--interactive-probe",
+                "--audio-probe",
+                "--probe-cycles", "3",
+                "--label", "stage1-012-audio-touch-resume-probe",
+                "--timeout-ms", "65000"
+            )
+            if ($DevToolsCli) { $injArgs += @("--cli-path", $DevToolsCli) }
+            if ($AppIdConfig) { $injArgs += @("--appid-config", $AppIdConfig) }
+            $injRaw = & $node @injArgs
+            if ($LASTEXITCODE -ne 0) { throw "WeChat DevTools audio+touch+resume probe exited $LASTEXITCODE" }
+            return (($injRaw -join "`n") | ConvertFrom-Json)
+        }
+        $injInfo = $injRun.info
         & $node $workflowScript verify-log --preflight $preflightPath --log $injInfo.outPath --target wechat-devtools --output $devtoolsAudioInjVerifiedPath | Out-Null
-        if ($LASTEXITCODE -ne 0) { throw "WeChat DevTools audio+touch+resume log verification failed" }
+        if ($LASTEXITCODE -ne 0) {
+            Write-DevToolsSessionLog "[DEVTOOLS_VERIFICATION_FAILURE] label=stage1-012-audio-touch-resume-probe retry_allowed=false reason=verify_log_failed runId=$($injInfo.runId)"
+            throw "WeChat DevTools audio+touch+resume log verification failed (category=verification_failure, no retry)"
+        }
         $audioInjVerified = Get-Content -LiteralPath $devtoolsAudioInjVerifiedPath -Raw | ConvertFrom-Json
         $audioInjCapture = Get-Content -LiteralPath $injInfo.outPath -Raw | ConvertFrom-Json
 
@@ -606,30 +701,50 @@ fs.writeFileSync(path.join(process.argv[3], "data", "stage1-config.json"), JSON.
         $evidenceSummaryObj = Get-Content -LiteralPath $evidenceSummaryPath -Raw | ConvertFrom-Json
 
         # 8c. Data hot-patch APPLIED IDE session (signed v2 patch over 127.0.0.1 loopback)
-        $appliedInfo = Invoke-LoopbackPatchIdeCapture -Label "stage1-012-data-patch-applied-v2"
+        $appliedRun = Invoke-DevToolsSessionWithSingleRetry -Label "stage1-012-data-patch-applied-v2" -CaptureAction {
+            return (Invoke-LoopbackPatchIdeCapture -Label "stage1-012-data-patch-applied-v2")
+        }
+        $appliedInfo = $appliedRun.info
         & $node $workflowScript verify-log --preflight $preflightPath --log $appliedInfo.outPath --target wechat-devtools --output $devtoolsPatchAppliedVerifiedPath | Out-Null
-        if ($LASTEXITCODE -ne 0) { throw "WeChat DevTools data-patch applied log verification failed" }
-        $patchAppliedVerified = Get-Content -LiteralPath $devtoolsPatchAppliedVerifiedPath -Raw | ConvertFrom-Json
-        $patchAppliedCapture = Get-Content -LiteralPath $appliedInfo.outPath -Raw | ConvertFrom-Json
-        $patchAppliedParsedRaw = & $node -e 'const fs=require("fs"); const {parseDataPatchLog}=require(process.argv[1]); const cap=JSON.parse(fs.readFileSync(process.argv[2],"utf8")); console.log(JSON.stringify(parseDataPatchLog(cap.lines || [])));' (Join-Path $repo "stage0\minigame\wechat-devtools-lib.cjs") $appliedInfo.outPath
-        $patchAppliedParsed = ($patchAppliedParsedRaw -join "`n") | ConvertFrom-Json
+        if ($LASTEXITCODE -ne 0) {
+            Write-DevToolsSessionLog "[DEVTOOLS_VERIFICATION_FAILURE] label=stage1-012-data-patch-applied-v2 retry_allowed=false reason=verify_log_failed runId=$($appliedInfo.runId)"
+            throw "WeChat DevTools data-patch applied log verification failed (category=verification_failure, no retry)"
+        }
+        $patchAppliedVerified = Get-Content -LiteralPath $devtoolsPatchAppliedVerifiedPath -Raw -Encoding utf8 | ConvertFrom-Json
+        $patchAppliedCapture = Get-Content -LiteralPath $appliedInfo.outPath -Raw -Encoding utf8 | ConvertFrom-Json
+        $patchAppliedParsedFile = Join-Path $diagDir ($appliedInfo.runId + "-datapatch-parsed.json")
+        & $node -e 'const fs=require("fs"); const {parseDataPatchLog}=require(process.argv[1]); const cap=JSON.parse(fs.readFileSync(process.argv[2],"utf8")); fs.writeFileSync(process.argv[3], JSON.stringify(parseDataPatchLog(cap.lines || [])), "utf8");' (Join-Path $repo "stage0\minigame\wechat-devtools-lib.cjs") $appliedInfo.outPath $patchAppliedParsedFile
+        if ($LASTEXITCODE -ne 0) { throw "Failed to parse data-patch APPLIED log" }
+        $patchAppliedParsedRaw = Get-Content -LiteralPath $patchAppliedParsedFile -Raw -Encoding utf8
+        $patchAppliedParsed = $patchAppliedParsedRaw | ConvertFrom-Json
         if ($patchAppliedParsed.status -ne "APPLIED" -or $patchAppliedParsed.version -ne 2 -or $patchAppliedParsed.mountStatus -ne "PASS" -or -not $patchAppliedParsed.sceneDataState.patchMounted -or $patchAppliedParsed.sceneDataState.scoreLimit -ne 4096 -or $patchAppliedParsed.sceneDataState.title -ne "HUD-热更-v2-🚀" -or [double]$patchAppliedParsed.sceneDataState.configVersion -ne 2 -or $patchAppliedParsed.sceneDataState.bannerLabel -ne "patch-v2" -or [double]$patchAppliedParsed.sceneDataState.bonusMultiplier -ne 3) {
-            throw "Data hot-patch APPLIED session did not observe expected patched scene/config values: $($patchAppliedParsedRaw -join '')"
+            Write-DevToolsSessionLog "[DEVTOOLS_VERIFICATION_FAILURE] label=stage1-012-data-patch-applied-v2 retry_allowed=false reason=scene_data_mismatch runId=$($appliedInfo.runId)"
+            throw "Data hot-patch APPLIED session did not observe expected patched scene/config values: $patchAppliedParsedRaw"
         }
         if (-not $patchAppliedCapture.postCloseAppIdScrubbed -or -not $patchAppliedCapture.postCloseUrlCheckRestored) {
             throw "Data hot-patch APPLIED session did not restore AppID and urlCheck after close"
         }
 
         # 8d. Data hot-patch FALLBACK IDE session (tampered Ed25519 signature over 127.0.0.1 loopback -> clean base fallback!)
-        $fallbackInfo = Invoke-LoopbackPatchIdeCapture -Label "stage1-012-data-patch-fallback-bad-sig" -TamperSignature
+        $fallbackRun = Invoke-DevToolsSessionWithSingleRetry -Label "stage1-012-data-patch-fallback-bad-sig" -CaptureAction {
+            return (Invoke-LoopbackPatchIdeCapture -Label "stage1-012-data-patch-fallback-bad-sig" -TamperSignature)
+        }
+        $fallbackInfo = $fallbackRun.info
         & $node $workflowScript verify-log --preflight $preflightPath --log $fallbackInfo.outPath --target wechat-devtools --output $devtoolsPatchFallbackVerifiedPath | Out-Null
-        if ($LASTEXITCODE -ne 0) { throw "WeChat DevTools data-patch fallback log verification failed" }
-        $patchFallbackVerified = Get-Content -LiteralPath $devtoolsPatchFallbackVerifiedPath -Raw | ConvertFrom-Json
-        $patchFallbackCapture = Get-Content -LiteralPath $fallbackInfo.outPath -Raw | ConvertFrom-Json
-        $patchFallbackParsedRaw = & $node -e 'const fs=require("fs"); const {parseDataPatchLog}=require(process.argv[1]); const cap=JSON.parse(fs.readFileSync(process.argv[2],"utf8")); console.log(JSON.stringify(parseDataPatchLog(cap.lines || [])));' (Join-Path $repo "stage0\minigame\wechat-devtools-lib.cjs") $fallbackInfo.outPath
-        $patchFallbackParsed = ($patchFallbackParsedRaw -join "`n") | ConvertFrom-Json
+        if ($LASTEXITCODE -ne 0) {
+            Write-DevToolsSessionLog "[DEVTOOLS_VERIFICATION_FAILURE] label=stage1-012-data-patch-fallback-bad-sig retry_allowed=false reason=verify_log_failed runId=$($fallbackInfo.runId)"
+            throw "WeChat DevTools data-patch fallback log verification failed (category=verification_failure, no retry)"
+        }
+        $patchFallbackVerified = Get-Content -LiteralPath $devtoolsPatchFallbackVerifiedPath -Raw -Encoding utf8 | ConvertFrom-Json
+        $patchFallbackCapture = Get-Content -LiteralPath $fallbackInfo.outPath -Raw -Encoding utf8 | ConvertFrom-Json
+        $patchFallbackParsedFile = Join-Path $diagDir ($fallbackInfo.runId + "-datapatch-parsed.json")
+        & $node -e 'const fs=require("fs"); const {parseDataPatchLog}=require(process.argv[1]); const cap=JSON.parse(fs.readFileSync(process.argv[2],"utf8")); fs.writeFileSync(process.argv[3], JSON.stringify(parseDataPatchLog(cap.lines || [])), "utf8");' (Join-Path $repo "stage0\minigame\wechat-devtools-lib.cjs") $fallbackInfo.outPath $patchFallbackParsedFile
+        if ($LASTEXITCODE -ne 0) { throw "Failed to parse data-patch FALLBACK log" }
+        $patchFallbackParsedRaw = Get-Content -LiteralPath $patchFallbackParsedFile -Raw -Encoding utf8
+        $patchFallbackParsed = $patchFallbackParsedRaw | ConvertFrom-Json
         if ($patchFallbackParsed.status -ne "FALLBACK_BASE" -or $patchFallbackParsed.reason -ne "invalid_signature" -or $patchFallbackParsed.mountStatus -ne $null -or $patchFallbackParsed.sceneDataState.patchMounted -ne $false -or $patchFallbackParsed.sceneDataState.scoreLimit -ne 2048 -or $patchFallbackParsed.sceneDataState.title -ne "HUD-计分板-🏆" -or [double]$patchFallbackParsed.sceneDataState.configVersion -ne 1 -or $patchFallbackParsed.sceneDataState.bannerLabel -ne "base-v1" -or [double]$patchFallbackParsed.sceneDataState.bonusMultiplier -ne 1) {
-            throw "Data hot-patch FALLBACK session did not observe clean fallback to base scene/config values: $($patchFallbackParsedRaw -join '')"
+            Write-DevToolsSessionLog "[DEVTOOLS_VERIFICATION_FAILURE] label=stage1-012-data-patch-fallback-bad-sig retry_allowed=false reason=fallback_scene_data_mismatch runId=$($fallbackInfo.runId)"
+            throw "Data hot-patch FALLBACK session did not observe clean fallback to base scene/config values: $patchFallbackParsedRaw"
         }
         if (-not $patchFallbackCapture.postCloseAppIdScrubbed -or -not $patchFallbackCapture.postCloseUrlCheckRestored) {
             throw "Data hot-patch FALLBACK session did not restore AppID and urlCheck after close"
@@ -973,6 +1088,12 @@ fs.writeFileSync(path.join(process.argv[3], "data", "stage1-config.json"), JSON.
                 importedCount = if ($evidenceSummaryObj) { $evidenceSummaryObj.importedCount } else { 0 }
                 evidence = if ($evidenceSummaryObj) { (& $relPath $evidenceSummaryPath) } else { $null }
             }
+            devtoolsSessionStability = [ordered]@{
+                closeQuiescenceFromCleanProbe = $probe.packageIdentity.closeQuiescence
+                sessionsLog = if (Test-Path -LiteralPath $sessionLogPath) { (& $relPath $sessionLogPath) } else { $null }
+                sessions = @($sessionStabilityRecords)
+                totalRetries = (@($sessionStabilityRecords | Where-Object { $_.retried })).Count
+            }
         }
     }
 
@@ -984,4 +1105,6 @@ fs.writeFileSync(path.join(process.argv[3], "data", "stage1-config.json"), JSON.
     }
     if ($null -ne $prevActiveWo) { $env:GODOTCSX_ACTIVE_WORK_ORDER = $prevActiveWo } else { Remove-Item Env:GODOTCSX_ACTIVE_WORK_ORDER -ErrorAction SilentlyContinue }
     if ($null -ne $prevProtSnap) { $env:GODOTCSX_PROTECTED_DIRS_SNAPSHOT = $prevProtSnap } else { Remove-Item Env:GODOTCSX_PROTECTED_DIRS_SNAPSHOT -ErrorAction SilentlyContinue }
+    $OutputEncoding = $prevOutputEncoding
+    try { if ($null -ne $prevConsoleOutputEncoding) { [Console]::OutputEncoding = $prevConsoleOutputEncoding } } catch {}
 }

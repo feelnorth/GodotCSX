@@ -104,7 +104,7 @@ function createArchivedPackageFixture({
 
   const aotModules = variant === 'interpreter' ? [] : SAMPLE_AOT_MODULES;
   const buildManifest = {
-    createdAt: '2026-12-23T08:00:00.000Z',
+    createdAt: new Date(Date.now() - 10 * 60 * 1000).toISOString(),
     outputRoot: runDir,
     route: 'net10',
     variant,
@@ -473,7 +473,7 @@ test('verifyWeChatRuntimeLog accepts valid real IDE log and rejects Chrome spoof
 
     // Negative 2: Stale log (capturedAt predates package generatedAt)
     const staleLog = structuredClone(validLog);
-    staleLog.capturedAt = '2020-01-01T00:00:00.000Z';
+    staleLog.capturedAt = new Date((Date.parse(preflight.packageGeneratedAt) || Date.now()) - 365 * 24 * 60 * 60 * 1000).toISOString();
     assert.throws(
       () => verifyWeChatRuntimeLog({ logInput: staleLog, preflight, targetEnvironment: 'wechat-devtools' }),
       /Stale runtime log rejected/

@@ -44,19 +44,105 @@ const ALLOWED_DATA_EXTENSIONS = new Set([
   '.res', '.scn', '.bin', '.dat', '.import',
 ]);
 
+const FORBIDDEN_META_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const ALLOWED_MANIFEST_KEYS = new Set([
+  'formatVersion',
+  'patchVersion',
+  'baseRuntimePayloadFingerprint',
+  'generatedAt',
+  'files',
+  'pack',
+  'signatureAlgorithm',
+  'publicKeyId',
+  'signature',
+]);
+const ALLOWED_PACK_KEYS = new Set(['path', 'sha256', 'rawBytes', 'rawMB']);
+const ALLOWED_FILE_ENTRY_KEYS = new Set(['path', 'sha256', 'rawBytes', 'rawMB']);
+
 let _cachedNacl = null;
+let _cachedNaclLoadPath = null;
 let _cachedSha256 = null;
 
 function loadNacl() {
   if (_cachedNacl) return _cachedNacl;
   if (typeof globalThis !== 'undefined' && globalThis.__GODOTCSX_VENDOR_NACL__) {
     _cachedNacl = globalThis.__GODOTCSX_VENDOR_NACL__;
+    _cachedNaclLoadPath = 'global-vendor';
     return _cachedNacl;
   }
-  // Ensure self.crypto exists before tweetnacl's IIFE inspects PRNG sources in WeChat MiniGame.
   if (typeof require === 'function') {
-    _cachedNacl = require('./vendor/tweetnacl-1.0.3.nacl-fast.min.js');
-    return _cachedNacl;
+    // tweetnacl's IIFE inspects `self.crypto.getRandomValues` and otherwise calls `require("crypto")`,
+    // which can throw on real WeChat devices when `self` or `self.crypto` is absent.
+    // Data hot-patch verification only uses deterministic Ed25519 verify (`sign.detached.verify`), so
+    // temporarily install a fail-closed verify-only `self.crypto.getRandomValues` stub ONLY during
+    // module load when no CSPRNG is already present, then restore the exact prior global state and
+    // lock tweetnacl's PRNG to fail closed so randomBytes can never fall back to weak entropy.
+    const root = typeof globalThis !== 'undefined' ? globalThis : null;
+    const hasRealSelfCrypto = Boolean(
+      typeof self !== 'undefined'
+      && self
+      && ((self.crypto && typeof self.crypto.getRandomValues === 'function')
+        || (self.msCrypto && typeof self.msCrypto.getRandomValues === 'function'))
+    );
+    const verifyOnlyPrng = function () {
+      throw new Error('CSPRNG unavailable: tweetnacl loaded in verify-only Ed25519 mode');
+    };
+    let installedSelf = false;
+    let prevSelfDesc = null;
+    let installedCrypto = false;
+    let prevCryptoDesc = null;
+    let targetSelf = null;
+    let loadPath = hasRealSelfCrypto ? 'existing-self-crypto' : 'fallback-direct';
+    try {
+      if (!hasRealSelfCrypto && root) {
+        prevSelfDesc = Object.getOwnPropertyDescriptor(root, 'self') || null;
+        if (typeof root.self === 'undefined' || !root.self || typeof root.self !== 'object') {
+          try {
+            Object.defineProperty(root, 'self', {
+              configurable: true,
+              writable: true,
+              enumerable: false,
+              value: { crypto: { getRandomValues: verifyOnlyPrng } },
+            });
+            installedSelf = true;
+            loadPath = 'verify-only-stub-no-self';
+          } catch {}
+        } else {
+          targetSelf = root.self;
+          prevCryptoDesc = Object.getOwnPropertyDescriptor(targetSelf, 'crypto') || null;
+          try {
+            Object.defineProperty(targetSelf, 'crypto', {
+              configurable: true,
+              writable: true,
+              enumerable: false,
+              value: { getRandomValues: verifyOnlyPrng },
+            });
+            installedCrypto = true;
+            loadPath = 'verify-only-stub-self-without-crypto';
+          } catch {}
+        }
+      }
+      const mod = require('./vendor/tweetnacl-1.0.3.nacl-fast.min.js');
+      if (!hasRealSelfCrypto && mod && typeof mod.setPRNG === 'function') {
+        mod.setPRNG(verifyOnlyPrng);
+      }
+      _cachedNacl = mod;
+      _cachedNaclLoadPath = loadPath;
+      return _cachedNacl;
+    } finally {
+      if (installedCrypto && targetSelf) {
+        try {
+          if (prevCryptoDesc) Object.defineProperty(targetSelf, 'crypto', prevCryptoDesc);
+          else delete targetSelf.crypto;
+        } catch {}
+      }
+      if (installedSelf && root) {
+        try {
+          if (prevSelfDesc) Object.defineProperty(root, 'self', prevSelfDesc);
+          else delete root.self;
+        } catch {}
+      }
+    }
   }
   throw new Error('Ed25519 implementation (tweetnacl) is unavailable in this environment');
 }
@@ -249,6 +335,27 @@ function computePublicKeyId(publicKeyBytes) {
   return sha256Hex(pub).slice(0, 16);
 }
 
+function validateStrictSchemaObject(obj, allowedKeys, contextName) {
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
+    return { ok: false, reason: 'malformed_manifest', detail: `${contextName} must be a plain JSON object` };
+  }
+  const proto = Object.getPrototypeOf(obj);
+  if (proto !== Object.prototype && proto !== null) {
+    return { ok: false, reason: 'manifest_forbidden_key', detail: `${contextName} has unexpected prototype` };
+  }
+  const ownKeys = Object.getOwnPropertyNames(obj);
+  for (let i = 0; i < ownKeys.length; i++) {
+    const key = ownKeys[i];
+    if (FORBIDDEN_META_KEYS.has(key)) {
+      return { ok: false, reason: 'manifest_forbidden_key', detail: `Forbidden key '${key}' in ${contextName}` };
+    }
+    if (!allowedKeys.has(key)) {
+      return { ok: false, reason: 'manifest_unknown_field', detail: `Unknown field '${key}' in ${contextName}` };
+    }
+  }
+  return { ok: true };
+}
+
 function stableStringify(value) {
   if (value === null || typeof value !== 'object') {
     return JSON.stringify(value);
@@ -256,16 +363,24 @@ function stableStringify(value) {
   if (Array.isArray(value)) {
     return `[${value.map(item => stableStringify(item)).join(',')}]`;
   }
-  const keys = Object.keys(value).sort();
+  const keys = Object.getOwnPropertyNames(value).sort();
+  for (let i = 0; i < keys.length; i++) {
+    if (FORBIDDEN_META_KEYS.has(keys[i])) {
+      throw new Error(`Forbidden key '${keys[i]}' cannot be canonicalized`);
+    }
+  }
   return `{${keys.map(k => `${JSON.stringify(k)}:${stableStringify(value[k])}`).join(',')}}`;
 }
 
 function buildCanonicalManifestSigningPayload(manifest) {
-  if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) {
-    throw new Error('Manifest must be a JSON object');
+  const schemaCheck = validateStrictSchemaObject(manifest, ALLOWED_MANIFEST_KEYS, 'manifest');
+  if (!schemaCheck.ok) {
+    throw new Error(schemaCheck.detail);
   }
-  const withoutSig = {};
-  for (const key of Object.keys(manifest)) {
+  const withoutSig = Object.create(null);
+  const ownKeys = Object.getOwnPropertyNames(manifest);
+  for (let i = 0; i < ownKeys.length; i++) {
+    const key = ownKeys[i];
     if (key === 'signature') continue;
     withoutSig[key] = manifest[key];
   }
@@ -385,6 +500,7 @@ function verifyManifestMetadataAndSignature({
   expectedBaseRuntimePayloadFingerprint,
   publicKeyBytes,
   minAcceptedVersion = 0,
+  embeddedMinPatchVersion = 0,
   requireStrictlyGreaterVersion = false,
   platform = null,
 }) {
@@ -394,9 +510,8 @@ function verifyManifestMetadataAndSignature({
     verifyMs: Number(Math.max(0, nowMonotonicMs(platform) - t0).toFixed(3)),
   });
 
-  if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) {
-    return done({ ok: false, reason: 'malformed_manifest', detail: 'Manifest must be a JSON object' });
-  }
+  const topSchema = validateStrictSchemaObject(manifest, ALLOWED_MANIFEST_KEYS, 'manifest');
+  if (!topSchema.ok) return done(topSchema);
   if (manifest.formatVersion !== 1) {
     return done({ ok: false, reason: 'unsupported_format_version', detail: `Unsupported formatVersion: ${manifest.formatVersion}` });
   }
@@ -415,11 +530,23 @@ function verifyManifestMetadataAndSignature({
   if (!Array.isArray(manifest.files) || manifest.files.length === 0) {
     return done({ ok: false, reason: 'empty_file_list', detail: 'Manifest files array must be non-empty' });
   }
-  if (!manifest.pack || typeof manifest.pack !== 'object' || manifest.pack.path !== 'patch.pck') {
+  const packSchema = validateStrictSchemaObject(manifest.pack, ALLOWED_PACK_KEYS, 'manifest.pack');
+  if (!packSchema.ok) return done(packSchema);
+  if (manifest.pack.path !== 'patch.pck') {
     return done({ ok: false, reason: 'malformed_pack_descriptor', detail: 'Manifest missing patch.pck descriptor' });
   }
   if (typeof manifest.pack.sha256 !== 'string' || !/^[0-9a-f]{64}$/i.test(manifest.pack.sha256) || !Number.isInteger(manifest.pack.rawBytes) || manifest.pack.rawBytes <= 0) {
     return done({ ok: false, reason: 'malformed_pack_descriptor', detail: 'Invalid patch.pck sha256 or rawBytes' });
+  }
+  if (manifest.pack.rawMB !== undefined && (typeof manifest.pack.rawMB !== 'number' || !Number.isFinite(manifest.pack.rawMB) || manifest.pack.rawMB < 0)) {
+    return done({ ok: false, reason: 'malformed_pack_descriptor', detail: 'Invalid patch.pck rawMB' });
+  }
+  for (let i = 0; i < manifest.files.length; i++) {
+    const fileSchema = validateStrictSchemaObject(manifest.files[i], ALLOWED_FILE_ENTRY_KEYS, `manifest.files[${i}]`);
+    if (!fileSchema.ok) return done(fileSchema);
+    if (manifest.files[i].rawMB !== undefined && (typeof manifest.files[i].rawMB !== 'number' || !Number.isFinite(manifest.files[i].rawMB) || manifest.files[i].rawMB < 0)) {
+      return done({ ok: false, reason: 'malformed_file_entry', detail: `Invalid rawMB for files[${i}]` });
+    }
   }
 
   let pubBytes;
@@ -460,6 +587,17 @@ function verifyManifestMetadataAndSignature({
       ok: false,
       reason: 'base_fingerprint_mismatch',
       detail: `Patch targets base ${manifest.baseRuntimePayloadFingerprint.slice(0, 12)}..., current base is ${expectedBaseRuntimePayloadFingerprint.slice(0, 12)}...`,
+    });
+  }
+
+  const embeddedFloor = Number.isInteger(embeddedMinPatchVersion) && embeddedMinPatchVersion > 0
+    ? embeddedMinPatchVersion
+    : 0;
+  if (embeddedFloor > 0 && manifest.patchVersion < embeddedFloor) {
+    return done({
+      ok: false,
+      reason: 'version_downgrade',
+      detail: `Patch version ${manifest.patchVersion} is below base-package embedded minimum version ${embeddedFloor}`,
     });
   }
 
@@ -521,6 +659,7 @@ function verifyDataPatchBundle({
   expectedBaseRuntimePayloadFingerprint,
   publicKeyBytes,
   minAcceptedVersion = 0,
+  embeddedMinPatchVersion = 0,
   requireStrictlyGreaterVersion = false,
   platform = null,
 }) {
@@ -535,6 +674,7 @@ function verifyDataPatchBundle({
     expectedBaseRuntimePayloadFingerprint,
     publicKeyBytes,
     minAcceptedVersion,
+    embeddedMinPatchVersion,
     requireStrictlyGreaterVersion,
     platform,
   });
@@ -690,6 +830,12 @@ class DataPatchManager {
         }
         try { mgr.unlinkSync(targetPath); } catch {}
       },
+      readdir(dirPath) {
+        if (typeof mgr.readdirSync === 'function') {
+          try { return mgr.readdirSync(dirPath) || []; } catch { return []; }
+        }
+        return [];
+      },
     };
   }
 
@@ -815,7 +961,7 @@ class DataPatchManager {
     return null;
   }
 
-  _loadAndVerifyLocalVersion({ version, minVersion, expectedBaseRuntimePayloadFingerprint, publicKeyBytes }) {
+  _loadAndVerifyLocalVersion({ version, minVersion, embeddedMinPatchVersion = 0, expectedBaseRuntimePayloadFingerprint, publicKeyBytes }) {
     if (!this.fs || !this.rootDir || !Number.isInteger(version) || version < 1) {
       return { ok: false, reason: 'no_local_patch', detail: 'No committed local patch version' };
     }
@@ -839,6 +985,7 @@ class DataPatchManager {
       expectedBaseRuntimePayloadFingerprint,
       publicKeyBytes,
       minAcceptedVersion: minVersion,
+      embeddedMinPatchVersion,
       requireStrictlyGreaterVersion: false,
       platform: this.platform,
     });
@@ -882,15 +1029,55 @@ class DataPatchManager {
     }
   }
 
-  _persistAtomically({ manifest, packBytes, manifestText, baseRuntimePayloadFingerprint, minVersion }) {
+  _pruneOldVersions({ keepVersions, knownVersions = [] }) {
+    if (!this.fs || !this.rootDir) return { pruned: [], warnings: [] };
+    const versionsRoot = `${this.rootDir}/versions`;
+    const candidates = new Set();
+    for (const v of knownVersions) {
+      if (Number.isInteger(v) && v > 0) candidates.add(v);
+    }
+    if (typeof this.fs.readdir === 'function') {
+      try {
+        const entries = this.fs.readdir(versionsRoot) || [];
+        for (const name of entries) {
+          const m = String(name).match(/^v(\d+)$/);
+          if (m) candidates.add(Number(m[1]));
+        }
+      } catch {}
+    }
+    const pruned = [];
+    const warnings = [];
+    for (const ver of candidates) {
+      if (keepVersions.has(ver)) continue;
+      const oldDir = this._versionDir(ver);
+      try {
+        if (this.fs.exists(oldDir) || this.fs.exists(`${oldDir}/patch.pck`) || this.fs.exists(`${oldDir}/patch-manifest.json`)) {
+          this.fs.rmrf(oldDir);
+          pruned.push(ver);
+        }
+      } catch (err) {
+        const detail = err && err.message ? err.message : String(err);
+        warnings.push({ version: ver, detail });
+        this.log(`GODOTCSX_DATA_PATCH_PRUNE=WARN version=${ver} detail=${detail}`);
+      }
+    }
+    return { pruned, warnings };
+  }
+
+  _persistAtomically({ manifest, packBytes, manifestText, baseRuntimePayloadFingerprint, minVersion, prevVersion = 0, knownVersions = [] }) {
     if (!this.fs || !this.rootDir) {
-      return { ok: true, persisted: false };
+      return { ok: true, persisted: false, prunedVersions: [], pruneWarnings: [] };
     }
     const txId = `tx-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
     const stageDir = `${this.rootDir}/staging/${txId}`;
     const versionDir = this._versionDir(manifest.patchVersion);
     const statePath = this._statePath();
     const stateTmpPath = `${this.rootDir}/state.${txId}.tmp.json`;
+    const keepVersions = new Set([manifest.patchVersion]);
+    if (Number.isInteger(prevVersion) && prevVersion > 0 && prevVersion !== manifest.patchVersion) {
+      keepVersions.add(prevVersion);
+    }
+    let nextState = null;
     try {
       this._checkAborted();
       this.fs.mkdirp(stageDir);
@@ -905,9 +1092,11 @@ class DataPatchManager {
       this.fs.mkdirp(versionDir);
       this.fs.writeText(`${versionDir}/patch-manifest.json`, manifestText);
       this.fs.writeBytes(`${versionDir}/patch.pck`, packBytes);
-      const nextState = {
+      nextState = {
         schema: 1,
         activeVersion: manifest.patchVersion,
+        previousVersion: (Number.isInteger(prevVersion) && prevVersion > 0 && prevVersion !== manifest.patchVersion) ? prevVersion : null,
+        retainedVersions: [...keepVersions].sort((a, b) => a - b),
         minVersion: Math.max(minVersion || 0, manifest.patchVersion),
         baseRuntimePayloadFingerprint: baseRuntimePayloadFingerprint.toLowerCase(),
         manifestSha256: sha256Hex(utf8Encode(manifestText)),
@@ -917,8 +1106,7 @@ class DataPatchManager {
       this._checkAborted();
       this.fs.writeText(stateTmpPath, `${JSON.stringify(nextState, null, 2)}\n`);
       this.fs.rename(stateTmpPath, statePath);
-      this.fs.rmrf(stageDir);
-      return { ok: true, persisted: true, state: nextState };
+      try { this.fs.rmrf(stageDir); } catch {}
     } catch (err) {
       try { this.fs.rmrf(stageDir); } catch {}
       try { this.fs.rmrf(stateTmpPath); } catch {}
@@ -927,12 +1115,23 @@ class DataPatchManager {
         : 'storage_write_failed';
       return { ok: false, reason, detail: err && err.message ? err.message : String(err) };
     }
+    // Prune versions older than (activeVersion, previousVersion) strictly AFTER atomic commit so
+    // any delete error NEVER damages or rolls back the committed active version!
+    const pruneResult = this._pruneOldVersions({ keepVersions, knownVersions });
+    return {
+      ok: true,
+      persisted: true,
+      state: nextState,
+      prunedVersions: pruneResult.pruned,
+      pruneWarnings: pruneResult.warnings,
+    };
   }
 
   async prepareAtStartup({
     manifestUrl = null,
     publicKeyBase64 = null,
     expectedBaseRuntimePayloadFingerprint = null,
+    embeddedMinPatchVersion = 0,
     timeoutMs = 3000,
     requireLoopbackUrl = false,
     fallbackToBaseOnUpdateError = false,
@@ -952,12 +1151,25 @@ class DataPatchManager {
       return { status: 'none', reason: 'no_patch_configured', patchVersion: 0, packBytes: null, verifyMs: elapsed() };
     }
 
+    const baseMinFloor = Number.isInteger(embeddedMinPatchVersion) && embeddedMinPatchVersion > 0
+      ? embeddedMinPatchVersion
+      : 0;
     const localState = this._readLocalState();
     const sameBase = localState
       && typeof localState.baseRuntimePayloadFingerprint === 'string'
       && localState.baseRuntimePayloadFingerprint.toLowerCase() === expectedBaseRuntimePayloadFingerprint.toLowerCase();
     const prevVersion = sameBase && Number.isInteger(localState.activeVersion) ? localState.activeVersion : 0;
-    const minVersion = sameBase && Number.isInteger(localState.minVersion) ? Math.max(localState.minVersion, prevVersion) : prevVersion;
+    const stateMinVersion = sameBase && Number.isInteger(localState.minVersion) ? Math.max(localState.minVersion, prevVersion) : prevVersion;
+    const knownVersions = [];
+    if (sameBase && localState) {
+      if (Number.isInteger(localState.activeVersion)) knownVersions.push(localState.activeVersion);
+      if (Number.isInteger(localState.previousVersion)) knownVersions.push(localState.previousVersion);
+      if (Array.isArray(localState.retainedVersions)) {
+        for (const rv of localState.retainedVersions) {
+          if (Number.isInteger(rv)) knownVersions.push(rv);
+        }
+      }
+    }
 
     let updateFailure = null;
     if (manifestUrl) {
@@ -978,7 +1190,8 @@ class DataPatchManager {
             manifest,
             expectedBaseRuntimePayloadFingerprint,
             publicKeyBytes: publicKeyBase64,
-            minAcceptedVersion: minVersion,
+            minAcceptedVersion: stateMinVersion,
+            embeddedMinPatchVersion: baseMinFloor,
             requireStrictlyGreaterVersion: true,
             platform: this.platform,
           });
@@ -994,7 +1207,8 @@ class DataPatchManager {
               packBytes,
               expectedBaseRuntimePayloadFingerprint,
               publicKeyBytes: publicKeyBase64,
-              minAcceptedVersion: minVersion,
+              minAcceptedVersion: stateMinVersion,
+              embeddedMinPatchVersion: baseMinFloor,
               requireStrictlyGreaterVersion: true,
               platform: this.platform,
             });
@@ -1006,7 +1220,9 @@ class DataPatchManager {
                 packBytes,
                 manifestText,
                 baseRuntimePayloadFingerprint: expectedBaseRuntimePayloadFingerprint,
-                minVersion,
+                minVersion: Math.max(baseMinFloor, stateMinVersion),
+                prevVersion,
+                knownVersions,
               });
               if (!saved.ok) {
                 updateFailure = { reason: saved.reason, detail: saved.detail };
@@ -1025,6 +1241,8 @@ class DataPatchManager {
                   packSha256: fullCheck.packSha256,
                   verifyMs: fullCheck.verifyMs,
                   totalMs,
+                  prunedVersions: saved.prunedVersions || [],
+                  pruneWarnings: saved.pruneWarnings || [],
                   packBytes,
                   manifest,
                 };
@@ -1048,7 +1266,8 @@ class DataPatchManager {
     if (prevVersion > 0 && !(updateFailure && fallbackToBaseOnUpdateError)) {
       const localCheck = this._loadAndVerifyLocalVersion({
         version: prevVersion,
-        minVersion,
+        minVersion: stateMinVersion,
+        embeddedMinPatchVersion: baseMinFloor,
         expectedBaseRuntimePayloadFingerprint,
         publicKeyBytes: publicKeyBase64,
       });
@@ -1122,11 +1341,72 @@ class DataPatchManager {
   }
 }
 
+function hexToBytes(hex) {
+  const clean = String(hex || '').trim();
+  const out = new Uint8Array(clean.length / 2);
+  for (let i = 0; i < out.length; i++) {
+    out[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}
+
+function getNaclLoadPath() {
+  return _cachedNaclLoadPath;
+}
+
+// Offline RFC 8032 Section 7.1 Test 1 self-test so real-device acceptance runs verify
+// vendored tweetnacl loading and Ed25519 verification even when no hot-patch is configured.
+function runTweetNaclSelfTest() {
+  const hasRealSelfCrypto = Boolean(
+    typeof self !== 'undefined'
+    && self
+    && ((self.crypto && typeof self.crypto.getRandomValues === 'function')
+      || (self.msCrypto && typeof self.msCrypto.getRandomValues === 'function'))
+  );
+  try {
+    const nacl = loadNacl();
+    const pub = hexToBytes('d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a');
+    const sig = hexToBytes('e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b');
+    const bad = new Uint8Array(sig);
+    bad[0] ^= 1;
+    const validSignatureAccepted = Boolean(nacl.sign.detached.verify(new Uint8Array(0), sig, pub));
+    const tamperedSignatureRejected = !nacl.sign.detached.verify(new Uint8Array(0), bad, pub);
+    const ok = validSignatureAccepted && tamperedSignatureRejected;
+    return {
+      ok,
+      loadPath: _cachedNaclLoadPath || 'unknown',
+      vector: 'rfc8032-ed25519-test1',
+      validSignatureAccepted,
+      tamperedSignatureRejected,
+      hasRealSelfCrypto,
+      error: ok ? null : 'Ed25519 RFC 8032 self-test vector assertion failed',
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      loadPath: _cachedNaclLoadPath || 'load-failed',
+      vector: 'rfc8032-ed25519-test1',
+      validSignatureAccepted: false,
+      tamperedSignatureRejected: false,
+      hasRealSelfCrypto,
+      error: err && err.message ? err.message : String(err),
+    };
+  }
+}
+
 const apiExports = {
   BYTES_PER_MB,
   SIGNING_DOMAIN_PREFIX,
+  FORBIDDEN_META_KEYS,
+  ALLOWED_MANIFEST_KEYS,
+  ALLOWED_PACK_KEYS,
+  ALLOWED_FILE_ENTRY_KEYS,
   FORBIDDEN_CODE_EXTENSIONS,
   ALLOWED_DATA_EXTENSIONS,
+  loadNacl,
+  getNaclLoadPath,
+  runTweetNaclSelfTest,
+  validateStrictSchemaObject,
   toMB,
   utf8Encode,
   utf8Decode,

@@ -3,9 +3,11 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const { spawnSync } = require('node:child_process');
 const {
   REPO_ROOT,
   buildDiagnosticGameJsWrapper,
+  decodeAcceptancePanelChunkedText,
   redactSensitiveText,
   preflightMiniGamePackage,
   resolveRequestedAppId,
@@ -13,7 +15,25 @@ const {
   scrubStagedAppId,
   detectWeChatDevTools,
   runDevToolsCli,
+  closeDevToolsProjectAndWaitIdle,
+  classifyDevToolsCaptureOutcome,
 } = require('./wechat-devtools-lib.cjs');
+const { stageAcceptancePanelCopy } = require('./generate-wechat-preview-qr.cjs');
+
+function readOsClipboardText() {
+  if (process.platform === 'win32') {
+    for (const exe of ['pwsh', 'powershell']) {
+      const r = spawnSync(exe, ['-NoProfile', '-Command', '[Console]::OutputEncoding = [Text.Encoding]::UTF8; Get-Clipboard -Raw'], {
+        encoding: 'utf8',
+        timeout: 10000,
+      });
+      if (!r.error && r.status === 0 && typeof r.stdout === 'string') {
+        return r.stdout;
+      }
+    }
+  }
+  return null;
+}
 
 function parseArgs(argv) {
   const opts = {
@@ -38,6 +58,7 @@ function parseArgs(argv) {
     dataPatchTimeoutMs: 3000,
     dataPatchNamespace: null,
     disableUrlCheck: false,
+    acceptancePanelWalkthrough: false,
     label: null,
   };
   for (let i = 0; i < argv.length; i++) {
@@ -63,6 +84,7 @@ function parseArgs(argv) {
     else if (a === '--data-patch-timeout-ms') opts.dataPatchTimeoutMs = Number(argv[++i]);
     else if (a === '--data-patch-namespace') opts.dataPatchNamespace = argv[++i];
     else if (a === '--disable-url-check') opts.disableUrlCheck = true;
+    else if (a === '--acceptance-panel-walkthrough') opts.acceptancePanelWalkthrough = true;
     else if (a === '--label') opts.label = argv[++i];
     else throw new Error(`Unknown option: ${a}`);
   }
@@ -166,8 +188,10 @@ async function connectAutomatorWebSocket(autoPort, timeoutMs, secrets) {
     });
   }
 
-  try { toolInfo = await sendRpc('Tool.getInfo', {}, 5000); } catch (e) { toolInfo = { error: e.message }; }
-  try { enableLogResult = await sendRpc('App.enableLog', {}, 5000); } catch (e) { enableLogResult = { error: e.message }; }
+  try { toolInfo = await sendRpc('Tool.getInfo', {}, 2500); } catch (e) { toolInfo = { error: e.message }; }
+  // MiniGame mode in WeChat DevTools frequently does not implement App.enableLog RPC; use a short
+  // timeout so we never stall 5+ seconds before polling the session diagnostic file.
+  try { enableLogResult = await sendRpc('App.enableLog', {}, 1000); } catch (e) { enableLogResult = { error: e.message, miniGameOptional: true }; }
 
   return {
     connected: true,
@@ -209,47 +233,76 @@ async function main() {
   }
   const needTempDisableUrlCheck = Boolean(opts.dataPatchUrl || opts.disableUrlCheck);
 
-  const stagedDir = path.join(outputDir, `staged-${runId}`);
-  const staging = stageIsolatedDevToolsProject({
-    preflight,
-    stagedDir,
-    requestedAppId: resolvedAppId.appId,
-    appIdSource: resolvedAppId.source,
-    alignCompileType: true,
-    disableUrlCheck: needTempDisableUrlCheck,
-  });
-
-  const uniqueFileName = `godotcsx-stage1-012-${runId}.json`;
-  const effectiveWrapperVersion = opts.dataPatchUrl ? Math.max(6, opts.wrapperVersion) : opts.wrapperVersion;
-  const diagnosticWrapperOptions = {
-    wrapperVersion: effectiveWrapperVersion,
-    flushMode: opts.flushMode,
-    startupMode: opts.startupMode,
-    interactiveProbe: opts.interactiveProbe,
-    audioProbe: opts.audioProbe,
-    probeCycles: opts.probeCycles,
-    dataPatchConfig: opts.dataPatchUrl ? {
-      manifestUrl: opts.dataPatchUrl,
-      publicKeyBase64: opts.dataPatchPubkey || null,
-      timeoutMs: opts.dataPatchTimeoutMs,
-      storageNamespace: opts.dataPatchNamespace || runId,
-      requireLoopbackUrl: true,
-    } : null,
-  };
-  const hookInfo = injectDiagnosticLogHook(stagedDir, uniqueFileName, runId, diagnosticWrapperOptions);
-
   const devtools = detectWeChatDevTools(opts.cliPath);
+  const stagedDir = path.join(outputDir, `staged-${runId}`);
+  let staging;
+  let uniqueFileName;
+  let diagnosticWrapperOptions = null;
+  let hookInfo = null;
+
+  if (opts.acceptancePanelWalkthrough) {
+    uniqueFileName = `godotcsx-stage1-013-panel-${runId}.txt`;
+    const stagedPanel = stageAcceptancePanelCopy({
+      preflight,
+      stagedDir,
+      requestedAppId: resolvedAppId.appId,
+      appIdSource: resolvedAppId.source,
+      sessionId: runId,
+      simWalkthrough: true,
+      exportFileName: uniqueFileName,
+      mirrorFileName: uniqueFileName,
+      devtoolsVersion: devtools.version || null,
+    });
+    staging = stagedPanel.staging;
+  } else {
+    staging = stageIsolatedDevToolsProject({
+      preflight,
+      stagedDir,
+      requestedAppId: resolvedAppId.appId,
+      appIdSource: resolvedAppId.source,
+      alignCompileType: true,
+      disableUrlCheck: needTempDisableUrlCheck,
+    });
+
+    uniqueFileName = `godotcsx-stage1-012-${runId}.json`;
+    const effectiveWrapperVersion = opts.dataPatchUrl ? Math.max(6, opts.wrapperVersion) : opts.wrapperVersion;
+    diagnosticWrapperOptions = {
+      wrapperVersion: effectiveWrapperVersion,
+      flushMode: opts.flushMode,
+      startupMode: opts.startupMode,
+      interactiveProbe: opts.interactiveProbe,
+      audioProbe: opts.audioProbe,
+      probeCycles: opts.probeCycles,
+      dataPatchConfig: opts.dataPatchUrl ? {
+        manifestUrl: opts.dataPatchUrl,
+        publicKeyBase64: opts.dataPatchPubkey || null,
+        timeoutMs: opts.dataPatchTimeoutMs,
+        storageNamespace: opts.dataPatchNamespace || runId,
+        requireLoopbackUrl: true,
+      } : null,
+    };
+    hookInfo = injectDiagnosticLogHook(stagedDir, uniqueFileName, runId, diagnosticWrapperOptions);
+  }
+
+  const sessionT0 = Date.now();
   let wsHandle = null;
   let autoPort = 39700 + Math.floor(Math.random() * 200);
   let autoProbe = null;
   let diagData = null;
+  let diagRawText = null;
+  let panelStatusObj = null;
+  let panelTransferInfo = null;
+  let clipboardRoundTrip = null;
   let diagFileRedactedPath = null;
   let payloadChecks = [];
   let allNonEntryFilesIdentical = false;
   let entryWrapperVerified = false;
   let postCloseAppIdScrubbed = false;
   let postCloseScrubDetail = null;
+  let closeQuiescence = null;
   let captureTimedOut = false;
+  let wsConnectDurationMs = 0;
+  let pollDurationMs = 0;
 
   try {
     if (!devtools.cliAvailable) throw new Error('WeChat DevTools cli.bat not found.');
@@ -262,11 +315,14 @@ async function main() {
     fs.writeFileSync(path.join(outputDir, `${runId}-cli-auto.redacted.log`), `${autoProbe.output}\n`, 'utf8');
 
     if (autoProbe.exitCode === 0 && !autoProbe.cliError.hasError) {
+      const tWs = Date.now();
       wsHandle = await connectAutomatorWebSocket(autoPort, opts.timeoutMs, secrets);
+      wsConnectDurationMs = Date.now() - tWs;
     }
 
     // Poll the unique diagnostic USER_DATA_PATH file until we see completion markers, fatal errors, or timeout.
-    const pollDeadline = Date.now() + opts.timeoutMs;
+    const tPoll = Date.now();
+    const pollDeadline = tPoll + opts.timeoutMs;
     let firstFatalAt = null;
     let allCoreSeenAt = null;
     let coreMilestonesComplete = false;
@@ -277,9 +333,27 @@ async function main() {
       if (foundPath) {
         diagFileRedactedPath = redactSensitiveText(foundPath, secrets);
         try {
-          const parsed = JSON.parse(fs.readFileSync(foundPath, 'utf8'));
-          if (parsed && parsed.session === runId) {
+          const rawText = fs.readFileSync(foundPath, 'utf8');
+          let parsed = null;
+          let sessionMatches = false;
+          if (opts.acceptancePanelWalkthrough) {
+            if (rawText.includes('<<<GODOTCSX_ACCEPTANCE_CHUNK')) {
+              const decoded = decodeAcceptancePanelChunkedText(rawText);
+              parsed = decoded.envelope;
+              panelTransferInfo = decoded.transferInfo;
+              sessionMatches = Boolean(parsed && parsed.kind === 'manual-acceptance-panel-export' && Array.isArray(parsed.records));
+              const statusPath = `${foundPath}.status.json`;
+              if (fs.existsSync(statusPath)) {
+                try { panelStatusObj = JSON.parse(fs.readFileSync(statusPath, 'utf8')); } catch {}
+              }
+            }
+          } else {
+            parsed = JSON.parse(rawText);
+            sessionMatches = Boolean(parsed && parsed.session === runId);
+          }
+          if (sessionMatches) {
             diagData = parsed;
+            diagRawText = rawText;
             const texts = (parsed.records || []).map(r => String(r.text || ''));
             const hasFatal = texts.some(t => /GODOTCSX_\S*=FAIL|GODOTCSX_MINIGAME=FAIL|TypeError:|ReferenceError:|RuntimeError:|CompileError|LinkError|Uncaught/i.test(t))
               || (parsed.records || []).some(r => r.level === 'wx.onError' || r.level === 'wx.onUnhandledRejection');
@@ -289,18 +363,65 @@ async function main() {
             const hasMemSample = texts.some(t => t.includes('GODOTCSX_MEMORY_SAMPLE='));
             const hasProbeDone = !opts.interactiveProbe || texts.some(t => t.includes('GODOTCSX_EVENT_INJECTION_PROBE=PASS'));
             const hasAudioProbeDone = !opts.audioProbe || texts.some(t => t.includes('GODOTCSX_AUDIO_PROBE=PASS'));
+            const hasPanelExportDone = !opts.acceptancePanelWalkthrough
+              || Boolean(panelStatusObj && (panelStatusObj.status === 'clipboard_ok' || panelStatusObj.status === 'keyboard_fallback_ok') && panelTransferInfo && parsed.audibleConfirmation?.operatorConfirmed);
             if (hasFatal) {
               observedFatalDuringPoll = true;
               if (!firstFatalAt) firstFatalAt = Date.now();
             }
             if (hasMemSample) periodicSampleObservedAtPoll = true;
-            if (hasQueueFree && hasFirstFrame && hasTimeline && hasProbeDone && hasAudioProbeDone) {
+            if (hasQueueFree && hasFirstFrame && hasTimeline && hasProbeDone && hasAudioProbeDone && hasPanelExportDone) {
               coreMilestonesComplete = true;
               if (!allCoreSeenAt) allCoreSeenAt = Date.now();
+              if (opts.acceptancePanelWalkthrough && !clipboardRoundTrip) {
+                if (panelStatusObj.status === 'clipboard_ok') {
+                  // R1 #5: Read the ACTUAL OS clipboard written by wx.setClipboardData in WeChat DevTools!
+                  await new Promise(r => setTimeout(r, 300));
+                  const clipText = readOsClipboardText();
+                  if (clipText && clipText.includes('<<<GODOTCSX_ACCEPTANCE_CHUNK')) {
+                    try {
+                      const clipDecoded = decodeAcceptancePanelChunkedText(clipText);
+                      if (clipDecoded.transferInfo.fullSha256 === panelTransferInfo.fullSha256) {
+                        clipboardRoundTrip = {
+                          status: 'passed',
+                          verified: true,
+                          keyboardFallbackVerified: false,
+                          rawText: clipText,
+                          totalChunks: clipDecoded.transferInfo.totalChunks,
+                          chunkChars: panelStatusObj.chunkChars || [clipDecoded.transferInfo.maxChunkChars],
+                          maxChunkChars: clipDecoded.transferInfo.maxChunkChars,
+                          fullSha256: clipDecoded.transferInfo.fullSha256,
+                          compressedMB: Number((clipDecoded.transferInfo.compressedBytes / 1048576).toFixed(3)),
+                          uncompressedMB: Number((clipDecoded.transferInfo.uncompressedBytes / 1048576).toFixed(3)),
+                        };
+                      }
+                    } catch (clipErr) {
+                      clipboardRoundTrip = { status: 'failed', verified: false, error: clipErr && clipErr.message ? clipErr.message : String(clipErr) };
+                    }
+                  } else {
+                    clipboardRoundTrip = { status: 'failed', verified: false, error: 'OS clipboard did not contain expected GODOTCSX_ACCEPTANCE_CHUNK block' };
+                  }
+                } else if (panelStatusObj.status === 'keyboard_fallback_ok') {
+                  // Honest capture when AppID lacks MP privacy declaration for setClipboardData (errno 1026) and showKeyboard fallback succeeded!
+                  clipboardRoundTrip = {
+                    status: panelStatusObj.clipboardErrno === 1026 ? 'blocked_mp_privacy_1026' : 'clipboard_blocked_keyboard_fallback',
+                    verified: false,
+                    keyboardFallbackVerified: true,
+                    clipboardErrno: panelStatusObj.clipboardErrno ?? null,
+                    clipboardError: panelStatusObj.clipboardError ?? null,
+                    totalChunks: panelTransferInfo.totalChunks,
+                    chunkChars: panelStatusObj.chunkChars || [panelTransferInfo.maxChunkChars],
+                    maxChunkChars: panelTransferInfo.maxChunkChars,
+                    fullSha256: panelTransferInfo.fullSha256,
+                    compressedMB: Number((panelTransferInfo.compressedBytes / 1048576).toFixed(3)),
+                    uncompressedMB: Number((panelTransferInfo.uncompressedBytes / 1048576).toFixed(3)),
+                  };
+                }
+              }
             }
             if (firstFatalAt && Date.now() - firstFatalAt >= 3000) break;
             // Wait up to 4.5s after core milestones for at least one periodic GODOTCSX_MEMORY_SAMPLE, or finish promptly once seen.
-            if (allCoreSeenAt && ((hasMemSample && Date.now() - allCoreSeenAt >= 1000) || Date.now() - allCoreSeenAt >= 4500)) break;
+            if (allCoreSeenAt && ((hasMemSample && Date.now() - allCoreSeenAt >= 1000) || (opts.acceptancePanelWalkthrough && clipboardRoundTrip && Date.now() - allCoreSeenAt >= 800) || Date.now() - allCoreSeenAt >= 4500)) break;
           }
         } catch {}
       }
@@ -309,6 +430,7 @@ async function main() {
     if (!coreMilestonesComplete && !observedFatalDuringPoll && Date.now() >= pollDeadline) {
       captureTimedOut = true;
     }
+    pollDurationMs = Date.now() - tPoll;
 
     payloadChecks = [];
     for (const fileEntry of preflight.files) {
@@ -326,13 +448,22 @@ async function main() {
     }
     allNonEntryFilesIdentical = payloadChecks.every(item => item.identical);
     const currentStagedGameJs = fs.readFileSync(path.join(stagedDir, 'game.js'), 'utf8');
-    entryWrapperVerified = currentStagedGameJs === hookInfo.wrapped && currentStagedGameJs.endsWith(hookInfo.originalGameJs);
+    entryWrapperVerified = opts.acceptancePanelWalkthrough
+      ? currentStagedGameJs.includes('installAndroidAcceptancePanel')
+      : (currentStagedGameJs === hookInfo.wrapped && currentStagedGameJs.endsWith(hookInfo.originalGameJs));
   } finally {
     if (wsHandle) wsHandle.close();
     if (!opts.keepOpen) {
       if (devtools.cliAvailable) {
         try {
-          runDevToolsCli(devtools.cliPath, ['close', '--project', stagedDir], { timeoutMs: 15000, secrets });
+          closeQuiescence = await closeDevToolsProjectAndWaitIdle({
+            cliPath: devtools.cliPath,
+            stagedDir,
+            autoPort,
+            settleMs: 3500,
+            portWaitTimeoutMs: 15000,
+            secrets,
+          });
         } catch {}
       }
       postCloseScrubDetail = scrubStagedAppId(stagedDir, {
@@ -379,7 +510,8 @@ async function main() {
     && redactedRecords.some(r => r.text.includes('GODOTCSX_CHECK_SUBSCENE_QUEUE_FREE=PASS'))
     && Boolean(parsedStartupTimeline)
     && (!opts.interactiveProbe || redactedRecords.some(r => r.text.includes('GODOTCSX_EVENT_INJECTION_PROBE=PASS')))
-    && (!opts.audioProbe || redactedRecords.some(r => r.text.includes('GODOTCSX_AUDIO_PROBE=PASS')));
+    && (!opts.audioProbe || redactedRecords.some(r => r.text.includes('GODOTCSX_AUDIO_PROBE=PASS')))
+    && (!opts.acceptancePanelWalkthrough || Boolean(panelStatusObj && panelTransferInfo && clipboardRoundTrip && (clipboardRoundTrip.verified || clipboardRoundTrip.keyboardFallbackVerified)));
   const hasFatalRecord = redactedRecords.some(r =>
     r.level === 'wx.onError' || r.level === 'wx.onUnhandledRejection' || r.level === 'error'
     || /GODOTCSX_\S*=FAIL|GODOTCSX_MINIGAME=FAIL|TypeError:|ReferenceError:|RuntimeError:|CompileError|LinkError|Uncaught/i.test(r.text)
@@ -396,6 +528,9 @@ async function main() {
     label: opts.label || null,
     completionStatus,
     timedOut: Boolean(captureTimedOut),
+    failureCategory: null,
+    failureReason: null,
+    retryable: false,
     periodicMemorySampleCount,
     periodicMemorySamplingObserved: periodicMemorySampleCount > 0,
     note: opts.interactiveProbe
@@ -421,6 +556,14 @@ async function main() {
     postCloseAppIdScrubbed,
     postCloseUrlCheckRestored: Boolean(postCloseScrubDetail && postCloseScrubDetail.urlCheck === (staging.originalUrlCheck !== false)),
     urlCheckTemporarilyDisabled: Boolean(staging.urlCheckTemporarilyDisabled),
+    closeQuiescence: closeQuiescence ? {
+      autoPort: closeQuiescence.autoPort,
+      portClosed: closeQuiescence.portClosed,
+      portClosedAfterMs: closeQuiescence.portClosedAfterMs,
+      settleMs: closeQuiescence.settleMs,
+      serviceResponsiveAfterClose: closeQuiescence.serviceResponsiveAfterClose,
+      totalIdleWaitMs: closeQuiescence.totalIdleWaitMs,
+    } : null,
     payloadIntegrity: {
       allNonEntryFilesIdentical,
       entryWrapperVerified,
@@ -441,10 +584,16 @@ async function main() {
       fullSmokeElapsedMs,
       hostFirstFrameMs: parsedStartupTimeline?.milestonesMs?.firstFrameMs ?? null,
       hostQueueFreeMs: parsedStartupTimeline?.milestonesMs?.queueFreeMs ?? null,
+      cliAutoDurationMs: autoProbe ? autoProbe.durationMs : null,
+      wsConnectDurationMs,
+      pollDurationMs,
+      closeAndIdleMs: closeQuiescence ? closeQuiescence.totalIdleWaitMs : null,
+      totalSessionDurationMs: Date.now() - sessionT0,
     },
     autoPort,
-    cliAutoExitCode: autoProbe.exitCode,
-    cliAutoError: autoProbe.cliError,
+    cliAutoExitCode: autoProbe ? autoProbe.exitCode : null,
+    cliAutoTimedOut: Boolean(autoProbe && autoProbe.timedOut),
+    cliAutoError: autoProbe ? autoProbe.cliError : null,
     automatorConnected: Boolean(wsHandle && wsHandle.connected),
     automatorToolInfo: wsHandle ? wsHandle.toolInfo : null,
     automatorEnableLog: wsHandle ? wsHandle.enableLogResult : null,
@@ -457,11 +606,67 @@ async function main() {
     automatorLines: wsLines,
   };
 
+  const classification = classifyDevToolsCaptureOutcome(result);
+  result.failureCategory = classification.failureCategory;
+  result.failureReason = classification.reason;
+  result.retryable = classification.retryable;
+
+  let panelExportPath = null;
+  let clipboardRoundTripPath = null;
+  if (opts.acceptancePanelWalkthrough && diagData && diagData.kind === 'manual-acceptance-panel-export' && diagRawText) {
+    // Save the raw panel export verbatim (asserting no unredacted secret ever leaked into it!).
+    const scrubbedRaw = redactSensitiveText(diagRawText, secrets);
+    if (scrubbedRaw !== diagRawText) {
+      throw new Error('Acceptance panel export contained an unredacted secret before export redaction.');
+    }
+    panelExportPath = path.join(outputDir, `${runId}-panel-export.redacted.txt`);
+    fs.writeFileSync(panelExportPath, diagRawText, 'utf8');
+    if (clipboardRoundTrip && clipboardRoundTrip.verified && clipboardRoundTrip.rawText) {
+      const scrubbedClip = redactSensitiveText(clipboardRoundTrip.rawText, secrets);
+      if (scrubbedClip !== clipboardRoundTrip.rawText) {
+        throw new Error('Clipboard round-trip text contained an unredacted secret.');
+      }
+      clipboardRoundTripPath = path.join(outputDir, `${runId}-clipboard-roundtrip.txt`);
+      fs.writeFileSync(clipboardRoundTripPath, clipboardRoundTrip.rawText, 'utf8');
+    }
+  }
+
+  if (clipboardRoundTrip) {
+    result.clipboardRoundTrip = {
+      status: clipboardRoundTrip.status || (clipboardRoundTrip.verified ? 'passed' : 'failed'),
+      verified: Boolean(clipboardRoundTrip.verified),
+      keyboardFallbackVerified: Boolean(clipboardRoundTrip.keyboardFallbackVerified),
+      clipboardErrno: clipboardRoundTrip.clipboardErrno ?? null,
+      clipboardError: clipboardRoundTrip.clipboardError ?? null,
+      error: clipboardRoundTrip.error || null,
+      clipboardFilePath: clipboardRoundTripPath,
+      totalChunks: clipboardRoundTrip.totalChunks ?? null,
+      chunkChars: clipboardRoundTrip.chunkChars ?? null,
+      maxChunkChars: clipboardRoundTrip.maxChunkChars ?? null,
+      fullSha256: clipboardRoundTrip.fullSha256 ?? null,
+      compressedMB: clipboardRoundTrip.compressedMB ?? null,
+      uncompressedMB: clipboardRoundTrip.uncompressedMB ?? null,
+    };
+  }
+  if (panelStatusObj) {
+    result.panelExportStatus = panelStatusObj;
+  }
+
   const outPath = path.join(outputDir, `${runId}-capture.redacted.json`);
   fs.writeFileSync(outPath, `${JSON.stringify(result, null, 2)}\n`, 'utf8');
   console.log(JSON.stringify({
     runId,
     outPath,
+    panelExportPath: clipboardRoundTripPath || panelExportPath,
+    panelFileExportPath: panelExportPath,
+    clipboardRoundTripPath,
+    clipboardRoundTrip: result.clipboardRoundTrip || null,
+    completionStatus: result.completionStatus,
+    failureCategory: result.failureCategory,
+    failureReason: result.failureReason,
+    retryable: result.retryable,
+    totalSessionDurationMs: result.timing.totalSessionDurationMs,
+    closeAndIdleMs: result.timing.closeAndIdleMs,
     automatorConnected: result.automatorConnected,
     baseLibVersion: result.baseLibVersion,
     diagnosticFileFound: result.diagnosticFileFound,

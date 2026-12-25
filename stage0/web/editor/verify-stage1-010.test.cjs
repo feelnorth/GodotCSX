@@ -85,7 +85,7 @@ function createFixturePackage() {
   fs.writeFileSync(path.join(webDir, 'godot.js'), wrapped, 'utf8');
 
   const buildManifest = {
-    createdAt: '2026-12-23T12:00:00.000Z',
+    createdAt: new Date(Date.now() - 10 * 60 * 1000).toISOString(),
     outputRoot: runDir,
     route: 'net10',
     variant: 'aot-strip',
@@ -320,7 +320,7 @@ function buildCompleteStage1010Lines({
   return lines;
 }
 
-function makeDiagnosticCaptureObject({ fixture, diagDir, runId, wrapperOptions, lines, baseTs = 1798042140000, baseLibVersion = '3.18.1' }) {
+function makeDiagnosticCaptureObject({ fixture, diagDir, runId, wrapperOptions, lines, baseTs = Date.now(), baseLibVersion = '3.18.1' }) {
   const uniqueFileName = `godotcsx-stage1-010-${runId}.json`;
   const origGameJs = fs.readFileSync(path.join(fixture.pkgDir, 'game.js'), 'utf8');
   stageIsolatedDevToolsProject({ preflight: fixture.preflight, stagedDir: diagDir });
@@ -456,12 +456,13 @@ test('STAGE1-010 P0 negative suite: closes all 12 review-01 bypasses plus timed_
     const plainId = 'diag-plain-01';
     const plainOpts = { wrapperVersion: 3, flushMode: 'coalesced', startupMode: 'sequential', interactiveProbe: false, probeCycles: 3 };
     const plainLines = buildCompleteStage1010Lines({ session: plainId, startupMode: 'sequential', interactiveProbe: false, includeInteraction: false });
-    const plainLog = makeDiagnosticCaptureObject({ fixture, diagDir: path.join(diagStageRoot, 'staged-plain'), runId: plainId, wrapperOptions: plainOpts, lines: plainLines, baseTs: 1798042100000 });
+    const nowBase = Date.now();
+    const plainLog = makeDiagnosticCaptureObject({ fixture, diagDir: path.join(diagStageRoot, 'staged-plain'), runId: plainId, wrapperOptions: plainOpts, lines: plainLines, baseTs: nowBase });
 
     const injId = 'diag-inj-01';
     const injOpts = { wrapperVersion: 3, flushMode: 'coalesced', startupMode: 'sequential', interactiveProbe: true, probeCycles: 3 };
     const injLines = buildCompleteStage1010Lines({ session: injId, source: 'event-injection', startupMode: 'sequential', interactiveProbe: true, cycles: 3 });
-    const injLog = makeDiagnosticCaptureObject({ fixture, diagDir: path.join(diagStageRoot, 'staged-inj'), runId: injId, wrapperOptions: injOpts, lines: injLines, baseTs: 1798042200000 });
+    const injLog = makeDiagnosticCaptureObject({ fixture, diagDir: path.join(diagStageRoot, 'staged-inj'), runId: injId, wrapperOptions: injOpts, lines: injLines, baseTs: nowBase + 100_000 });
 
     // Controls MUST pass first.
     assert.equal(verifyWeChatRuntimeLog({ logInput: plainLog, preflight: fixture.preflight, targetEnvironment: 'wechat-devtools' }).status, 'passed');

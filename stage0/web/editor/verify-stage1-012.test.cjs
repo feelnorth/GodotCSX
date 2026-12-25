@@ -105,7 +105,7 @@ function createFixturePackage(pkgOptions = {}) {
   fs.writeFileSync(path.join(webDir, 'godot.js'), wrapped, 'utf8');
 
   const buildManifest = {
-    createdAt: '2026-12-24T00:00:00.000Z',
+    createdAt: new Date(Date.now() - 10 * 60 * 1000).toISOString(),
     outputRoot: runDir,
     route: 'net10',
     variant: 'aot-strip',
@@ -150,7 +150,8 @@ function createNodeFsAdapter(rootDir, { failWrite = false } = {}) {
   };
 }
 
-function buildMinimalAndroidManualLines(preflight, { sessionId = `sess-${crypto.randomBytes(6).toString('hex')}`, bootedAt = '2026-12-24T12:00:00.000Z', platform = 'android', sdkVersion = '3.18.1' } = {}) {
+function buildMinimalAndroidManualLines(preflight, { sessionId = `sess-${crypto.randomBytes(6).toString('hex')}`, bootedAt = null, platform = 'android', sdkVersion = '3.18.1' } = {}) {
+  const effectiveBootedAt = bootedAt || new Date(((preflight && preflight.packageGeneratedAt && Number.isFinite(Date.parse(preflight.packageGeneratedAt))) ? Date.parse(preflight.packageGeneratedAt) : Date.now()) + 5_000).toISOString();
   const lines = [
     `GODOTCSX_AUDIO_CAPABILITIES=${JSON.stringify({
       schema: 1,
@@ -174,7 +175,7 @@ function buildMinimalAndroidManualLines(preflight, { sessionId = `sess-${crypto.
       moduleProfile: preflight.moduleProfile,
       platform,
       sdkVersion,
-      bootedAt,
+      bootedAt: effectiveBootedAt,
     })}`,
     ...REAL_MINIGAME_HOST_MARKERS,
     'GODOTCSX_AUDIO_DRIVER=name=Dummy playback_verified=false',
@@ -309,8 +310,9 @@ test('STAGE1-012 P2 #1: summarizeImportedEvidence aggregates slot overall status
     const rawPath = path.join(workDir, 'android-no-hear.txt');
     fs.writeFileSync(rawPath, `${buildMinimalAndroidManualLines(fix.preflight).join('\n')}\n`, 'utf8');
     const sidecarNo = path.join(workDir, 'sidecar-no.json');
+    const capturedAt = new Date((Date.parse(fix.preflight.packageGeneratedAt) || Date.now()) + 60_000).toISOString();
     const baseDevice = {
-      capturedAt: '2026-12-24T12:05:00.000Z',
+      capturedAt,
       os: 'Android', osVersion: 'Android 14', model: 'TestDevice', wechatVersion: '8.0.54', platform: 'android',
       touchSource: 'manual-touch', lifecycleSource: 'manual-lifecycle', operatorConfirmed: true,
     };
@@ -332,7 +334,7 @@ test('STAGE1-012 P2 #1: summarizeImportedEvidence aggregates slot overall status
       preflight: fix.preflight,
       rawFilePath: rawPending,
       targetEnvironment: 'android-device',
-      overrides: { capturedAt: '2026-12-24T12:05:00.000Z', os: 'Android', osVersion: 'Android 14', model: 'TestDevice', wechatVersion: '8.0.54', platform: 'android' },
+      overrides: { capturedAt, os: 'Android', osVersion: 'Android 14', model: 'TestDevice', wechatVersion: '8.0.54', platform: 'android' },
     });
     const sumPending = summarizeImportedEvidence({ preflight: fix.preflight, verifiedInputs: [impPending] });
     assert.equal(sumPending.environments.androidDevice.evidenceAccepted, true);
@@ -365,11 +367,12 @@ test('STAGE1-012 P2 #2: import and summarize recompute preflight fingerprints fr
   try {
     const rawPath = path.join(workDir, 'android.txt');
     fs.writeFileSync(rawPath, `${buildMinimalAndroidManualLines(fix.preflight).join('\n')}\n`, 'utf8');
+    const capturedAt = new Date((Date.parse(fix.preflight.packageGeneratedAt) || Date.now()) + 60_000).toISOString();
     const goodImp = importRawWeChatEvidence({
       preflight: fix.preflight,
       rawFilePath: rawPath,
       targetEnvironment: 'android-device',
-      overrides: { capturedAt: '2026-12-24T12:05:00.000Z', os: 'Android', osVersion: 'Android 14', model: 'TestDevice', wechatVersion: '8.0.54', platform: 'android' },
+      overrides: { capturedAt, os: 'Android', osVersion: 'Android 14', model: 'TestDevice', wechatVersion: '8.0.54', platform: 'android' },
     });
 
     // 1) Stripping runtimePayloadFingerprint from preflight on a 011/012 package MUST BE REJECTED!
@@ -981,10 +984,11 @@ test('STAGE1-012 wrapper v6 + verifyWeChatRuntimeLog parses dataPatch applied/fa
     assert(wrapped.includes('wrapperVersion=6'));
     fs.writeFileSync(path.join(stagedDir, 'game.js'), wrapped, 'utf8');
 
+    const pkgBaseMs = (Date.parse(fix.preflight.packageGeneratedAt) || Date.now());
     const baseLines = buildMinimalAndroidManualLines(fix.preflight, {
       platform: 'devtools',
       sdkVersion: '3.15.0',
-      bootedAt: '2026-12-24T12:04:00.000Z',
+      bootedAt: new Date(pkgBaseMs + 5_000).toISOString(),
     });
     const nonTouchLines = baseLines.filter(l =>
       !l.includes('GODOTCSX_HOST_TOUCH') && !l.includes('GODOTCSX_GODOT_INPUT')
@@ -1000,7 +1004,7 @@ test('STAGE1-012 wrapper v6 + verifyWeChatRuntimeLog parses dataPatch applied/fa
       'GODOTCSX_DATA_PATCH_MOUNT=PASS path=/godotcsx-stage0/data-patch.pck',
       'GODOTCSX_SCENE_DATA_STATE script=HudPanelNode patch_mounted=1 score_limit=4096 show_banner=True title=HUD-热更-v2-🚀 config_version=2.0 banner_label=patch-v2 bonus_multiplier=3.0',
     ];
-    const records = appliedLines.map((text, idx) => ({ level: 'log', text, t: 1766577840000 + idx * 10, tMono: idx * 10 }));
+    const records = appliedLines.map((text, idx) => ({ level: 'log', text, t: pkgBaseMs + 60_000 + idx * 10, tMono: idx * 10 }));
     const nonEntryCount = fix.preflight.files.filter(f => f.path !== 'game.js' && f.path !== 'project.config.json').length;
     const captureJson = {
       schema: 2,
@@ -1009,7 +1013,7 @@ test('STAGE1-012 wrapper v6 + verifyWeChatRuntimeLog parses dataPatch applied/fa
       timedOut: false,
       targetEnvironment: 'wechat-devtools',
       runId,
-      capturedAt: '2026-12-24T12:05:00.000Z',
+      capturedAt: new Date(pkgBaseMs + 60_000).toISOString(),
       sourcePackageFingerprint: fix.preflight.packageFingerprint,
       wasmDecompressedSha256: fix.preflight.hashes.wasmDecompressedSha256,
       pckSha256: fix.preflight.hashes.pckSha256,

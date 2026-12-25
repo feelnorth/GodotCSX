@@ -11,8 +11,8 @@ pwsh -NoProfile -File stage0/web/build-stage0.ps1 -Route net10 -Variant aot-stri
 Package a build with strict budget enforcement (Main Package `≤ 4.00 MB`, `godot` subpackage `≤ 5.00 MB`, Total Package `≤ 30.00 MB`), `godot.wasm.br` decompression verification, PCK scene/source/hot-reload policy inspection, the bundled self-authored non-music PCM WAV test cue (`assets/stage1-test-cue.wav`, `0.018 MB`), the vendored Ed25519/SHA-256 verifiers (`0.037 MB`), and `project.config.json` with `setting.urlCheck = true` by default:
 
 ```powershell
-# Default self-authored PCM WAV cue + optional Ed25519 PUBLIC key (never pass a private key)
-node stage0/minigame/build-wechat-minigame.cjs <web-output> <package-output> --aot-strip --build-manifest <run/build-manifest.json> [--data-patch-pubkey <public-key.pem-or-b64>]
+# Default self-authored PCM WAV cue + optional Ed25519 PUBLIC key + embedded minimum patch version floor (never pass a private key)
+node stage0/minigame/build-wechat-minigame.cjs <web-output> <package-output> --aot-strip --build-manifest <run/build-manifest.json> [--data-patch-pubkey <public-key.pem-or-b64>] [--data-patch-min-version 2]
 
 # Optional: substitute an authorized local audio file (no third-party downloads)
 node stage0/minigame/build-wechat-minigame.cjs <web-output> <package-output> --aot-strip --build-manifest <run/build-manifest.json> --audio-file <local-audio.wav>
@@ -37,9 +37,13 @@ Stage 1 data hot-patching updates **only** data files (configs, converted scenes
 
 - **Algorithm**: Ed25519 detached signatures over `"GODOTCSX-DATA-PATCH-V1\n" + canonicalSortedJson(manifestWithoutSignature)` + SHA-256 per-pack and per-file integrity.
 - **Vendored Offline Crypto (`stage0/minigame/vendor/THIRD-PARTY-NOTICES.json`)**:
-  - `tweetnacl@1.0.3` (`nacl-fast.min.js`, `0.031 MB`, Unlicense, Cure53 public security audit)
+  - `tweetnacl@1.0.3` (`nacl-fast.min.js`, `0.031 MB`, Unlicense, Cure53 public security audit) — loaded via a verify-only guard so it **never** calls `require("crypto")` even when `self` or `self.crypto` is absent on real devices, and locks `randomBytes` to fail closed if no CSPRNG is present.
   - `fast-sha256@1.3.0` (`sha256.min.js`, `0.006 MB`, Unlicense, NIST FIPS 180-4 SHA-256 verified)
   - Zero runtime network fetches for crypto dependencies.
+- **Hardening Invariants (STAGE1-013)**:
+  - **Strict Manifest Whitelist**: Top-level, `pack`, and `files[]` objects accept ONLY whitelisted schema keys; unknown fields and `__proto__`/`constructor`/`prototype` are rejected prior to verification.
+  - **Two-Version Storage Retention**: After atomically committing a new version, `DataPatchManager` retains ONLY the active version and the immediately previous version (`versions/v<N>`, `versions/v<prev>`); prune errors log `GODOTCSX_DATA_PATCH_PRUNE=WARN` and never damage the active committed version.
+  - **Embedded Base-Package Floor**: `--data-patch-min-version <N>` embeds `minPatchVersion` into `code/data-patch-pubkey.js`; even if local `state.json` is deleted or corrupted, patches older than `minPatchVersion` are rejected as `version_downgrade`.
 - **Signing Private Key Custody (MANDATORY)**:
   - **NEVER** commit, store, copy, or log a signing private key inside this repository, inside any delivered mini-game package, or in any log/report!
   - Production signing keys MUST live strictly outside the repository (HSM / CI secret store / external read-only key path) and be supplied ONLY via `--private-key <outside-repo-path>`, `GODOTCSX_DATA_PATCH_PRIVATE_KEY_FILE`, or `GODOTCSX_DATA_PATCH_PRIVATE_KEY_PEM`. `build-data-patch.cjs` actively refuses loading a private key from any path inside the repository.
@@ -69,7 +73,7 @@ At runtime (`code/data-patch-runtime.js` + `MonoWasmHost.cpp`):
 
 - Host adapter & audio lifecycle regression: `node stage0/tests/minigame-host-regression.cjs`
 - WeChat WASM static scanner regression: `node stage0/tests/wechat-wasm-scanner-regression.cjs`
-- Full Editor / Stage 1 / STAGE1-009 / STAGE1-010 / STAGE1-011 / STAGE1-012 suite: `node --test stage0/web/editor/*.test.cjs`
+- Full Editor / Stage 1 / STAGE1-009 / STAGE1-010 / STAGE1-011 / STAGE1-012 / STAGE1-013 suite: `node --test stage0/web/editor/*.test.cjs`
 - Chrome Dedicated Worker simulation (`chrome-host-smoke.html`): runs packaged `godot.wasm.br`, `godot.pck`, and `assets/stage1-test-cue.wav` with simulated WeChat APIs (`source=chrome-worker-simulation`), preserving backward regression compatibility for `legacy-009`, `stage1-010`, and `stage1-011` archives.
 
 ## 4. Reusable WeChat DevTools & Device Evidence Workflow
@@ -80,7 +84,16 @@ All commands keep archived builds (`stage1-007/` through `stage1-011/` including
 
 ### 4.1 Shortest Full Local Verification Commands
 
+DevTools sessions wait for the closed project's `autoPort` to stop listening plus IDE quiescence before starting the next session, log `environment_timeout` vs `verification_failure` distinctly in `devtools-sessions.log`, retry **at most once** ONLY on `environment_timeout`, and NEVER retry on `verification_failure`.
+
 ```powershell
+# STAGE1-013 shortest full verification rerun (writes to rerun-13; note parameter name is -AppIdConfig)
+$delivery013 = Get-Content .generated-checks/work-orders/stage1/stage1-013/implementation-04/acceptance.json -Raw | ConvertFrom-Json
+pwsh -NoProfile -File stage0/web/editor/run-stage1-013.ps1 `
+  -OutputDir ".generated-checks/work-orders/stage1/stage1-013/rerun-13" `
+  -ExistingRunDir $delivery013.deliveredAcceptancePackage.buildRunDirectory `
+  -AppIdConfig "<authorized-public-project.config.json>"
+
 # STAGE1-012 shortest verification rerun (writes to rerun-01; note parameter name is -AppIdConfig)
 $delivery = Get-Content .generated-checks/work-orders/stage1/stage1-012/implementation-01/acceptance.json -Raw | ConvertFrom-Json
 pwsh -NoProfile -File stage0/web/editor/run-stage1-012.ps1 `
@@ -94,6 +107,28 @@ pwsh -NoProfile -File stage0/web/editor/run-stage1-011.ps1 `
   -OutputDir ".generated-checks/work-orders/stage1/stage1-011/rerun-04" `
   -ExistingRunDir $delivery011.deliveredAcceptancePackage.buildRunDirectory `
   -AppIdConfig "<authorized-public-project.config.json>"
+```
+
+### 4.1b One-Click Android Preview QR Generation (Preview ONLY — No Upload/Publish)
+
+Generates a time-limited WeChat DevTools **preview** QR PNG from an isolated copy containing the on-screen Android Acceptance Panel (`code/android-acceptance-panel.js`) and acceptance-only vendored compression (`code/vendor/fflate-0.8.2.umd.min.js`, MIT, SHA-256 locked — never added to base `acceptance-package`), verifies `cli islogin` first (stopping cleanly if unauthenticated; never calls `cli login` or `upload`), records package fingerprint & QR path, and scrubs AppID + restores `urlCheck = true` in `finally`. The panel protects each `wx` hook individually (degrading safely to `wx.showActionSheet`/`wx.showModal` on read-only/frozen/getter-only `wx` without blocking game boot), calibrates microsecond `Performance.now()` clocks against `Date.now()` (logging both initial provisional and final calibrated status), runs an offline RFC 8032 `tweetnacl` self-test, fires buttons on `touchend` inside the same button, throttles 2D redraws to `<= 4 Hz` with dirty-only GL texture uploads, freezes the multi-chunk snapshot on the first `导出记录` tap across background/foreground paste round-trips (prompting `复制 k+1/n` on return, and using `wx.showKeyboard(..., confirmHold: false)` fallback when `wx.setClipboardData` is privacy-blocked), and exports compact compressed `<= 8,000`-character chunks (`<<<GODOTCSX_ACCEPTANCE_CHUNK ...>>>`) with full-payload SHA-256:
+
+```powershell
+node stage0/minigame/generate-wechat-preview-qr.cjs `
+  --acceptance .generated-checks/work-orders/stage1/stage1-013/implementation-04/acceptance.json `
+  --appid-config "<authorized-public-project.config.json>" `
+  --output-dir .generated-checks/work-orders/stage1/stage1-013/formal-qr `
+  --cli-path "D:\soft\微信开发工具\微信web开发者工具\cli.bat"
+```
+
+After the user scans the QR on Android, taps `[听到了]` or `[没听到]`, copies all chunk(s) (`复制第 k/n 段`) to WeChat File Transfer, and copies each chat message one by one on PC WeChat into one UTF-8 file `<android-export.txt>` (arbitrary chunk order, WeChat nicknames/timestamps, byte-identical duplicate chunks, and multiple export groups in one file are supported — selecting the newest complete `capturedAt` group and logging ignored groups in `chunkTransferInfo`; conflicting duplicates, missing chunks without a complete group, or tampered payloads are rejected; `manual-lifecycle` requires at least 3 qualified resume cycles each with a completed post-resume canvas tap while allowing extra no-touch cycles that still pass hide/focus_out/show/focus_in/post-resume-frames/same-instance/no-crash checks; Godot coalesced same-index drag moves are paired against C# `touch_delta`), verify zero-edit:
+
+```powershell
+node stage0/minigame/import-wechat-evidence.cjs import `
+  --preflight .generated-checks/work-orders/stage1/stage1-013/implementation-04/acceptance-preflight.json `
+  --raw <android-export.txt> `
+  --target android-device `
+  --output .generated-checks/work-orders/stage1/stage1-013/android-imported/android.verified.json
 ```
 
 ### 4.2 Read-only Preflight, Isolated Launch & Diagnostic / Data-Patch Capture

@@ -3,6 +3,7 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const net = require('node:net');
 const crypto = require('node:crypto');
 const zlib = require('node:zlib');
 const assert = require('node:assert/strict');
@@ -1270,6 +1271,9 @@ function redactSensitiveText(text, secrets = []) {
     }
   }
   out = out.replace(/\bwx[0-9a-f]{16}\b/gi, '[REDACTED_APPID]');
+  out = out.replace(/\bo6z[A-Za-z0-9_-]{12,}\b/g, '[REDACTED_ACCOUNT]');
+  out = out.replace(/(WeappFileSystem[\\/])([^\\/]+)([\\/])/gi, '$1[REDACTED_ACCOUNT]$3');
+  out = out.replace(/(User Data[\\/])([0-9a-f]{16,})([\\/])/gi, '$1[REDACTED_PROFILE]$3');
   out = out.replace(/(--token|--ticket|--test-ticket|--appid|--ext-appid)(?:=|\s+)(?!Optional\.|miniprogram\b|\[)([^\s"'`]+)/gi, (_, flag, val) => {
     if (val.toLowerCase() === 'touristappid') return `${flag} ${val}`;
     return `${flag} [REDACTED]`;
@@ -1278,7 +1282,7 @@ function redactSensitiveText(text, secrets = []) {
     if (val.toLowerCase() === 'touristappid') return `${p1}${val}${p3}`;
     return `${p1}[REDACTED_APPID]${p3}`;
   });
-  out = out.replace(/("(?:token|ticket|access_token|session_key)"\s*:\s*")([^"]+)(")/gi, '$1[REDACTED_TOKEN]$3');
+  out = out.replace(/("(?:token|ticket|access_token|session_key|openid|unionid|nickname|deviceId|serial|imei)"\s*:\s*")([^"]+)(")/gi, '$1[REDACTED]$3');
   return out;
 }
 
@@ -1947,10 +1951,22 @@ function computeProtectedStageDirs({ repoRoot = REPO_ROOT, activeWorkOrder = nul
     protectedDirs.push(stage1011Dir);
   }
   const stage1012Dir = path.join(stage1Root, 'stage1-012');
-  if (fs.existsSync(stage1012Dir)) {
-    for (const entry of fs.readdirSync(stage1012Dir, { withFileTypes: true })) {
+  if (activeWorkOrder === 'stage1-012') {
+    if (fs.existsSync(stage1012Dir)) {
+      for (const entry of fs.readdirSync(stage1012Dir, { withFileTypes: true })) {
+        if (entry.isDirectory() && /^(?:review|recheck|verification|release)-/i.test(entry.name)) {
+          protectedDirs.push(path.join(stage1012Dir, entry.name));
+        }
+      }
+    }
+  } else if (activeWorkOrder !== 'stage1-011') {
+    protectedDirs.push(stage1012Dir);
+  }
+  const stage1013Dir = path.join(stage1Root, 'stage1-013');
+  if (fs.existsSync(stage1013Dir)) {
+    for (const entry of fs.readdirSync(stage1013Dir, { withFileTypes: true })) {
       if (entry.isDirectory() && /^(?:review|recheck|verification|release)-/i.test(entry.name)) {
-        protectedDirs.push(path.join(stage1012Dir, entry.name));
+        protectedDirs.push(path.join(stage1013Dir, entry.name));
       }
     }
   }
@@ -2440,6 +2456,348 @@ function runDevToolsCli(cliPath, args, { timeoutMs = 45000, secrets = [] } = {})
     cliError: parsedError,
     output: redactedOutput,
   };
+}
+
+function isTcpPortListening(port, host = '127.0.0.1', timeoutMs = 400) {
+  if (!Number.isInteger(port) || port <= 0) return Promise.resolve(false);
+  return new Promise(resolve => {
+    const socket = new net.Socket();
+    let settled = false;
+    const finish = listening => {
+      if (settled) return;
+      settled = true;
+      try { socket.destroy(); } catch {}
+      resolve(listening);
+    };
+    socket.setTimeout(timeoutMs);
+    socket.once('connect', () => finish(true));
+    socket.once('timeout', () => finish(false));
+    socket.once('error', () => finish(false));
+    try {
+      socket.connect(port, host);
+    } catch {
+      finish(false);
+    }
+  });
+}
+
+async function waitForTcpPortClosed(port, { host = '127.0.0.1', timeoutMs = 15000, pollIntervalMs = 250 } = {}) {
+  if (!Number.isInteger(port) || port <= 0) {
+    return { port: null, closed: true, elapsedMs: 0 };
+  }
+  const t0 = Date.now();
+  const deadline = t0 + Math.max(250, timeoutMs);
+  while (Date.now() < deadline) {
+    const open = await isTcpPortListening(port, host, 350);
+    if (!open) {
+      return { port, closed: true, elapsedMs: Date.now() - t0 };
+    }
+    await new Promise(r => setTimeout(r, pollIntervalMs));
+  }
+  const stillOpen = await isTcpPortListening(port, host, 350);
+  return { port, closed: !stillOpen, elapsedMs: Date.now() - t0 };
+}
+
+async function closeDevToolsProjectAndWaitIdle({
+  cliPath,
+  stagedDir,
+  autoPort = null,
+  settleMs = 3500,
+  portWaitTimeoutMs = 15000,
+  secrets = [],
+} = {}) {
+  const t0 = Date.now();
+  let closeProbe = null;
+  if (cliPath && fs.existsSync(cliPath) && stagedDir) {
+    try {
+      closeProbe = runDevToolsCli(cliPath, ['close', '--project', stagedDir], { timeoutMs: 20000, secrets });
+    } catch (err) {
+      closeProbe = {
+        exitCode: null,
+        timedOut: false,
+        errorMessage: redactSensitiveText(err && err.message ? err.message : String(err), secrets),
+        output: '',
+        cliError: { hasError: true, summary: err && err.message ? err.message : String(err) },
+      };
+    }
+  }
+  const numericPort = autoPort !== null && autoPort !== undefined ? Number(autoPort) : null;
+  const portResult = Number.isInteger(numericPort) && numericPort > 0
+    ? await waitForTcpPortClosed(numericPort, { timeoutMs: portWaitTimeoutMs, pollIntervalMs: 250 })
+    : { port: null, closed: true, elapsedMs: 0 };
+
+  const effectiveSettleMs = Math.max(0, Number(settleMs) || 0);
+  if (effectiveSettleMs > 0) {
+    await new Promise(r => setTimeout(r, effectiveSettleMs));
+  }
+
+  let serviceResponsiveAfterClose = null;
+  let idleCheckDurationMs = 0;
+  if (cliPath && fs.existsSync(cliPath)) {
+    const tIdle = Date.now();
+    try {
+      const probe = runDevToolsCli(cliPath, ['islogin'], { timeoutMs: 15000, secrets });
+      idleCheckDurationMs = Date.now() - tIdle;
+      serviceResponsiveAfterClose = probe.exitCode === 0 && !probe.timedOut;
+    } catch {
+      idleCheckDurationMs = Date.now() - tIdle;
+      serviceResponsiveAfterClose = false;
+    }
+  }
+
+  return {
+    closeProbe,
+    autoPort: numericPort,
+    portClosed: Boolean(portResult.closed),
+    portClosedAfterMs: portResult.elapsedMs,
+    settleMs: effectiveSettleMs,
+    serviceResponsiveAfterClose,
+    idleCheckDurationMs,
+    totalIdleWaitMs: Date.now() - t0,
+  };
+}
+
+function sleepSync(ms) {
+  const waitMs = Math.max(0, Number(ms) || 0);
+  if (waitMs <= 0) return;
+  try {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, waitMs);
+  } catch {
+    const end = Date.now() + waitMs;
+    while (Date.now() < end) {}
+  }
+}
+
+function closeDevToolsProjectAndWaitIdleSync({
+  cliPath,
+  stagedDir,
+  autoPort = null,
+  settleMs = 3500,
+  portWaitTimeoutMs = 15000,
+  secrets = [],
+} = {}) {
+  const t0 = Date.now();
+  let closeProbe = null;
+  if (cliPath && fs.existsSync(cliPath) && stagedDir) {
+    try {
+      closeProbe = runDevToolsCli(cliPath, ['close', '--project', stagedDir], { timeoutMs: 20000, secrets });
+    } catch (err) {
+      closeProbe = {
+        exitCode: null,
+        timedOut: false,
+        errorMessage: redactSensitiveText(err && err.message ? err.message : String(err), secrets),
+        output: '',
+        cliError: { hasError: true, summary: err && err.message ? err.message : String(err) },
+      };
+    }
+  }
+  const numericPort = autoPort !== null && autoPort !== undefined ? Number(autoPort) : null;
+  let portClosed = true;
+  let portClosedAfterMs = 0;
+  if (Number.isInteger(numericPort) && numericPort > 0) {
+    const waitProc = spawnSync(
+      process.execPath,
+      [
+        '-e',
+        'const { waitForTcpPortClosed } = require(process.argv[1]); waitForTcpPortClosed(Number(process.argv[2]), { timeoutMs: Number(process.argv[3]), pollIntervalMs: 250 }).then(r => console.log(JSON.stringify(r)));',
+        __filename,
+        String(numericPort),
+        String(portWaitTimeoutMs),
+      ],
+      { encoding: 'utf8', timeout: portWaitTimeoutMs + 5000, windowsHide: true }
+    );
+    if (waitProc.status === 0 && waitProc.stdout) {
+      try {
+        const parsed = JSON.parse(waitProc.stdout.trim());
+        portClosed = Boolean(parsed.closed);
+        portClosedAfterMs = Number(parsed.elapsedMs || 0);
+      } catch {}
+    }
+  }
+  const effectiveSettleMs = Math.max(0, Number(settleMs) || 0);
+  if (effectiveSettleMs > 0) {
+    sleepSync(effectiveSettleMs);
+  }
+  let serviceResponsiveAfterClose = null;
+  let idleCheckDurationMs = 0;
+  if (cliPath && fs.existsSync(cliPath)) {
+    const tIdle = Date.now();
+    try {
+      const probe = runDevToolsCli(cliPath, ['islogin'], { timeoutMs: 15000, secrets });
+      idleCheckDurationMs = Date.now() - tIdle;
+      serviceResponsiveAfterClose = probe.exitCode === 0 && !probe.timedOut;
+    } catch {
+      idleCheckDurationMs = Date.now() - tIdle;
+      serviceResponsiveAfterClose = false;
+    }
+  }
+  return {
+    closeProbe,
+    autoPort: numericPort,
+    portClosed,
+    portClosedAfterMs,
+    settleMs: effectiveSettleMs,
+    serviceResponsiveAfterClose,
+    idleCheckDurationMs,
+    totalIdleWaitMs: Date.now() - t0,
+  };
+}
+
+function classifyDevToolsCaptureOutcome(captureRecord, { verifyError = null } = {}) {
+  if (!captureRecord || typeof captureRecord !== 'object') {
+    return {
+      outcome: 'failed',
+      failureCategory: 'verification_failure',
+      retryable: false,
+      reason: 'missing_capture_record',
+    };
+  }
+  const hasCliErr = Boolean(captureRecord.cliAutoError && captureRecord.cliAutoError.hasError);
+  const cliTimedOut = Boolean(captureRecord.cliAutoTimedOut);
+  const hasFatal = captureRecord.completionStatus === 'failed_fatal'
+    || (Array.isArray(captureRecord.fatalEvents) && captureRecord.fatalEvents.length > 0)
+    || Number(captureRecord.fatalCount) > 0;
+
+  if (hasFatal) {
+    return {
+      outcome: 'failed',
+      failureCategory: 'verification_failure',
+      retryable: false,
+      reason: 'runtime_fatal_error',
+    };
+  }
+  if (hasCliErr && !cliTimedOut) {
+    return {
+      outcome: 'failed',
+      failureCategory: 'verification_failure',
+      retryable: false,
+      reason: `cli_error:${captureRecord.cliAutoError.errorCode || 'rejected'}`,
+    };
+  }
+  if (captureRecord.completionStatus === 'timed_out' || captureRecord.timedOut === true || cliTimedOut) {
+    return {
+      outcome: 'failed',
+      failureCategory: 'environment_timeout',
+      retryable: true,
+      reason: cliTimedOut
+        ? 'cli_auto_timed_out'
+        : (captureRecord.diagnosticFileFound
+          ? 'simulator_boot_timed_out_after_partial_logs'
+          : 'simulator_never_produced_diagnostic_file'),
+    };
+  }
+  if (captureRecord.completionStatus === 'complete') {
+    if (verifyError) {
+      return {
+        outcome: 'failed',
+        failureCategory: 'verification_failure',
+        retryable: false,
+        reason: `verification_assertion:${String(verifyError.message || verifyError).split(/\r?\n/)[0].slice(0, 160)}`,
+      };
+    }
+    return {
+      outcome: 'passed',
+      failureCategory: null,
+      retryable: false,
+      reason: 'complete',
+    };
+  }
+  if (!captureRecord.diagnosticFileFound && Number(captureRecord.recordCount || 0) === 0 && !verifyError) {
+    return {
+      outcome: 'failed',
+      failureCategory: 'environment_timeout',
+      retryable: true,
+      reason: 'simulator_empty_output',
+    };
+  }
+  return {
+    outcome: 'failed',
+    failureCategory: 'verification_failure',
+    retryable: false,
+    reason: verifyError
+      ? `verification_assertion:${String(verifyError.message || verifyError).split(/\r?\n/)[0].slice(0, 160)}`
+      : `incomplete_capture:${captureRecord.completionStatus || 'unknown'}`,
+  };
+}
+
+async function runWithSingleEnvironmentTimeoutRetry(fn, {
+  label = 'devtools-session',
+  maxRetries = 1,
+  retryDelayMs = 4000,
+  sleepFn = null,
+  onLog = null,
+} = {}) {
+  const effectiveMaxRetries = Math.min(1, Math.max(0, Number(maxRetries) || 0));
+  const sleep = typeof sleepFn === 'function' ? sleepFn : (ms => new Promise(r => setTimeout(r, ms)));
+  const emit = typeof onLog === 'function' ? onLog : (() => {});
+  const attempts = [];
+
+  for (let attempt = 1; attempt <= 1 + effectiveMaxRetries; attempt++) {
+    const t0 = Date.now();
+    try {
+      const result = await fn({ attempt, maxAttempts: 1 + effectiveMaxRetries });
+      const durationMs = Date.now() - t0;
+      const cls = result && result.classification
+        ? result.classification
+        : { outcome: 'passed', failureCategory: null, retryable: false, reason: 'complete' };
+      if (cls.outcome === 'passed') {
+        attempts.push({ attempt, status: 'passed', durationMs, failureCategory: null, reason: cls.reason });
+        emit(`[DEVTOOLS_SESSION] label=${label} attempt=${attempt}/${1 + effectiveMaxRetries} status=passed duration_ms=${durationMs}`);
+        return {
+          ok: true,
+          label,
+          attempts,
+          retried: attempt > 1,
+          retryCount: attempt - 1,
+          retryReason: attempt > 1 ? attempts[0].reason : null,
+          failureCategory: null,
+          result,
+        };
+      }
+      attempts.push({ attempt, status: 'failed', durationMs, failureCategory: cls.failureCategory, reason: cls.reason });
+      const canRetry = cls.failureCategory === 'environment_timeout' && cls.retryable === true && attempt <= effectiveMaxRetries;
+      if (canRetry) {
+        emit(`[DEVTOOLS_ENV_TIMEOUT_RETRY] label=${label} attempt=${attempt}/${1 + effectiveMaxRetries} category=${cls.failureCategory} reason=${cls.reason} duration_ms=${durationMs} wait_ms=${retryDelayMs}`);
+        if (retryDelayMs > 0) await sleep(retryDelayMs);
+        continue;
+      }
+      emit(`[DEVTOOLS_SESSION_FAILED] label=${label} attempt=${attempt}/${1 + effectiveMaxRetries} category=${cls.failureCategory} retry_allowed=false reason=${cls.reason} duration_ms=${durationMs}`);
+      return {
+        ok: false,
+        label,
+        attempts,
+        retried: attempt > 1,
+        retryCount: attempt - 1,
+        retryReason: attempt > 1 ? attempts[0].reason : null,
+        failureCategory: cls.failureCategory,
+        reason: cls.reason,
+        result,
+      };
+    } catch (err) {
+      const durationMs = Date.now() - t0;
+      const category = (err && err.failureCategory) || 'verification_failure';
+      const reason = (err && err.failureReason) || (err && err.message ? String(err.message).split(/\r?\n/)[0].slice(0, 180) : String(err));
+      attempts.push({ attempt, status: 'failed', durationMs, failureCategory: category, reason });
+      const canRetry = category === 'environment_timeout' && attempt <= effectiveMaxRetries;
+      if (canRetry) {
+        emit(`[DEVTOOLS_ENV_TIMEOUT_RETRY] label=${label} attempt=${attempt}/${1 + effectiveMaxRetries} category=${category} reason=${reason} duration_ms=${durationMs} wait_ms=${retryDelayMs}`);
+        if (retryDelayMs > 0) await sleep(retryDelayMs);
+        continue;
+      }
+      emit(`[DEVTOOLS_SESSION_FAILED] label=${label} attempt=${attempt}/${1 + effectiveMaxRetries} category=${category} retry_allowed=false reason=${reason} duration_ms=${durationMs}`);
+      return {
+        ok: false,
+        label,
+        attempts,
+        retried: attempt > 1,
+        retryCount: attempt - 1,
+        retryReason: attempt > 1 ? attempts[0].reason : null,
+        failureCategory: category,
+        reason,
+        error: err,
+      };
+    }
+  }
 }
 
 function detectConnectedDevices() {
@@ -3142,14 +3500,17 @@ function verifyWeChatRuntimeLog({
       : (lifecycleEvidence && typeof lifecycleEvidence.source === 'string'
         ? lifecycleEvidence.source
         : (targetEnvironment !== 'wechat-devtools' ? 'manual-lifecycle' : null));
+    const isManualLifecycle = !isEventInjectionLog && claimedLifecycleSource === 'manual-lifecycle';
+    const defaultMinCycles = (isEventInjectionLog || (isManualLifecycle && targetEnvironment !== 'wechat-devtools')) ? 3 : 1;
     const requiredCycles = isEventInjectionLog
       ? Math.max(1, Number((wrapperOpts && wrapperOpts.probeCycles) || (lifecycleEvidence && lifecycleEvidence.minCycles) || 3))
-      : Math.max(1, Number((lifecycleEvidence && lifecycleEvidence.minCycles) || 1));
+      : Math.max(defaultMinCycles, Number((lifecycleEvidence && lifecycleEvidence.minCycles) || defaultMinCycles));
     resumeChainResult = verifyBackgroundResumeChain(lines, {
       minCycles: requiredCycles,
       requireContinuedFrames: batchProbe,
       requireHoldTouchCancelOnHide: isEventInjectionLog || Boolean(lifecycleEvidence && lifecycleEvidence.requireHoldTouchCancelOnHide),
       requirePostResumeTouch: isEventInjectionLog || Boolean(lifecycleEvidence ? lifecycleEvidence.requirePostResumeTouch !== false : true),
+      allowUntouchedExtraCycles: isManualLifecycle,
       expectedSource: claimedLifecycleSource,
       disallowSimulatedSources: targetEnvironment !== 'wechat-devtools',
     });
@@ -3301,6 +3662,48 @@ function verifyWeChatRuntimeLog({
       }
       // R7: Record operator "not heard" cleanly as failed while evaluating boot, touch, resume, and host audio API independently!
       audibleHumanConfirmationStatus = 'failed';
+    }
+  }
+
+  // STAGE1-013 Manual Acceptance Panel Export validation (strict session, timeline, and operator decision gates).
+  const isManualAcceptancePanel = meta.kind === 'manual-acceptance-panel-export' || parsedAudio.panelReadyMarkers.length > 0;
+  assert(
+    parsedAudio.panelReadyMarkers.length <= 1,
+    `Cross-session log splicing detected: found ${parsedAudio.panelReadyMarkers.length} GODOTCSX_ACCEPTANCE_PANEL_READY markers`
+  );
+  if (isManualAcceptancePanel) {
+    assert(
+      !isDiagnosticLog && !isEventInjectionLog && !isAudioProbeLog,
+      'Rejected manual acceptance panel export contaminated with diagnostic/event-injection markers'
+    );
+    if (parsedAudio.operatorAudibleEvents.length > 0) {
+      const lastAud = parsedAudio.operatorAudibleEvents[parsedAudio.operatorAudibleEvents.length - 1];
+      if (verifiedPackageIdentity && lastAud.session) {
+        assert(
+          lastAud.session === verifiedPackageIdentity.sessionId || lastAud.session === meta.runId,
+          `GODOTCSX_OPERATOR_AUDIBLE session '${lastAud.session}' mismatches runtime session '${verifiedPackageIdentity.sessionId}'`
+        );
+      }
+      assert(
+        humanConf && typeof humanConf.heardAudio === 'boolean' && humanConf.operatorConfirmed === true,
+        'Log contains GODOTCSX_OPERATOR_AUDIBLE but audibleConfirmation metadata is missing or unconfirmed'
+      );
+      const expectedHeard = lastAud.heard === 'yes';
+      assert.equal(
+        humanConf.heardAudio,
+        expectedHeard,
+        `Contradiction between GODOTCSX_OPERATOR_AUDIBLE (heard=${lastAud.heard}) and audibleConfirmation.heardAudio (${humanConf.heardAudio})`
+      );
+    }
+    if (targetEnvironment === 'android-device') {
+      assert(
+        humanConf && humanConf.operatorConfirmed === true && typeof humanConf.heardAudio === 'boolean',
+        'Manual acceptance panel export missing explicit operator audible conclusion ([听到了]/[没听到]) cannot enter android-device slot'
+      );
+      assert(
+        parsedAudio.operatorAudibleEvents.length >= 1,
+        'Manual acceptance panel export for android-device must contain a matching GODOTCSX_OPERATOR_AUDIBLE marker from the on-screen button'
+      );
     }
   }
 
@@ -3739,20 +4142,38 @@ function verifyTouchSceneChain(lines, {
     );
   }
 
-  assert.equal(
-    godotInputs.length,
-    hostTouches.length,
-    `Touch event count mismatch between host (${hostTouches.length}) and Godot input (${godotInputs.length}) — dropped or duplicate trigger detected`
+  // R2: Godot 4.6.2 enables Input.use_accumulated_input by default, which coalesces consecutive
+  // same-index screen_drag (move) events within a single frame. Godot -> C# -> HUD MUST still be
+  // strictly 1:1, and start/end/cancel MUST remain strictly 1:1 across all four layers.
+  assert(
+    godotInputs.length > 0 && godotInputs.length <= hostTouches.length,
+    `Invalid Godot input count (${godotInputs.length}) for host touch count (${hostTouches.length})`
   );
   assert.equal(
     csharpTouches.length,
-    hostTouches.length,
-    `Touch event count mismatch between host (${hostTouches.length}) and C# MyCSharpNode (${csharpTouches.length}) — dropped or duplicate trigger detected`
+    godotInputs.length,
+    `Touch event count mismatch between Godot input (${godotInputs.length}) and C# MyCSharpNode (${csharpTouches.length}) — dropped or duplicate trigger detected`
   );
   assert.equal(
     hudFeedbacks.length,
-    hostTouches.length,
-    `Touch event count mismatch between host (${hostTouches.length}) and C# HudPanelNode (${hudFeedbacks.length}) — dropped or duplicate trigger detected`
+    godotInputs.length,
+    `Touch event count mismatch between Godot input (${godotInputs.length}) and C# HudPanelNode (${hudFeedbacks.length}) — dropped or duplicate trigger detected`
+  );
+
+  const hostStartCount = hostTouches.filter(t => t.phase === 'start').length;
+  const hostEndCount = hostTouches.filter(t => t.phase === 'end').length;
+  const hostCancelCount = hostTouches.filter(t => t.phase === 'cancel').length;
+  const godotStartCount = godotInputs.filter(g => g.type === 'screen_touch' && g.pressed === true).length;
+  const godotReleaseCount = godotInputs.filter(g => g.type === 'screen_touch' && g.pressed === false).length;
+  assert.equal(
+    godotStartCount,
+    hostStartCount,
+    `Non-move start count mismatch between host (${hostStartCount}) and Godot (${godotStartCount})`
+  );
+  assert.equal(
+    godotReleaseCount,
+    hostEndCount + hostCancelCount,
+    `Non-move end/cancel count mismatch between host (${hostEndCount + hostCancelCount}) and Godot (${godotReleaseCount})`
   );
 
   const playerInstanceId = csharpTouches[0].instance;
@@ -3767,24 +4188,65 @@ function verifyTouchSceneChain(lines, {
   let sawBatchedStart = false;
   let sawBatchedCancel = false;
   let cancelDistinguishedInManaged = false;
+  let coalescedDragGroupCount = 0;
+  let coalescedHostMoveCount = 0;
   let prevPrimary = -1;
   let prevActive = 0;
   const activeTouchLastCanvas = new Map();
 
-  for (let i = 0; i < hostTouches.length; i++) {
-    const h = hostTouches[i];
+  let hIdx = 0;
+  for (let i = 0; i < godotInputs.length; i++) {
+    assert(hIdx < hostTouches.length, `Godot input #${i} has no remaining host touch event (host exhausted at ${hIdx}/${hostTouches.length})`);
+    const firstH = hostTouches[hIdx];
     const g = godotInputs[i];
     const c = csharpTouches[i];
     const u = hudFeedbacks[i];
 
-    assert(h.lineIndex < g.lineIndex && g.lineIndex < c.lineIndex && c.lineIndex < u.lineIndex,
-      `Out-of-order touch pipeline at seq=${h.seq}: host@${h.lineIndex} godot@${g.lineIndex} csharp@${c.lineIndex} hud@${u.lineIndex}`);
+    let groupEnd = hIdx;
+    if (firstH.phase === 'move') {
+      assert.equal(g.type, 'screen_drag', `seq=${firstH.seq} move must reach Godot as screen_drag (got ${g.type})`);
+      assert.equal(g.index, firstH.id, `Touch identifier mismatch at seq=${firstH.seq}: host id=${firstH.id}, godot index=${g.index}`);
+      let maxEnd = hIdx;
+      while (maxEnd + 1 < hostTouches.length) {
+        const nextH = hostTouches[maxEnd + 1];
+        if (nextH.phase !== 'move' || nextH.id !== firstH.id) break;
+        if (nextH.lineIndex >= g.lineIndex) break;
+        maxEnd++;
+      }
+      // If consecutive Godot drags exist for the same touch ID (e.g., queued frames), match the
+      // earliest move whose position equals g.pos while leaving moves for the next drag.
+      const nextG = godotInputs[i + 1];
+      if (maxEnd > hIdx && nextG && nextG.type === 'screen_drag' && nextG.index === firstH.id && g.pos) {
+        let matchedSplit = -1;
+        for (let k = hIdx; k < maxEnd; k++) {
+          const cand = hostTouches[k];
+          if (Math.abs(g.pos[0] - cand.canvas[0]) <= 1.5 && Math.abs(g.pos[1] - cand.canvas[1]) <= 1.5) {
+            matchedSplit = k;
+            break;
+          }
+        }
+        groupEnd = matchedSplit >= 0 ? matchedSplit : maxEnd;
+      } else {
+        groupEnd = maxEnd;
+      }
+      if (groupEnd > hIdx) {
+        coalescedDragGroupCount++;
+        coalescedHostMoveCount += (groupEnd - hIdx);
+      }
+    }
+
+    const group = hostTouches.slice(hIdx, groupEnd + 1);
+    const h = group[group.length - 1];
+    hIdx = groupEnd + 1;
+
+    assert(firstH.lineIndex < g.lineIndex && h.lineIndex < g.lineIndex && g.lineIndex < c.lineIndex && c.lineIndex < u.lineIndex,
+      `Out-of-order touch pipeline at seq=${h.seq}: host@${firstH.lineIndex}..${h.lineIndex} godot@${g.lineIndex} csharp@${c.lineIndex} hud@${u.lineIndex}`);
     assert.equal(g.index, h.id, `Touch identifier mismatch at seq=${h.seq}: host id=${h.id}, godot index=${g.index}`);
     assert.equal(c.index, h.id, `Touch identifier mismatch at seq=${h.seq}: host id=${h.id}, csharp index=${c.index}`);
     assert.equal(c.instance, playerInstanceId, `Unexpected MyCSharpNode re-instantiation during touch sequence (expected instance=${playerInstanceId}, got ${c.instance})`);
     assert.equal(u.instance, hudInstanceId, `Unexpected HudPanelNode re-instantiation during touch sequence (expected instance=${hudInstanceId}, got ${u.instance})`);
 
-    // Coordinate scaling correlation between host canvas coords and Godot InputEvent coords.
+    // Coordinate correlation: for coalesced move groups, Godot drag pos MUST match the LAST host move in the group.
     assert(g.pos && Math.abs(g.pos[0] - h.canvas[0]) <= 1.5 && Math.abs(g.pos[1] - h.canvas[1]) <= 1.5,
       `Coordinate scaling mismatch at seq=${h.seq}: host canvas=${h.canvas} vs godot pos=${g.pos}`);
     assert.equal(c.active, h.active, `Active touch count mismatch at seq=${h.seq}: host=${h.active}, csharp=${c.active}`);
@@ -3837,12 +4299,13 @@ function verifyTouchSceneChain(lines, {
       assert.equal(c.starts, prevStarts, `Touch move must not double-trigger start count at seq=${h.seq}`);
       const prevCanvas = activeTouchLastCanvas.get(h.id);
       if (requireBatchedProbe) assert(c.touchDelta && prevCanvas, `Missing per-touch displacement or prior position at seq=${h.seq}`);
+      // Validate cumulative displacement using C# touch_delta (NOT Godot rel, which indexes changedTouches on web).
       if (c.touchDelta && prevCanvas) {
         const expectedDx = h.canvas[0] - prevCanvas[0];
         const expectedDy = h.canvas[1] - prevCanvas[1];
         assert(
           Math.abs(c.touchDelta[0] - expectedDx) <= 1.5 && Math.abs(c.touchDelta[1] - expectedDy) <= 1.5,
-          `Per-touch displacement mismatch at seq=${h.seq} id=${h.id}: touch_delta=${c.touchDelta} vs expected=[${expectedDx},${expectedDy}]`
+          `Per-touch displacement mismatch at seq=${h.seq} id=${h.id}: touch_delta=${c.touchDelta} vs expected=[${expectedDx},${expectedDy}] (cumulative groupSize=${group.length})`
         );
       }
       if (h.id === h.primary) {
@@ -3881,13 +4344,21 @@ function verifyTouchSceneChain(lines, {
       }
     }
 
-    if (h.active >= 2) sawMultiTouch = true;
-    if (prevActive >= 2 && h.active >= 1 && prevPrimary >= 0 && h.primary >= 0 && h.primary !== prevPrimary && c.primary === h.primary) {
-      sawPrimarySwitch = true;
+    for (const gh of group) {
+      if (gh.active >= 2) sawMultiTouch = true;
+      if (prevActive >= 2 && gh.active >= 1 && prevPrimary >= 0 && gh.primary >= 0 && gh.primary !== prevPrimary && c.primary === gh.primary) {
+        sawPrimarySwitch = true;
+      }
+      prevPrimary = gh.primary;
+      prevActive = gh.active;
     }
-    prevPrimary = h.primary;
-    prevActive = h.active;
   }
+
+  assert.equal(
+    hIdx,
+    hostTouches.length,
+    `Unmatched trailing host touch events (${hostTouches.length - hIdx} dropped before Godot input)`
+  );
 
   const phasesSeen = new Set(hostTouches.map(t => t.phase));
   if (requireAllPhases) {
@@ -3914,6 +4385,9 @@ function verifyTouchSceneChain(lines, {
     dominantSource: sources.length === 1 ? sources[0] : sources.join(','),
     sources,
     eventCount: hostTouches.length,
+    godotEventCount: godotInputs.length,
+    coalescedDragGroupCount,
+    coalescedHostMoveCount,
     phasesSeen: [...phasesSeen].sort(),
     sawMultiTouch,
     sawPrimarySwitch,
@@ -3935,6 +4409,7 @@ function verifyBackgroundResumeChain(lines, {
   requireContinuedFrames = false,
   requireHoldTouchCancelOnHide = true,
   requirePostResumeTouch = true,
+  allowUntouchedExtraCycles = false,
   expectedSource = null,
   disallowSimulatedSources = false,
 } = {}) {
@@ -3984,6 +4459,8 @@ function verifyBackgroundResumeChain(lines, {
   const instanceIds = {};
   const lastKnownFrameByScript = {};
   let holdTouchCancelCount = 0;
+  let qualifiedPostResumeTouchCycles = 0;
+  let passThroughNoTouchCycles = 0;
   const cyclesSummary = [];
 
   for (let c = 1; c <= hides.length; c++) {
@@ -4076,21 +4553,42 @@ function verifyBackgroundResumeChain(lines, {
     }
 
     const postTouches = csharpTouches.filter(t => t.lineIndex > showEvt.lineIndex && t.lineIndex < nextHideIdx);
+    const firstPostStart = postTouches.find(t => t.phase === 'start');
+    const lastPostEnd = [...postTouches].reverse().find(t => t.phase === 'end');
+    const hasCompletedPostResumeTouch = Boolean(
+      firstPostStart && lastPostEnd && firstPostStart.lineIndex < lastPostEnd.lineIndex && postTouches[postTouches.length - 1].active === 0
+    );
+    let postResumeTouchStatus = 'not_required';
     if (requirePostResumeTouch) {
-      const firstPostStart = postTouches.find(t => t.phase === 'start');
-      const lastPostEnd = [...postTouches].reverse().find(t => t.phase === 'end');
-      assert(
-        firstPostStart && lastPostEnd && firstPostStart.lineIndex < lastPostEnd.lineIndex && postTouches[postTouches.length - 1].active === 0,
-        `Cycle ${c}: missing completed post-resume touch interaction (start -> end -> active=0)`
-      );
+      if (hasCompletedPostResumeTouch) {
+        qualifiedPostResumeTouchCycles++;
+        postResumeTouchStatus = 'qualified';
+      } else if (allowUntouchedExtraCycles) {
+        passThroughNoTouchCycles++;
+        postResumeTouchStatus = 'passed_without_touch';
+      } else {
+        assert.fail(`Cycle ${c}: missing completed post-resume touch interaction (start -> end -> active=0)`);
+      }
+    } else if (hasCompletedPostResumeTouch) {
+      qualifiedPostResumeTouchCycles++;
+      postResumeTouchStatus = 'qualified';
     }
 
     cyclesSummary.push({
       cycle: c,
       canceledTouchesOnHide: hideEvt.canceledTouches,
       postResumeTouchEvents: postTouches.length,
+      hasCompletedPostResumeTouch,
+      postResumeTouchStatus,
       scripts: cycleFrames,
     });
+  }
+
+  if (requirePostResumeTouch && allowUntouchedExtraCycles) {
+    assert(
+      qualifiedPostResumeTouchCycles >= minCycles,
+      `Expected at least ${minCycles} resume cycles with completed post-resume canvas touch (start -> end -> active=0), got ${qualifiedPostResumeTouchCycles} qualified (${passThroughNoTouchCycles} pass-through without canvas touch)`
+    );
   }
 
   if (requireHoldTouchCancelOnHide) {
@@ -4102,6 +4600,9 @@ function verifyBackgroundResumeChain(lines, {
     dominantSource: sources.length === 1 ? sources[0] : sources.join(','),
     sources,
     completedCycles: hides.length,
+    qualifiedPostResumeTouchCycles,
+    passThroughNoTouchCycles,
+    allowUntouchedExtraCycles: Boolean(allowUntouchedExtraCycles),
     holdTouchCancelCount,
     instanceIds,
     cycles: cyclesSummary,
@@ -4181,6 +4682,8 @@ function parseAudioTimeline(lines) {
   let audioCapabilities = null;
   let audioDriver = null;
   const packageIdentities = [];
+  const panelReadyMarkers = [];
+  const operatorAudibleEvents = [];
   const csharpAudioEvents = [];
   const hostAudioEvents = [];
   let audioProbeMarker = null;
@@ -4193,6 +4696,17 @@ function parseAudioTimeline(lines) {
       let parsed = null;
       try { parsed = JSON.parse(raw); } catch {}
       packageIdentities.push({ lineIndex: i, identity: parsed, raw });
+    } else if (line.includes('GODOTCSX_ACCEPTANCE_PANEL_READY ')) {
+      panelReadyMarkers.push({ lineIndex: i, kv: parseKvTokens(line.slice(line.indexOf('GODOTCSX_ACCEPTANCE_PANEL_READY '))) });
+    } else if (line.includes('GODOTCSX_OPERATOR_AUDIBLE ')) {
+      const kv = parseKvTokens(line.slice(line.indexOf('GODOTCSX_OPERATOR_AUDIBLE ')));
+      operatorAudibleEvents.push({
+        lineIndex: i,
+        session: kv.session || null,
+        heard: kv.heard || null,
+        operatorConfirmed: kv.operator_confirmed === 'true',
+        ts: kv.ts || null,
+      });
     } else if (line.includes('GODOTCSX_AUDIO_CAPABILITIES=')) {
       const raw = line.slice(line.indexOf('GODOTCSX_AUDIO_CAPABILITIES=') + 'GODOTCSX_AUDIO_CAPABILITIES='.length);
       try { audioCapabilities = JSON.parse(raw); } catch {}
@@ -4256,6 +4770,8 @@ function parseAudioTimeline(lines) {
     audioCapabilities,
     audioDriver,
     packageIdentities,
+    panelReadyMarkers,
+    operatorAudibleEvents,
     csharpAudioEvents,
     hostAudioEvents,
     audioProbeMarker,
@@ -4990,6 +5506,250 @@ function scrubStagedAppId(stagedDir, { restoreUrlCheck = true, targetUrlCheck = 
   };
 }
 
+// R1 + R5 #4: Extract, validate, reassemble (arbitrary order + noisy WeChat chat text), inflate, and
+// decode chunked compressed acceptance panel exports back into a standard manual-acceptance-panel-export envelope.
+// - Byte-identical duplicate chunks are deduplicated and counted; conflicting duplicates for the same part are rejected.
+// - Multiple export groups (distinct SHA-256) in one file are grouped separately; if one or more groups are complete,
+//   the complete group with the newest capturedAt is selected and all other groups are recorded in transferInfo.
+// - If no group is complete, the import is rejected with missing parts listed per group.
+function decodeAcceptancePanelChunkedText(rawText) {
+  const text = String(rawText ?? '');
+  const markerCount = (text.match(/<<<GODOTCSX_ACCEPTANCE_CHUNK\b/g) || []).length;
+  assert(markerCount > 0, 'No GODOTCSX_ACCEPTANCE_CHUNK markers found in text');
+
+  const blockRe = /<<<GODOTCSX_ACCEPTANCE_CHUNK\s+v=(\d+)\s+session=([^\s>]+)\s+part=(\d+)\/(\d+)\s+sha256=([0-9a-f]{64})\s+encoding=([a-z0-9_-]+)>>>([\s\S]*?)<<<END_GODOTCSX_ACCEPTANCE_CHUNK\s+part=(\d+)\/(\d+)\s+sha256=([0-9a-f]{64})>>>/gi;
+  const groups = new Map();
+  let matchedCount = 0;
+  let totalDuplicateChunksIgnored = 0;
+  let m;
+
+  while ((m = blockRe.exec(text)) !== null) {
+    matchedCount++;
+    const fullBlock = m[0];
+    const version = Number(m[1]);
+    const session = m[2];
+    const partNum = Number(m[3]);
+    const totalNum = Number(m[4]);
+    const sha = m[5].toLowerCase();
+    const encoding = m[6].toLowerCase();
+    const payloadRaw = m[7];
+    const endPartNum = Number(m[8]);
+    const endTotalNum = Number(m[9]);
+    const endSha = m[10].toLowerCase();
+
+    assert.equal(version, 1, `Unsupported acceptance chunk format version: ${version}`);
+    assert.equal(encoding, 'zlib-b64', `Unsupported acceptance chunk encoding: ${encoding}`);
+    assert.equal(partNum, endPartNum, `Chunk header part ${partNum}/${totalNum} disagrees with footer part ${endPartNum}/${endTotalNum}`);
+    assert.equal(totalNum, endTotalNum, `Chunk header total ${totalNum} disagrees with footer total ${endTotalNum}`);
+    assert.equal(sha, endSha, `Chunk ${partNum}/${totalNum} header sha256 disagrees with footer sha256`);
+    assert(Number.isInteger(totalNum) && totalNum >= 1 && totalNum <= 256, `Invalid chunk total count: ${totalNum}`);
+    assert(Number.isInteger(partNum) && partNum >= 1 && partNum <= totalNum, `Out-of-range chunk part ${partNum}/${totalNum}`);
+
+    const cleanedB64 = payloadRaw.replace(/\s+/g, '');
+    assert(cleanedB64.length > 0 && /^[A-Za-z0-9+/=]+$/.test(cleanedB64), `Corrupted base64 payload in chunk ${partNum}/${totalNum}`);
+
+    let group = groups.get(sha);
+    if (!group) {
+      group = {
+        sha,
+        session,
+        totalNum,
+        encoding,
+        parts: new Map(),
+        maxChunkChars: 0,
+        duplicateChunksIgnored: 0,
+        firstSeenOrder: matchedCount,
+        lastSeenOrder: matchedCount,
+        complete: false,
+        missingParts: [],
+        envelope: null,
+        capturedAt: null,
+        capturedAtMs: -Infinity,
+        base64Chars: 0,
+        compressedBytes: 0,
+        uncompressedBytes: 0,
+      };
+      groups.set(sha, group);
+    } else {
+      assert.equal(session, group.session, `Mixed sessions within chunk group sha256=${sha.slice(0, 12)}: '${session}' != '${group.session}'`);
+      assert.equal(totalNum, group.totalNum, `Inconsistent chunk total within chunk group sha256=${sha.slice(0, 12)}: ${totalNum} != ${group.totalNum}`);
+      assert.equal(encoding, group.encoding, `Inconsistent encoding within chunk group sha256=${sha.slice(0, 12)}: '${encoding}' != '${group.encoding}'`);
+      group.lastSeenOrder = matchedCount;
+    }
+
+    if (fullBlock.length > group.maxChunkChars) group.maxChunkChars = fullBlock.length;
+
+    if (group.parts.has(partNum)) {
+      const existingB64 = group.parts.get(partNum);
+      assert.equal(
+        cleanedB64,
+        existingB64,
+        `Conflicting duplicate acceptance chunk part ${partNum}/${totalNum} for sha256=${sha.slice(0, 12)}`
+      );
+      group.duplicateChunksIgnored++;
+      totalDuplicateChunksIgnored++;
+      continue;
+    }
+    group.parts.set(partNum, cleanedB64);
+  }
+
+  assert.equal(
+    matchedCount,
+    markerCount,
+    `Incomplete or truncated acceptance chunk detected (found ${markerCount} chunk start markers but only ${matchedCount} complete blocks)`
+  );
+
+  const completeGroups = [];
+  const allGroups = Array.from(groups.values());
+  for (const group of allGroups) {
+    const missing = [];
+    for (let p = 1; p <= group.totalNum; p++) {
+      if (!group.parts.has(p)) missing.push(`${p}/${group.totalNum}`);
+    }
+    group.missingParts = missing;
+    if (missing.length > 0) {
+      group.complete = false;
+      continue;
+    }
+
+    const orderedB64 = [];
+    for (let p = 1; p <= group.totalNum; p++) orderedB64.push(group.parts.get(p));
+    const combinedB64 = orderedB64.join('');
+    assert(combinedB64.length % 4 === 0, `Reassembled base64 length (${combinedB64.length}) is not a multiple of 4 for sha256=${group.sha.slice(0, 12)}`);
+    const compressedBuf = Buffer.from(combinedB64, 'base64');
+    let inflatedBuf;
+    try {
+      inflatedBuf = zlib.inflateSync(compressedBuf, { maxOutputLength: 16 * 1024 * 1024 });
+    } catch (err) {
+      assert.fail(`Failed to inflate reassembled acceptance chunks (sha256=${group.sha.slice(0, 12)}): ${err && err.message ? err.message : String(err)}`);
+    }
+
+    const actualSha = crypto.createHash('sha256').update(inflatedBuf).digest('hex');
+    assert.equal(
+      actualSha,
+      group.sha,
+      `Reassembled acceptance payload SHA-256 mismatch: computed ${actualSha} != declared ${group.sha}`
+    );
+
+    let compact;
+    try {
+      compact = JSON.parse(inflatedBuf.toString('utf8'));
+    } catch (err) {
+      assert.fail(`Reassembled acceptance payload is not valid JSON: ${err && err.message ? err.message : String(err)}`);
+    }
+    assert(compact && typeof compact === 'object' && !Array.isArray(compact), 'Reassembled acceptance payload must be an object');
+    assert.equal(compact.kind, 'manual-acceptance-panel-export-compact', `Unexpected compact export kind: ${compact.kind}`);
+    assert(Array.isArray(compact.r) && Array.isArray(compact.lv), 'Compact acceptance export missing delta-encoded records table');
+
+    const records = [];
+    const lines = [];
+    let curT = typeof compact.t0 === 'number' ? compact.t0 : 0;
+    let curM = typeof compact.m0 === 'number' ? compact.m0 : 0;
+    for (let i = 0; i < compact.r.length; i++) {
+      const row = compact.r[i];
+      assert(Array.isArray(row) && row.length >= 4, `Malformed compact record row #${i}`);
+      const level = String(compact.lv[row[0]] || 'log');
+      curT += Number(row[1]) || 0;
+      curM = Number((curM + (Number(row[2]) || 0)).toFixed(3));
+      const recText = String(row[3] ?? '');
+      records.push({ level, text: recText, t: curT, tMono: curM });
+      lines.push(recText);
+    }
+    assert.equal(records.length, Number(compact.recordCount ?? records.length), 'Compact acceptance recordCount disagrees with decoded rows');
+
+    const envelope = {
+      schema: compact.schema || 3,
+      kind: 'manual-acceptance-panel-export',
+      targetEnvironment: compact.targetEnvironment,
+      runId: compact.runId,
+      capturedAt: compact.capturedAt,
+      sourcePackageFingerprint: compact.sourcePackageFingerprint,
+      runtimePayloadFingerprint: compact.runtimePayloadFingerprint,
+      wasmDecompressedSha256: compact.wasmDecompressedSha256,
+      pckSha256: compact.pckSha256,
+      variant: compact.variant,
+      moduleProfile: compact.moduleProfile,
+      platform: compact.platform,
+      baseLibVersion: compact.baseLibVersion,
+      devtoolsVersion: compact.devtoolsVersion,
+      deviceInfo: compact.deviceInfo,
+      firstFrameMs: compact.firstFrameMs,
+      queueFreeMs: compact.queueFreeMs,
+      clockInfo: compact.clockInfo || null,
+      hookStatus: compact.hookStatus || null,
+      naclSelfTest: compact.naclSelfTest || null,
+      audioEvidence: compact.audioEvidence,
+      audibleConfirmation: compact.audibleConfirmation,
+      touchEvidence: compact.touchEvidence,
+      lifecycleEvidence: compact.lifecycleEvidence,
+      startupEvidence: compact.startupEvidence,
+      panelChecklist: compact.panelChecklist,
+      recordCount: records.length,
+      records,
+      lines,
+    };
+
+    const parsedCapMs = envelope.capturedAt ? Date.parse(envelope.capturedAt) : NaN;
+    group.complete = true;
+    group.envelope = envelope;
+    group.capturedAt = envelope.capturedAt || null;
+    group.capturedAtMs = Number.isFinite(parsedCapMs) ? parsedCapMs : -Infinity;
+    group.base64Chars = combinedB64.length;
+    group.compressedBytes = compressedBuf.length;
+    group.uncompressedBytes = inflatedBuf.length;
+    completeGroups.push(group);
+  }
+
+  if (completeGroups.length === 0) {
+    const details = allGroups.map(
+      g => `[session=${g.session} sha256=${g.sha.slice(0, 12)} have=${g.parts.size}/${g.totalNum} missing=${g.missingParts.join(',')}]`
+    ).join('; ');
+    assert.fail(`No complete acceptance chunk export group found (${allGroups.length} incomplete group(s)): ${details}`);
+  }
+
+  completeGroups.sort((a, b) => {
+    if (b.capturedAtMs !== a.capturedAtMs) return b.capturedAtMs - a.capturedAtMs;
+    const recDiff = (b.envelope.recordCount || 0) - (a.envelope.recordCount || 0);
+    if (recDiff !== 0) return recDiff;
+    return b.lastSeenOrder - a.lastSeenOrder;
+  });
+
+  const selected = completeGroups[0];
+  const ignoredExportGroups = allGroups
+    .filter(g => g !== selected)
+    .map(g => ({
+      session: g.session,
+      fullSha256: g.sha,
+      totalChunks: g.totalNum,
+      receivedChunks: g.parts.size,
+      complete: g.complete,
+      capturedAt: g.capturedAt,
+      duplicateChunksIgnored: g.duplicateChunksIgnored,
+      missingParts: g.missingParts,
+      reason: g.complete ? 'superseded_by_newer_capturedAt' : 'incomplete_group_ignored',
+    }));
+
+  return {
+    envelope: selected.envelope,
+    transferInfo: {
+      session: selected.session,
+      encoding: selected.encoding,
+      totalChunks: selected.totalNum,
+      maxChunkChars: selected.maxChunkChars,
+      base64Chars: selected.base64Chars,
+      compressedBytes: selected.compressedBytes,
+      uncompressedBytes: selected.uncompressedBytes,
+      fullSha256: selected.sha,
+      capturedAt: selected.capturedAt,
+      duplicateChunksIgnored: selected.duplicateChunksIgnored,
+      totalDuplicateChunksIgnored,
+      totalExportGroupsFound: allGroups.length,
+      completeExportGroupsFound: completeGroups.length,
+      ignoredExportGroups,
+    },
+  };
+}
+
 module.exports = {
   REPO_ROOT,
   DEFAULT_BUDGETS_MB,
@@ -5016,10 +5776,18 @@ module.exports = {
   scrubStagedAppId,
   detectWeChatDevTools,
   runDevToolsCli,
+  isTcpPortListening,
+  waitForTcpPortClosed,
+  sleepSync,
+  closeDevToolsProjectAndWaitIdle,
+  closeDevToolsProjectAndWaitIdleSync,
+  classifyDevToolsCaptureOutcome,
+  runWithSingleEnvironmentTimeoutRetry,
   detectConnectedDevices,
   parseTouchAndLifecycleTimeline,
   parseAudioTimeline,
   parseDataPatchLog,
+  decodeAcceptancePanelChunkedText,
   verifyTouchSceneChain,
   verifyBackgroundResumeChain,
   verifyHostAudioChain,

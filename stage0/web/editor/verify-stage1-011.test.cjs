@@ -87,7 +87,7 @@ function createFixturePackage(pkgOptions = {}) {
   fs.writeFileSync(path.join(webDir, 'godot.js'), wrapped, 'utf8');
 
   const buildManifest = {
-    createdAt: '2026-12-24T00:00:00.000Z',
+    createdAt: new Date(Date.now() - 10 * 60 * 1000).toISOString(),
     outputRoot: runDir,
     route: 'net10',
     variant: 'aot-strip',
@@ -116,7 +116,7 @@ function buildCompleteStage1011Lines({
   runtimeSessionId = null,
   platform = 'android',
   sdkVersion = '3.18.1',
-  bootedAt = '2026-12-24T11:59:50.000Z',
+  bootedAt = null,
   includePackageIdentity = true,
   source = 'wx-platform',
   includeDiagHeader = false,
@@ -128,6 +128,7 @@ function buildCompleteStage1011Lines({
   syncCbPlay = false,
   audioDriver = 'Dummy',
 } = {}) {
+  const effectiveBootedAt = bootedAt || new Date(((preflight && preflight.packageGeneratedAt && Number.isFinite(Date.parse(preflight.packageGeneratedAt))) ? Date.parse(preflight.packageGeneratedAt) : Date.now()) + 5_000).toISOString();
   const lines = [];
   if (includeDiagHeader) {
     lines.push(`GODOTCSX_DIAG_HOOK_READY session=${session} flushMode=coalesced startupMode=sequential interactiveProbe=true audioProbe=${includeAudioProbeMarker} probeCycles=3 wrapperVersion=5`);
@@ -165,7 +166,7 @@ function buildCompleteStage1011Lines({
       packageGeneratedAt: preflight.packageGeneratedAt,
       platform,
       sdkVersion,
-      bootedAt,
+      bootedAt: effectiveBootedAt,
     })}`);
   }
 
@@ -542,7 +543,7 @@ test('STAGE1-011 zero-edit evidence importer preserves raw .txt unchanged, grade
   const fix2 = createFixturePackage({ noAudioCue: true }); // distinct packageFingerprint
   const workDir = makeTempDir('godotcsx-011-import-');
   try {
-    const capturedAt = '2026-12-24T12:00:00.000Z';
+    const capturedAt = new Date((Date.parse(fix1.preflight.packageGeneratedAt) || Date.now()) + 60_000).toISOString();
 
     // 1. Positive: Zero-edit plain-text Android raw console log + human audible confirmation
     const androidRawPath = path.join(workDir, 'android-vconsole.txt');
@@ -573,7 +574,7 @@ test('STAGE1-011 zero-edit evidence importer preserves raw .txt unchanged, grade
         heardAudio: 'yes',
         operatorConfirmed: true,
         cueDescription: 'Two distinct 440Hz->660Hz non-music test beeps heard from speaker',
-        confirmedAt: '2026-12-24T12:01:00.000Z',
+        confirmedAt: new Date(Date.parse(capturedAt) + 60_000).toISOString(),
         platformMemoryMB: 62.5,
       },
     });
@@ -1089,7 +1090,7 @@ test('STAGE1-011 R1/R2/R4/R5 review-01 ported 16 negative scenarios + positive s
   const tempDir = makeTempDir('godotcsx-011-r2-review-');
   const importerCli = path.join(REPO_ROOT, 'stage0', 'minigame', 'import-wechat-evidence.cjs');
   try {
-    const capturedAt = '2026-12-24T12:15:00.000Z';
+    const capturedAt = new Date((Date.parse(fix.preflight.packageGeneratedAt) || Date.now()) + 60_000).toISOString();
     const preflightPath = path.join(tempDir, 'preflight.json');
     fs.writeFileSync(preflightPath, JSON.stringify(fix.preflight, null, 2), 'utf8');
 
@@ -1437,7 +1438,7 @@ test('STAGE1-011 R6/R7/R8/R9 review-02 ported boundary scenarios (10 newly close
     return p;
   };
   try {
-    const capturedAt = '2026-12-24T12:30:00.000Z';
+    const capturedAt = new Date((Date.parse(fix.preflight.packageGeneratedAt) || Date.now()) + 60_000).toISOString();
     const nonEntryCount = fix.preflight.files.filter(f => f.path !== 'game.js' && f.path !== 'project.config.json').length;
     const makeDiag = (runId, wrapOpts, lines) => {
       const staged = file(`staged-${runId}`);

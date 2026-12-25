@@ -7,6 +7,7 @@ const assert = require('node:assert/strict');
 const {
   VALID_TARGET_ENVIRONMENTS,
   canonicalizePath,
+  decodeAcceptancePanelChunkedText,
   parseAudioTimeline,
   redactSensitiveText,
   verifyPreflightAgainstPackage,
@@ -312,14 +313,28 @@ function importRawWeChatEvidence({
 
   let rawInputFormat = 'plain-text';
   let packageBindingSource = 'json-envelope';
+  let chunkTransferInfo = null;
   let envelope;
 
-  if (trimmed.startsWith('{')) {
-    rawInputFormat = 'json';
-    const parsedRaw = JSON.parse(trimmed);
-    assert(parsedRaw && typeof parsedRaw === 'object' && !Array.isArray(parsedRaw), 'JSON raw evidence must be an object');
+  const isChunkedAcceptanceExport = rawText.includes('<<<GODOTCSX_ACCEPTANCE_CHUNK');
+  if (isChunkedAcceptanceExport || trimmed.startsWith('{')) {
+    let parsedRaw;
+    if (isChunkedAcceptanceExport) {
+      rawInputFormat = 'chunked-compressed';
+      packageBindingSource = 'chunked-acceptance-panel';
+      const decoded = decodeAcceptancePanelChunkedText(rawText);
+      parsedRaw = decoded.envelope;
+      chunkTransferInfo = decoded.transferInfo;
+    } else {
+      rawInputFormat = 'json';
+      parsedRaw = JSON.parse(trimmed);
+      assert(parsedRaw && typeof parsedRaw === 'object' && !Array.isArray(parsedRaw), 'JSON raw evidence must be an object');
+      if (!Array.isArray(parsedRaw.lines) && Array.isArray(parsedRaw.records)) {
+        parsedRaw = { ...parsedRaw, lines: parsedRaw.records.map(r => String(r?.text ?? r)) };
+      }
+    }
 
-    // R1: Never let CLI overrides or sidecar silently overwrite existing provenance in a JSON capture!
+    // R1: Never let CLI overrides or sidecar silently overwrite existing provenance in a JSON/chunked capture!
     assertNoConflict('targetEnvironment', parsedRaw.targetEnvironment, targetEnvironment);
     assertNoConflict('sourcePackageFingerprint', parsedRaw.sourcePackageFingerprint, overrides.packageFingerprint, { caseInsensitive: true });
     assertNoConflict('sourcePackageFingerprint', parsedRaw.sourcePackageFingerprint, sidecarMeta.sourcePackageFingerprint, { caseInsensitive: true });
@@ -547,6 +562,7 @@ function importRawWeChatEvidence({
       rawLogUnmodified: true,
       rawInputFormat,
       packageBindingSource,
+      chunkTransferInfo,
       metaSidecarFile: resolvedMetaPath ? redactSensitiveText(resolvedMetaPath) : null,
     },
     verdicts: {
@@ -694,7 +710,26 @@ function summarizeImportedEvidence({ preflight, packageDir = null, verifiedInput
     const envLines = Array.isArray(item.sourceEnvelope.lines)
       ? item.sourceEnvelope.lines.map(String)
       : (Array.isArray(item.sourceEnvelope.records) ? item.sourceEnvelope.records.map(r => String(r?.text ?? r)) : []);
-    if (item.importInfo.rawInputFormat === 'json' || diskTrimmed.startsWith('{')) {
+    if (item.importInfo.rawInputFormat === 'chunked-compressed' || diskRawText.includes('<<<GODOTCSX_ACCEPTANCE_CHUNK')) {
+      const decodedDisk = decodeAcceptancePanelChunkedText(diskRawText);
+      const diskParsed = decodedDisk.envelope;
+      const diskLines = diskParsed.lines.map(l => redactSensitiveText(String(l)));
+      assert(diskLines.length > 0, `Input #${i} rejected: decoded chunked raw file contains no lines`);
+      assert.deepEqual(
+        envLines,
+        diskLines,
+        `Input #${i} rejected: sourceEnvelope lines do not match decoded chunked raw file on disk`
+      );
+      for (const provKey of ['sourcePackageFingerprint', 'runId', 'capturedAt', 'targetEnvironment', 'kind']) {
+        if (diskParsed[provKey] !== undefined && diskParsed[provKey] !== null) {
+          assert.equal(
+            item.sourceEnvelope[provKey],
+            redactSensitiveText(String(diskParsed[provKey])),
+            `Input #${i} rejected: sourceEnvelope.${provKey} disagrees with decoded chunked raw file`
+          );
+        }
+      }
+    } else if (item.importInfo.rawInputFormat === 'json' || diskTrimmed.startsWith('{')) {
       let diskParsed;
       try { diskParsed = JSON.parse(diskTrimmed); } catch (err) {
         assert.fail(`Input #${i} rejected: original JSON raw file is unreadable: ${err.message}`);

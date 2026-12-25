@@ -163,9 +163,47 @@ class Stage0MiniGameHost {
       interruptionNoopEnd: 0,
     };
     this._lastMonotonicMs = 0;
-    this._clockSource = (typeof platform.performance?.now === "function")
-      ? "performance.now"
-      : "date.now-monotonic";
+    this._dateNowFn = (platform.Date && typeof platform.Date.now === "function")
+      ? () => platform.Date.now()
+      : () => Date.now();
+    this._perfNowFn = null;
+    if (typeof platform.performance?.now === "function") {
+      this._clockSource = "performance.now";
+      this._perfNowFn = () => platform.performance.now();
+    } else if (typeof this.api?.getPerformance === "function") {
+      try {
+        const wxPerf = this.api.getPerformance();
+        if (wxPerf && typeof wxPerf.now === "function") {
+          this._clockSource = "wx.getPerformance.now";
+          this._perfNowFn = () => wxPerf.now();
+        }
+      } catch {}
+    }
+    if (!this._perfNowFn) {
+      this._clockSource = "date.now-monotonic";
+    }
+    this._clockDivisor = 1;
+    this._clockRawUnit = "ms";
+    this._clockCalibrated = (this._clockSource === "date.now-monotonic");
+    this._clockCalibrationMethod = this._clockCalibrated ? "date.now" : "provisional-ms";
+    this._clockCalibrationLogged = false;
+    this._clockWallOrigin = this._dateNowFn();
+    this._clockPerfOrigin = null;
+    if (this._perfNowFn) {
+      try {
+        const initialRaw = this._perfNowFn();
+        if (Number.isFinite(initialRaw)) {
+          this._clockPerfOrigin = initialRaw;
+          // WeChat real-device Performance.now() can report Unix epoch microseconds (~1.7e15 vs ~1.7e12 ms).
+          if (initialRaw > 1e13) {
+            this._clockDivisor = 1000;
+            this._clockRawUnit = "us";
+            this._clockCalibrated = true;
+            this._clockCalibrationMethod = "magnitude-epoch-us";
+          }
+        }
+      } catch {}
+    }
     this.bootOriginMs = null;
     this.startupPhases = {};
     this.startupMilestonesMs = {};
@@ -178,14 +216,76 @@ class Stage0MiniGameHost {
     this._bindHostAudioInterruption();
   }
 
+  _rescaleStartupClockToUs() {
+    this._clockDivisor = 1000;
+    this._clockRawUnit = "us";
+    this._clockCalibrated = true;
+    this._clockCalibrationMethod = "wall-clock-calibrated";
+    if (this.bootOriginMs !== null) this.bootOriginMs = this.bootOriginMs / 1000;
+    this._lastMonotonicMs = this._lastMonotonicMs / 1000;
+    for (const key of Object.keys(this.startupPhases)) {
+      const p = this.startupPhases[key];
+      if (!p || typeof p !== "object") continue;
+      if (typeof p.startMs === "number") p.startMs = roundMs(p.startMs / 1000);
+      if (typeof p.endMs === "number") p.endMs = roundMs(p.endMs / 1000);
+      if (typeof p.durationMs === "number") p.durationMs = roundMs(p.durationMs / 1000);
+      if (typeof p.atMs === "number") p.atMs = roundMs(p.atMs / 1000);
+    }
+    for (const key of Object.keys(this.startupMilestonesMs)) {
+      const v = this.startupMilestonesMs[key];
+      if (typeof v === "number") this.startupMilestonesMs[key] = roundMs(v / 1000);
+    }
+  }
+
+  _maybeCalibrateClock(rawPerf) {
+    if (this._clockCalibrated || !this._perfNowFn || !Number.isFinite(rawPerf)) return;
+    if (rawPerf > 1e13) {
+      this._rescaleStartupClockToUs();
+      this._clockCalibrationMethod = "magnitude-epoch-us";
+      return;
+    }
+    if (this._clockPerfOrigin === null) {
+      this._clockPerfOrigin = rawPerf;
+      this._clockWallOrigin = this._dateNowFn();
+      return;
+    }
+    const wallDelta = this._dateNowFn() - this._clockWallOrigin;
+    const rawDelta = rawPerf - this._clockPerfOrigin;
+    if (wallDelta >= 10 && rawDelta > 0) {
+      const ratio = rawDelta / wallDelta;
+      if (ratio >= 200) {
+        this._rescaleStartupClockToUs();
+      } else if (ratio >= 0.2 && ratio <= 5) {
+        this._clockDivisor = 1;
+        this._clockRawUnit = "ms";
+        this._clockCalibrated = true;
+        this._clockCalibrationMethod = "wall-clock-calibrated";
+      }
+    }
+  }
+
+  _emitClockCalibrationOnce() {
+    if (this._clockCalibrationLogged) return;
+    this._clockCalibrationLogged = true;
+    this.log(
+      `GODOTCSX_CLOCK_CALIBRATION source=${this._clockSource} raw_unit=${this._clockRawUnit} output_unit=ms divisor=${this._clockDivisor} method=${this._clockCalibrationMethod}`
+    );
+  }
+
   monotonicNowMs() {
     let value;
-    if (this._clockSource === "performance.now" && typeof this.platform.performance?.now === "function") {
-      value = this.platform.performance.now();
+    if (this._perfNowFn) {
+      const raw = this._perfNowFn();
+      if (Number.isFinite(raw)) {
+        this._maybeCalibrateClock(raw);
+        value = raw / this._clockDivisor;
+      } else {
+        value = this._dateNowFn();
+      }
     } else {
-      value = Date.now();
+      value = this._dateNowFn();
     }
-    if (!Number.isFinite(value)) value = Date.now();
+    if (!Number.isFinite(value)) value = this._dateNowFn();
     if (value < this._lastMonotonicMs) value = this._lastMonotonicMs;
     this._lastMonotonicMs = value;
     return value;
@@ -214,12 +314,17 @@ class Stage0MiniGameHost {
     if (this.startupTimelineEmitted) return;
     if (this.startupMilestonesMs.firstFrameMs == null || this.startupMilestonesMs.queueFreeMs == null) return;
     this.startupTimelineEmitted = true;
+    this._emitClockCalibrationOnce();
     const isParallel = this.startupMode === "experimental-parallel" || this.startupMode === "optimized";
     const isLegacyToast = this.startupMode === "legacy-baseline" || this.startupMode === "baseline";
     const summary = {
       schema: 1,
       startupMode: this.startupMode,
       clockSource: this._clockSource,
+      clockRawUnit: this._clockRawUnit,
+      clockUnit: this._clockDivisor === 1000 ? "us->ms" : "ms",
+      clockDivisor: this._clockDivisor,
+      clockCalibration: this._clockCalibrationMethod,
       entropyMode: this.entropyMode || null,
       audioDriver: this.audioDriver,
       hostAudioBackend: this.audioCapabilities ? this.audioCapabilities.hostAudioBackend : null,
@@ -402,10 +507,17 @@ class Stage0MiniGameHost {
         httpAdapter: (cfg && cfg.httpAdapter) || null,
         log: msg => this.log(msg),
       });
+      const embeddedMin = (embeddedPub && Number.isInteger(embeddedPub.minPatchVersion) && embeddedPub.minPatchVersion > 0)
+        ? embeddedPub.minPatchVersion
+        : 0;
+      const cfgMin = (cfg && Number.isInteger(cfg.embeddedMinPatchVersion) && cfg.embeddedMinPatchVersion > 0)
+        ? cfg.embeddedMinPatchVersion
+        : 0;
       this.dataPatchResult = await this.dataPatchManager.prepareAtStartup({
         manifestUrl,
         publicKeyBase64,
         expectedBaseRuntimePayloadFingerprint: baseFp,
+        embeddedMinPatchVersion: Math.max(embeddedMin, cfgMin),
         timeoutMs: (cfg && cfg.timeoutMs) || 3000,
         requireLoopbackUrl: Boolean(cfg && cfg.requireLoopbackUrl),
         fallbackToBaseOnUpdateError: Boolean(cfg && cfg.fallbackToBaseOnUpdateError),
