@@ -46,6 +46,8 @@ const {
   MAX_FALLBACK_COPY_CHUNK_CHARS,
   MAX_CHUNK_CHARS,
   DEBUG_REQUIRED_BANNER,
+  CANCEL_HINT_TEXT,
+  AUDIBLE_REQUIRED_MODAL_CONTENT,
   redactExportText,
   detectEnableDebug,
   collectAllowedDeviceMetadata,
@@ -2414,6 +2416,419 @@ test('STAGE1-013 R9: vConsole single-line <=2000-char chunk print, zero self-ing
     assert.equal(impDeg.verified.status, 'passed');
     assert.equal(impDeg.sourceEnvelope.hookStatus.degraded, true);
     assert.equal(impDeg.importInfo.chunkTransferInfo.sourceContainerFormat, 'vconsole-log');
+  } finally {
+    fs.rmSync(fix.runDir, { recursive: true, force: true });
+    fs.rmSync(workDir, { recursive: true, force: true });
+  }
+});
+
+test('STAGE1-013 R10-R13: operator-statement audible import & summary, normal-mode export guard, lock-screen item #6 hint, and actionable missing-chunk vConsole error (synthetic only)', () => {
+  const kp = generateEphemeralEd25519KeyPair();
+  const fix = createFixturePackage({ dataPatchPublicKey: kp.publicKeyBase64, dataPatchMinVersion: 2 });
+  const workDir = makeTempDir('godotcsx-013-r10-13-');
+  const panelSrc = fs.readFileSync(path.join(REPO_ROOT, 'stage0', 'minigame', 'android-acceptance-panel.js'), 'utf8');
+  const fflateMod = require('../../minigame/vendor/fflate-0.8.2.umd.min.js');
+  const dprMod = require('../../minigame/data-patch-runtime.js');
+  const importerCli = path.join(REPO_ROOT, 'stage0', 'minigame', 'import-wechat-evidence.cjs');
+
+  try {
+    // Helper: build a synthetic vConsole file whose frozen compressed snapshot has audibleDecision='pending' (or 'yes'/'no')
+    // and valid capturedAt slightly in the past so confirmedAt fits cleanly in [capturedAt, Date.now()] under ANY clock offset!
+    function buildSyntheticVConsoleExport({ sessionId, decision = null, dropHostAudio = false, offsetCapturedMs = -10_000 } = {}) {
+      const nowMs = Date.now();
+      const pkgGenMs = Date.parse(fix.preflight.packageGeneratedAt);
+      const safeCapturedMs = Number.isFinite(pkgGenMs) ? Math.max(nowMs + offsetCapturedMs, pkgGenMs) : (nowMs + offsetCapturedMs);
+      const bootedAtIso = new Date(safeCapturedMs).toISOString();
+      let srcLines = buildManualPanelFullLines(fix.preflight, {
+        sessionId,
+        platform: 'android',
+        sdkVersion: '3.18.1',
+        bootedAt: bootedAtIso,
+      });
+      if (dropHostAudio) {
+        srcLines = srcLines.filter(l => !l.startsWith('GODOTCSX_HOST_AUDIO ') && !l.startsWith('GODOTCSX_CSHARP_AUDIO '));
+      }
+      const devMeta = collectAllowedDeviceMetadata({
+        getDeviceInfo: () => ({ platform: 'android', system: 'Android 14', brand: 'Synthetic', model: 'SynPhone-R10' }),
+        getAppBaseInfo: () => ({ version: '8.0.54', SDKVersion: '3.18.1', enableDebug: true }),
+      });
+      const tracker = createAcceptanceChecklistState({
+        sessionId,
+        sourcePackageFingerprint: fix.preflight.packageFingerprint,
+        runtimePayloadFingerprint: fix.preflight.runtimePayloadFingerprint,
+        wasmDecompressedSha256: fix.preflight.hashes.wasmDecompressedSha256,
+        pckSha256: fix.preflight.hashes.pckSha256,
+        variant: fix.preflight.variant,
+        moduleProfile: fix.preflight.moduleProfile,
+      });
+      const recs = [];
+      let t = safeCapturedMs;
+      let m = 0;
+      for (const l of srcLines) {
+        t += 10; m += 10;
+        tracker.ingestLine(l, 'log');
+        recs.push({ level: 'log', text: l, t, tMono: m });
+      }
+      if (decision !== null) {
+        const res = tracker.recordAudibleDecision(decision);
+        assert.equal(res.audibleConfirmation.source, 'panel-button');
+        t += 10; m += 10;
+        recs.push({ level: 'log', text: res.logLine, t, tMono: m });
+      }
+      const payload = tracker.buildExportPayload({ deviceMeta: devMeta, records: recs });
+      // Align exportedAt / capturedAt with packageGeneratedAt so packageGeneratedAt <= capturedAt <= confirmedAt <= Date.now() under any clock!
+      payload.capturedAt = new Date(safeCapturedMs).toISOString();
+      payload.panelChecklist.exportedAt = payload.capturedAt;
+      if (payload.audibleConfirmation) {
+        payload.audibleConfirmation.confirmedAt = payload.capturedAt;
+      }
+      const encoded = encodeAcceptanceExportChunks(payload);
+      const vcText = [
+        '[log] GODOTCSX_SYNTH_NOISE_BEFORE_EXPORT',
+        ...encoded.consoleChunks.map(c => `[log] ${c.text}`),
+        `[log] GODOTCSX_ACCEPTANCE_PANEL_CONSOLE_EXPORT=PASS session=${sessionId} parts=${encoded.consoleTotalChunks} sha256=${encoded.fullSha256} max_line_chars=${encoded.consoleMaxChunkChars}`,
+      ].join('\r\n') + '\r\n';
+      const filePath = path.join(workDir, `${sessionId}.log`);
+      fs.writeFileSync(filePath, vcText, 'utf8');
+      return { filePath, rawSha256: sha256(Buffer.from(vcText, 'utf8')), capturedAtMs: safeCapturedMs, payload };
+    }
+
+    const pendingRec = buildSyntheticVConsoleExport({ sessionId: 'sess-r10pending', decision: null, offsetCapturedMs: -8_000 });
+    const validConfirmedAt = new Date(Math.max(pendingRec.capturedAtMs, Date.now())).toISOString();
+
+    // --- R10 #1: Pending + operator-statement "yes" PASSES, tags source='operator-statement', preserves raw file SHA-256, and summarize PASSES ---
+    const preflightFile = path.join(workDir, 'preflight.json');
+    fs.writeFileSync(preflightFile, `${JSON.stringify(fix.preflight, null, 2)}\n`, 'utf8');
+    const cliOutPath = path.join(workDir, 'r10-cli-yes.json');
+    const inheritedNodeArgs = [];
+    for (let i = 0; i < process.execArgv.length; i++) {
+      if ((process.execArgv[i] === '--require' || process.execArgv[i] === '-r') && i + 1 < process.execArgv.length) {
+        inheritedNodeArgs.push(process.execArgv[i], process.execArgv[i + 1]);
+        i++;
+      } else if (/^(?:--require=|-r=)/.test(process.execArgv[i])) {
+        inheritedNodeArgs.push(process.execArgv[i]);
+      }
+    }
+    const cliRun = spawnSync(process.execPath, [
+      ...inheritedNodeArgs,
+      importerCli, 'import',
+      '--preflight', preflightFile,
+      '--package-dir', fix.pkgDir,
+      '--raw', pendingRec.filePath,
+      '--target', 'android-device',
+      '--heard-audio', 'yes',
+      '--operator-confirmed',
+      '--audible-source', 'operator-statement',
+      '--confirmed-at', validConfirmedAt,
+      '--cue-description', 'Operator confirmed hearing two-beep cue in chat after export',
+      '--output', cliOutPath,
+    ], { encoding: 'utf8' });
+    assert.equal(cliRun.status, 0, `R10 CLI import failed: ${cliRun.stderr}`);
+    const impOpYes = JSON.parse(fs.readFileSync(cliOutPath, 'utf8'));
+    assert.equal(impOpYes.verified.status, 'passed');
+    assert.equal(impOpYes.verdicts.audibleHumanConfirmationStatus, 'confirmed');
+    assert.equal(impOpYes.verdicts.audibleConfirmationSource, 'operator-statement');
+    assert.equal(impOpYes.audibleConfirmation.source, 'operator-statement');
+    assert.equal(impOpYes.verified.audibleConfirmation.source, 'operator-statement');
+    assert.equal(impOpYes.sourceEnvelope.audibleConfirmation.source, 'operator-statement');
+    assert.equal(impOpYes.sourceEnvelope.panelChecklist.audibleDecision, 'pending', 'Raw checklist state must remain unmodified');
+    assert.equal(sha256(fs.readFileSync(pendingRec.filePath)), pendingRec.rawSha256, 'Raw vConsole file MUST stay unmodified');
+
+    // summarizeImportedEvidence re-verifies operator-statement cleanly and surfaces source!
+    const sumOpYes = summarizeImportedEvidence({
+      preflight: fix.preflight,
+      packageDir: fix.pkgDir,
+      verifiedInputs: [impOpYes],
+    });
+    assert.equal(sumOpYes.environments.androidDevice.status, 'passed');
+    assert.equal(sumOpYes.environments.androidDevice.evidenceAccepted, true);
+    assert.equal(sumOpYes.environments.androidDevice.audibleConfirmationSource, 'operator-statement');
+    assert.equal(sumOpYes.environments.androidDevice.audibleConfirmation.source, 'operator-statement');
+    assert.equal(sumOpYes.environments.androidDevice.verdicts.audibleConfirmationSource, 'operator-statement');
+
+    // --- R10 #2: Pending WITHOUT --audible-source operator-statement MUST STILL BE REJECTED (both bare & with --heard-audio) ---
+    assert.throws(
+      () => importRawWeChatEvidence({
+        preflight: fix.preflight,
+        packageDir: fix.pkgDir,
+        rawFilePath: pendingRec.filePath,
+        targetEnvironment: 'android-device',
+      }),
+      /missing explicit operator audible conclusion/i
+    );
+    assert.throws(
+      () => importRawWeChatEvidence({
+        preflight: fix.preflight,
+        packageDir: fix.pkgDir,
+        rawFilePath: pendingRec.filePath,
+        targetEnvironment: 'android-device',
+        overrides: {
+          heardAudio: 'yes',
+          operatorConfirmed: true,
+          confirmedAt: validConfirmedAt,
+          cueDescription: 'Missing audible-source flag',
+        },
+      }),
+      /missing explicit operator audible conclusion|must contain a matching GODOTCSX_OPERATOR_AUDIBLE/i
+    );
+
+    // --- R10 #3: Record ALREADY has on-screen button decision -> REJECTS --audible-source operator-statement; default import tags 'panel-button' ---
+    const panelYesRec = buildSyntheticVConsoleExport({ sessionId: 'sess-r10panelyes', decision: true, offsetCapturedMs: -8_000 });
+    assert.throws(
+      () => importRawWeChatEvidence({
+        preflight: fix.preflight,
+        packageDir: fix.pkgDir,
+        rawFilePath: panelYesRec.filePath,
+        targetEnvironment: 'android-device',
+        overrides: {
+          heardAudio: 'yes',
+          operatorConfirmed: true,
+          audibleSource: 'operator-statement',
+          confirmedAt: validConfirmedAt,
+          cueDescription: 'Should be rejected because on-screen tap exists',
+        },
+      }),
+      /already contains an on-screen panel button audible decision/i
+    );
+    const impPanelBtn = importRawWeChatEvidence({
+      preflight: fix.preflight,
+      packageDir: fix.pkgDir,
+      rawFilePath: panelYesRec.filePath,
+      targetEnvironment: 'android-device',
+    });
+    assert.equal(impPanelBtn.verdicts.audibleHumanConfirmationStatus, 'confirmed');
+    assert.equal(impPanelBtn.verdicts.audibleConfirmationSource, 'panel-button');
+    assert.equal(impPanelBtn.audibleConfirmation.source, 'panel-button');
+    const sumPanelBtn = summarizeImportedEvidence({
+      preflight: fix.preflight,
+      packageDir: fix.pkgDir,
+      verifiedInputs: [impPanelBtn],
+    });
+    assert.equal(sumPanelBtn.environments.androidDevice.status, 'passed');
+    assert.equal(sumPanelBtn.environments.androidDevice.audibleConfirmationSource, 'panel-button');
+
+    // --- R10 #4: confirmedAt before capturedAt OR after import time -> REJECTED ---
+    assert.throws(
+      () => importRawWeChatEvidence({
+        preflight: fix.preflight,
+        packageDir: fix.pkgDir,
+        rawFilePath: pendingRec.filePath,
+        targetEnvironment: 'android-device',
+        overrides: {
+          heardAudio: 'yes',
+          operatorConfirmed: true,
+          audibleSource: 'operator-statement',
+          confirmedAt: new Date(pendingRec.capturedAtMs - 5_000).toISOString(),
+          cueDescription: 'Too early confirmedAt',
+        },
+      }),
+      /predates record capturedAt/i
+    );
+    assert.throws(
+      () => importRawWeChatEvidence({
+        preflight: fix.preflight,
+        packageDir: fix.pkgDir,
+        rawFilePath: pendingRec.filePath,
+        targetEnvironment: 'android-device',
+        overrides: {
+          heardAudio: 'yes',
+          operatorConfirmed: true,
+          audibleSource: 'operator-statement',
+          confirmedAt: new Date(Date.now() + 60_000).toISOString(),
+          cueDescription: 'Future confirmedAt',
+        },
+      }),
+      /later than import time/i
+    );
+
+    // --- R10 #5: Missing cueDescription, confirmedAt, or operatorConfirmed -> REJECTED ---
+    assert.throws(
+      () => importRawWeChatEvidence({
+        preflight: fix.preflight,
+        packageDir: fix.pkgDir,
+        rawFilePath: pendingRec.filePath,
+        targetEnvironment: 'android-device',
+        overrides: {
+          heardAudio: 'yes',
+          operatorConfirmed: true,
+          audibleSource: 'operator-statement',
+          confirmedAt: validConfirmedAt,
+          cueDescription: '   ',
+        },
+      }),
+      /non-empty --cue-description/i
+    );
+    assert.throws(
+      () => importRawWeChatEvidence({
+        preflight: fix.preflight,
+        packageDir: fix.pkgDir,
+        rawFilePath: pendingRec.filePath,
+        targetEnvironment: 'android-device',
+        overrides: {
+          heardAudio: 'yes',
+          operatorConfirmed: false,
+          audibleSource: 'operator-statement',
+          confirmedAt: validConfirmedAt,
+          cueDescription: 'Missing operatorConfirmed flag',
+        },
+      }),
+      /requires --operator-confirmed/i
+    );
+
+    // --- R10 #6: Operator statement "no" -> audibleHumanConfirmationStatus='failed' & summary androidDevice.status='failed' ---
+    const impOpNo = importRawWeChatEvidence({
+      preflight: fix.preflight,
+      packageDir: fix.pkgDir,
+      rawFilePath: pendingRec.filePath,
+      targetEnvironment: 'android-device',
+      overrides: {
+        heardAudio: 'no',
+        operatorConfirmed: true,
+        audibleSource: 'operator-statement',
+        confirmedAt: validConfirmedAt,
+        cueDescription: 'Operator confirmed NOT hearing sound in chat after export',
+      },
+    });
+    assert.equal(impOpNo.verified.status, 'passed');
+    assert.equal(impOpNo.verdicts.audibleHumanConfirmationStatus, 'failed');
+    assert.equal(impOpNo.verdicts.audibleConfirmationSource, 'operator-statement');
+    const sumOpNo = summarizeImportedEvidence({
+      preflight: fix.preflight,
+      packageDir: fix.pkgDir,
+      verifiedInputs: [impOpNo],
+    });
+    assert.equal(sumOpNo.environments.androidDevice.status, 'failed');
+    assert.equal(sumOpNo.environments.androidDevice.evidenceAccepted, true);
+    assert.equal(sumOpNo.environments.androidDevice.audibleConfirmationSource, 'operator-statement');
+
+    // --- R10 #7: Host audio chain is NOT relaxed under operator-statement (missing host audio -> STILL REJECTED) ---
+    const noAudioPending = buildSyntheticVConsoleExport({ sessionId: 'sess-r10noaudio', decision: null, dropHostAudio: true, offsetCapturedMs: -8_000 });
+    assert.throws(
+      () => importRawWeChatEvidence({
+        preflight: fix.preflight,
+        packageDir: fix.pkgDir,
+        rawFilePath: noAudioPending.filePath,
+        targetEnvironment: 'android-device',
+        overrides: {
+          heardAudio: 'yes',
+          operatorConfirmed: true,
+          audibleSource: 'operator-statement',
+          confirmedAt: new Date(Math.max(noAudioPending.capturedAtMs, Date.now() - 100)).toISOString(),
+          cueDescription: 'Must fail because host audio chain is absent',
+        },
+      }),
+      /host audio|cannot pass without verified C#-triggered host audio/i
+    );
+
+    // --- R11 & R12: Normal mode blocks export until audible selected (both enableDebug=true and copy fallback); item #6 lock-screen hint ---
+    function makePanelVm({ enableDebug = true, frozenWx = false } = {}) {
+      const rawOut = [];
+      const clipWrites = [];
+      const kbWrites = [];
+      const modals = [];
+      const drawnTexts = [];
+      const fake2dCtx = {
+        save() {}, restore() {}, scale() {}, clearRect() {}, fillRect() {}, strokeRect() {},
+        fillText(t) { drawnTexts.push(String(t)); },
+      };
+      const wxObj = {
+        getDeviceInfo: () => ({ platform: 'android', system: 'Android 14', brand: 'Synthetic', model: 'SynPhone-R11' }),
+        getAppBaseInfo: () => ({ version: '8.0.54', SDKVersion: '3.18.1', enableDebug }),
+        getWindowInfo: () => ({ windowWidth: 390, windowHeight: 844, pixelRatio: 2 }),
+        createCanvas: () => ({ width: 390, height: 844, getContext: type => (type === '2d' ? fake2dCtx : null) }),
+        onTouchStart: () => {}, onTouchMove: () => {}, onTouchEnd: () => {}, onTouchCancel: () => {},
+        onShow: () => {},
+        setClipboardData: ({ data, success }) => { clipWrites.push(data); if (success) success(); },
+        showKeyboard: opts => { kbWrites.push(opts); if (opts.success) opts.success(); },
+        showModal: opts => { modals.push(opts); },
+        showActionSheet: () => {},
+        showToast: () => {},
+      };
+      if (frozenWx) Object.freeze(wxObj);
+      const sandbox = vm.createContext({
+        console: { log: (...a) => rawOut.push(a.join(' ')), info() {}, warn() {}, error() {} },
+        wx: wxObj, Uint8Array, Float32Array, TextEncoder, TextDecoder, Date, performance,
+        requestAnimationFrame: () => 0, setTimeout: () => 0, clearTimeout: () => {},
+        __GODOTCSX_VENDOR_FFLATE__: fflateMod, GodotCSXDataPatch: dprMod,
+      });
+      sandbox.globalThis = sandbox;
+      const box = { exports: {} };
+      vm.runInContext(`(function(module, exports){ ${panelSrc} })`, sandbox)(box, box.exports);
+      const panel = box.exports.installAndroidAcceptancePanel({
+        root: sandbox,
+        api: wxObj,
+        sessionId: `sess-r11-${enableDebug}`,
+        sourcePackageFingerprint: fix.preflight.packageFingerprint,
+        runtimePayloadFingerprint: fix.preflight.runtimePayloadFingerprint,
+        wasmDecompressedSha256: fix.preflight.hashes.wasmDecompressedSha256,
+        pckSha256: fix.preflight.hashes.pckSha256,
+        variant: fix.preflight.variant,
+        moduleProfile: fix.preflight.moduleProfile,
+        silentUi: false,
+      });
+      return { panel, sandbox, rawOut, clipWrites, kbWrites, modals, drawnTexts };
+    }
+
+    for (const dbgFlag of [true, false]) {
+      const h = makePanelVm({ enableDebug: dbgFlag });
+      // R12: Before touchcancel happens, item #6 is pending and short lock-screen hint is shown!
+      assert.equal(h.panel.getCancelHintText(), CANCEL_HINT_TEXT);
+      const row6Pending = h.panel.getChecklistRows().find(r => r.id === 'cancel');
+      assert.equal(row6Pending.status, 'pending');
+      assert(row6Pending.label.includes('锁屏'), `Item #6 pending label should mention lock-screen: ${row6Pending.label}`);
+
+      // Trigger touchcancel -> item #6 turns passed and cancel hint clears!
+      h.sandbox.console.log('GODOTCSX_HOST_TOUCH seq=1 phase=cancel source=wx-platform id=1 css=100,500 canvas=200,1000 dpr=2x2 active=0 primary=-1 batch=1:1/1 reason=wx.onHide');
+      assert.equal(h.panel.getCancelHintText(), null, 'Cancel hint must hide once item #6 passes');
+      assert.equal(h.panel.getChecklistRows().find(r => r.id === 'cancel').status, 'passed');
+
+      // R11: With audibleDecision='pending', export and reexport are BOTH blocked!
+      const blocked1 = h.panel.handleExportClick();
+      assert.equal(blocked1.blocked, true);
+      assert.equal(blocked1.reason, 'audible_pending');
+      const blocked2 = h.panel.handleRestartExportClick();
+      assert.equal(blocked2.blocked, true);
+      assert.equal(h.panel.tracker.state.exportedCount, 0);
+      assert.equal(h.rawOut.filter(l => l.startsWith('<<<GODOTCSX_ACCEPTANCE_CHUNK ')).length, 0, 'Blocked export must NOT print chunks to vConsole');
+      assert.equal(h.clipWrites.length, 0, 'Blocked export must NOT write clipboard');
+      assert.equal(h.kbWrites.length, 0, 'Blocked export must NOT open keyboard');
+      const blockModal = h.modals[h.modals.length - 1];
+      assert(blockModal && blockModal.content === AUDIBLE_REQUIRED_MODAL_CONTENT, `Unexpected R11 modal: ${JSON.stringify(blockModal)}`);
+
+      // Once audible decision is selected, export proceeds normally!
+      h.panel.handleAudibleClick(true);
+      const allowed = h.panel.handleExportClick();
+      assert(!allowed.blocked, 'Export should succeed after selecting audible decision');
+      assert(h.rawOut.some(l => l.startsWith('<<<GODOTCSX_ACCEPTANCE_CHUNK ')), 'Chunks should print after selecting audible decision');
+      if (dbgFlag) {
+        assert.equal(h.clipWrites.length, 0, 'enableDebug=true still skips clipboard after selecting audible');
+      } else {
+        assert(h.clipWrites.length >= 1, 'enableDebug=false fallback copy runs after selecting audible');
+      }
+    }
+
+    // --- R13: vConsole-formatted log WITHOUT any GODOTCSX_ACCEPTANCE_CHUNK blocks -> clear actionable error! ---
+    const noChunksVcLines = [];
+    for (let i = 0; i < 1000; i++) {
+      noChunksVcLines.push(`[log] GODOTCSX_SYNTH_VCONSOLE_LINE idx=${i}`);
+    }
+    const noChunksFile = path.join(workDir, 'vconsole_no_chunks.log');
+    fs.writeFileSync(noChunksFile, `${noChunksVcLines.join('\r\n')}\r\n`, 'utf8');
+    assert.throws(
+      () => importRawWeChatEvidence({
+        preflight: fix.preflight,
+        packageDir: fix.pkgDir,
+        rawFilePath: noChunksFile,
+        targetEnvironment: 'android-device',
+      }),
+      err => {
+        const msg = String(err && err.message ? err.message : err);
+        assert(msg.includes('没有找到验收记录分段，请先在面板上点「导出记录」，再导出 vConsole 日志'), `Expected R13 Chinese message, got: ${msg}`);
+        assert(/No GODOTCSX_ACCEPTANCE_CHUNK/i.test(msg), `Expected R13 English message, got: ${msg}`);
+        assert(!msg.includes('GODOTCSX_PACKAGE_IDENTITY'), `R13 error must not fall through to missing GODOTCSX_PACKAGE_IDENTITY: ${msg}`);
+        return true;
+      }
+    );
   } finally {
     fs.rmSync(fix.runDir, { recursive: true, force: true });
     fs.rmSync(workDir, { recursive: true, force: true });

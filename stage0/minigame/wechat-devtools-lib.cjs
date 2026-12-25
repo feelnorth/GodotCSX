@@ -1969,9 +1969,10 @@ function computeProtectedStageDirs({ repoRoot = REPO_ROOT, activeWorkOrder = nul
         entry.isDirectory()
         && (
           /^(?:review|recheck|verification|release|android-device)-/i.test(entry.name)
-          || /^formal-qr$/i.test(entry.name)
-          || /^implementation-0[1-4]$/i.test(entry.name)
-          || /^rerun-(?:0[1-9]|1[0-3])$/i.test(entry.name)
+          || /^formal-qr(?:-\d+)?$/i.test(entry.name)
+          || /^device-tools$/i.test(entry.name)
+          || /^implementation-0[1-5]$/i.test(entry.name)
+          || /^rerun-(?:0[1-9]|1[0-7])$/i.test(entry.name)
         )
       ) {
         protectedDirs.push(path.join(stage1013Dir, entry.name));
@@ -2923,6 +2924,7 @@ function verifyWeChatRuntimeLog({
   preflight,
   targetEnvironment = 'wechat-devtools',
   expectedVariant = null,
+  referenceTimeMs = null,
 }) {
   assert(VALID_TARGET_ENVIRONMENTS.includes(targetEnvironment), `Invalid targetEnvironment: ${targetEnvironment}`);
   assert(preflight && preflight.status === 'passed', 'Valid preflight report is required before verifying runtime logs');
@@ -3624,11 +3626,72 @@ function verifyWeChatRuntimeLog({
   }
 
   // Strict human audible confirmation gate: NEVER satisfied by Dummy, API presence, callbacks, Worker, diagnostic/event-injection, or host-only logs!
+  const effectiveRefTimeMs = Number.isFinite(referenceTimeMs) ? referenceTimeMs : Date.now();
   const humanConf = (meta.audibleConfirmation && typeof meta.audibleConfirmation === 'object')
     ? meta.audibleConfirmation
     : (audioMeta && audioMeta.humanAudibleConfirmation && typeof audioMeta.humanAudibleConfirmation === 'object'
       ? audioMeta.humanAudibleConfirmation
       : null);
+  if (humanConf && humanConf.source !== undefined && humanConf.source !== null) {
+    assert(
+      humanConf.source === 'panel-button' || humanConf.source === 'operator-statement',
+      `Unsupported audibleConfirmation.source: '${humanConf.source}'`
+    );
+  }
+  const isOperatorStatementSource = Boolean(humanConf && humanConf.source === 'operator-statement');
+  if (isOperatorStatementSource) {
+    assert(
+      !isDiagnosticLog && !isEventInjectionLog && !isAudioProbeLog,
+      'Rejected operator-statement audible confirmation on automated/diagnostic/event-injection capture'
+    );
+    assert.strictEqual(
+      humanConf.operatorConfirmed,
+      true,
+      'operator-statement audible confirmation requires explicit operatorConfirmed === true'
+    );
+    assert(
+      typeof humanConf.heardAudio === 'boolean',
+      'operator-statement audible confirmation requires boolean heardAudio'
+    );
+    assert(
+      typeof humanConf.confirmedAt === 'string' && !isTemplatePlaceholder(humanConf.confirmedAt) && !Number.isNaN(Date.parse(humanConf.confirmedAt)),
+      'operator-statement audible confirmation requires a valid ISO-8601 confirmedAt timestamp'
+    );
+    assert(
+      typeof humanConf.cueDescription === 'string' && humanConf.cueDescription.trim().length > 0 && !isTemplatePlaceholder(humanConf.cueDescription),
+      'operator-statement audible confirmation requires a non-empty operator cueDescription'
+    );
+    const confirmedMs = Date.parse(humanConf.confirmedAt);
+    const capturedMs = Date.parse(meta.capturedAt);
+    assert(
+      Number.isFinite(capturedMs) && confirmedMs >= capturedMs,
+      `Operator statement confirmedAt (${humanConf.confirmedAt}) predates record capturedAt (${meta.capturedAt})`
+    );
+    assert(
+      confirmedMs <= effectiveRefTimeMs,
+      `Operator statement confirmedAt (${humanConf.confirmedAt}) is later than import time (${new Date(effectiveRefTimeMs).toISOString()})`
+    );
+    assert.equal(
+      parsedAudio.operatorAudibleEvents.length,
+      0,
+      'Refused operator-statement audible confirmation: record already contains on-screen GODOTCSX_OPERATOR_AUDIBLE marker; on-screen button decision takes precedence'
+    );
+    if (meta.panelChecklist && meta.panelChecklist.audibleDecision !== undefined && meta.panelChecklist.audibleDecision !== null) {
+      assert.equal(
+        meta.panelChecklist.audibleDecision,
+        'pending',
+        `Refused operator-statement audible confirmation: panelChecklist.audibleDecision is '${meta.panelChecklist.audibleDecision}', expected 'pending'`
+      );
+    }
+    // Host audio chain must still pass completely (not relaxed for operator-statement!).
+    assert(
+      wechatHostAudioApiStatus === 'passed'
+      && hostAudioChainResult
+      && hostAudioChainResult.sceneTriggerCorrelationStatus === 'correlated'
+      && hostAudioChainResult.playCallbackCount > 0,
+      'operator-statement audible confirmation cannot pass without verified C#-triggered host audio playback and valid active-context onPlay callback in the same session log'
+    );
+  }
   let audibleHumanConfirmationStatus = 'blocked_pending_human_confirmation';
   if (humanConf) {
     if (humanConf.heardAudio === true || humanConf.status === 'confirmed' || humanConf.status === 'passed') {
@@ -3708,11 +3771,30 @@ function verifyWeChatRuntimeLog({
         humanConf && humanConf.operatorConfirmed === true && typeof humanConf.heardAudio === 'boolean',
         'Manual acceptance panel export missing explicit operator audible conclusion ([听到了]/[没听到]) cannot enter android-device slot'
       );
-      assert(
-        parsedAudio.operatorAudibleEvents.length >= 1,
-        'Manual acceptance panel export for android-device must contain a matching GODOTCSX_OPERATOR_AUDIBLE marker from the on-screen button'
-      );
+      if (!isOperatorStatementSource) {
+        assert(
+          parsedAudio.operatorAudibleEvents.length >= 1,
+          'Manual acceptance panel export for android-device must contain a matching GODOTCSX_OPERATOR_AUDIBLE marker from the on-screen button'
+        );
+      }
     }
+  }
+
+  let resolvedAudibleConfirmation = null;
+  let audibleConfirmationSource = null;
+  if (humanConf && (audibleHumanConfirmationStatus === 'confirmed' || audibleHumanConfirmationStatus === 'failed')) {
+    audibleConfirmationSource = isOperatorStatementSource
+      ? 'operator-statement'
+      : (isManualAcceptancePanel && parsedAudio.operatorAudibleEvents.length > 0
+        ? 'panel-button'
+        : (humanConf.source || null));
+    resolvedAudibleConfirmation = {
+      heardAudio: Boolean(humanConf.heardAudio),
+      operatorConfirmed: Boolean(humanConf.operatorConfirmed),
+      confirmedAt: humanConf.confirmedAt || null,
+      cueDescription: humanConf.cueDescription || null,
+      source: audibleConfirmationSource,
+    };
   }
 
   // Interactive event-injection probe must emit matching completion marker AFTER the final touch & lifecycle events.
@@ -3872,6 +3954,8 @@ function verifyWeChatRuntimeLog({
     wechatHostAudioProgressStatus,
     wechatHostAudioApiStatus,
     audibleHumanConfirmationStatus,
+    audibleConfirmationSource,
+    audibleConfirmation: resolvedAudibleConfirmation,
     firstTriggerTimingStatus: hostAudioChainResult ? hostAudioChainResult.firstTriggerTimingStatus : 'not_measured',
     firstTriggerApiLatencyMs: hostAudioChainResult ? hostAudioChainResult.firstTriggerApiLatencyMs : null,
     retriggerApiLatencyMs: hostAudioChainResult ? hostAudioChainResult.retriggerApiLatencyMs : null,

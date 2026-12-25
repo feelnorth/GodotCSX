@@ -1,6 +1,6 @@
 ﻿[CmdletBinding()]
 param(
-    [string]$OutputDir = ".generated-checks/work-orders/stage1/stage1-013/implementation-05",
+    [string]$OutputDir = ".generated-checks/work-orders/stage1/stage1-013/implementation-06",
     [string]$GodotEditor = $env:GODOT_EDITOR,
     [string]$DevToolsCli = "D:\soft\微信开发工具\微信web开发者工具\cli.bat",
     [string]$AppIdConfig = "",
@@ -69,7 +69,7 @@ function Get-Stage1013ProtectedDirs([string]$CanonRepo) {
     $s013Root = Join-Path $stage1Root "stage1-013"
     if (Test-Path -LiteralPath $s013Root -PathType Container) {
         foreach ($d in (Get-ChildItem -LiteralPath $s013Root -Directory -ErrorAction SilentlyContinue)) {
-            if ($d.Name -match '^(?:review|recheck|verification|release|android-device)-' -or $d.Name -eq 'formal-qr' -or $d.Name -match '^implementation-0[1-4]$' -or $d.Name -match '^rerun-(?:0[1-9]|1[0-3])$') {
+            if ($d.Name -match '^(?:review|recheck|verification|release|android-device)-' -or $d.Name -match '^formal-qr(?:-\d+)?$' -or $d.Name -eq 'device-tools' -or $d.Name -match '^implementation-0[1-5]$' -or $d.Name -match '^rerun-(?:0[1-9]|1[0-7])$') {
                 $protectedDirs.Add($d.FullName)
             }
         }
@@ -160,6 +160,7 @@ function Assert-SafeStage1013OutputDir([string]$CandidateOutRoot, [string]$RepoR
             "probe-013b-replay.json",
             "probe-013c-replay.json",
             "probe-013d-replay.json",
+            "probe-013e-replay.json",
             "rerun-stability-summary.json",
             "account-id-audit.json",
             "export-chunk-sizing.json",
@@ -170,6 +171,7 @@ function Assert-SafeStage1013OutputDir([string]$CandidateOutRoot, [string]$RepoR
             "unit-tests-real-clock.log",
             "unit-tests-plus30d-clock.log",
             "git-bash-rerun14.log",
+            "git-bash-rerun18.log",
             "REPORT.md",
             "ANDROID-QR-ACCEPTANCE-GUIDE.md",
             "DEVICE-CAPTURE-CHECKLIST.md",

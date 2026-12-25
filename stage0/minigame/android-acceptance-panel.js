@@ -21,6 +21,8 @@ const MAX_CHUNK_SLICE_CHARS = 4200;
 const REDRAW_MIN_INTERVAL_MS = 250; // <= 4 redraws/sec
 const DEFAULT_LEVEL_TABLE = ['log', 'info', 'warn', 'error', 'wx.onError', 'wx.onUnhandledRejection'];
 const DEBUG_REQUIRED_BANNER = '请先点右上角 ··· 打开调试，否则无法导出记录';
+const CANCEL_HINT_TEXT = '第6项：按住下半屏不放→按电源键锁屏，解锁后轻点空白（做3次同完第7项）';
+const AUDIBLE_REQUIRED_MODAL_CONTENT = '请先点「听到了」或「没听到」，再点「导出记录」';
 
 function roundMs(value) {
   return Number.isFinite(value) ? Number(value.toFixed(3)) : 0;
@@ -713,6 +715,7 @@ function createAcceptanceChecklistState(config = {}) {
       heardAudio: heard,
       operatorConfirmed: true,
       confirmedAt: ts,
+      source: 'panel-button',
       cueDescription: heard
         ? 'Operator confirmed hearing two-beep 440Hz->660Hz non-music PCM cue via acceptance panel [听到了]'
         : 'Operator reported NOT hearing test cue via acceptance panel [没听到]',
@@ -730,7 +733,7 @@ function createAcceptanceChecklistState(config = {}) {
       { id: 'singleTap', label: '3. 单指点击画布', status: state.singleTapPassed ? 'passed' : 'pending' },
       { id: 'drag', label: '4. 单指短拖动(~0.5s)', status: state.dragPassed ? 'passed' : 'pending' },
       { id: 'multiTouch', label: '5. 双指与主触点切换', status: state.multiTouchSwitchPassed ? 'passed' : (state.multiTouchSeen ? 'progress' : 'pending') },
-      { id: 'cancel', label: '6. 按住取消(touchcancel)', status: state.touchCancelPassed ? 'passed' : 'pending' },
+      { id: 'cancel', label: state.touchCancelPassed ? '6. 按住取消(touchcancel)' : '6. 按住取消（按住下半屏→锁屏解锁→轻点）', status: state.touchCancelPassed ? 'passed' : 'pending' },
       { id: 'resume', label: `7. 前后台切换 (${Math.min(state.qualifiedResumeCycles, 3)}/3)`, status: state.qualifiedResumeCycles >= 3 ? 'passed' : (state.qualifiedResumeCycles > 0 ? 'progress' : 'pending') },
       { id: 'audio', label: `8. 播放测试音效${state.hostAudioPositiveProgress ? ' (有进度)' : ''}`, status: state.hostAudioPassed ? 'passed' : 'pending' },
       {
@@ -1143,6 +1146,25 @@ function installAndroidAcceptancePanel(config = {}) {
   }
 
   function copyChunkAtIndex(partIndex, { autoRebuild = false, restartedNotice = false } = {}) {
+    // R11: In normal mode, block export while audible decision is still pending (both vConsole primary and copy fallback).
+    if (!hookResults.degraded && tracker.state.audibleDecision === 'pending') {
+      tracker.state.lastExportStatus = 'blocked_missing_audible';
+      overlayDirty = true;
+      forceRedraw = true;
+      console.log('GODOTCSX_ACCEPTANCE_PANEL_EXPORT=BLOCKED reason=audible_pending');
+      if (!config.silentUi && api && typeof api.showModal === 'function') {
+        try {
+          api.showModal({
+            title: '请先选择听感结论',
+            content: AUDIBLE_REQUIRED_MODAL_CONTENT,
+            showCancel: false,
+            confirmText: '知道了',
+          });
+        } catch {}
+      }
+      return { blocked: true, reason: 'audible_pending', total: 0, part: 0 };
+    }
+
     const bundle = buildOrReuseChunkBundle(autoRebuild);
     const idx = Math.max(0, Math.min(bundle.totalChunks - 1, Number(partIndex) || 0));
     const chunk = bundle.chunks[idx];
@@ -1470,7 +1492,10 @@ function installAndroidAcceptancePanel(config = {}) {
     const pad = 8;
     const btnH = 38;
     const collapsedHintH = 18;
-    const panelH = expanded ? Math.min(272, Math.max(204, Math.floor(h * 0.44))) : (btnH + pad * 2 + collapsedHintH);
+    const showCancelHint = expanded && !tracker.state.touchCancelPassed;
+    const panelH = expanded
+      ? (showCancelHint ? Math.min(288, Math.max(218, Math.floor(h * 0.46))) : Math.min(272, Math.max(204, Math.floor(h * 0.44))))
+      : (btnH + pad * 2 + collapsedHintH);
     const panelY = Math.max(32, h - panelH);
     const btnY = h - btnH - pad;
     const gap = 6;
@@ -1510,6 +1535,10 @@ function installAndroidAcceptancePanel(config = {}) {
     return '▲ 测试区：在此上方·屏幕下半部操作（点击重播音效，勿碰上半屏）';
   }
 
+  function getCancelHintText() {
+    return tracker.state.touchCancelPassed ? null : CANCEL_HINT_TEXT;
+  }
+
   function redrawOverlayCanvas() {
     if (!overlay2dCanvas || !overlay2dCtx) return null;
     const win = getWindowSize();
@@ -1542,9 +1571,15 @@ function installAndroidAcceptancePanel(config = {}) {
       ctx.fillStyle = hintColor;
       ctx.font = enableDebugState === false ? 'bold 10px sans-serif' : '10px sans-serif';
       ctx.fillText(hintText, 10, 31);
+      const cancelHint = getCancelHintText();
+      if (cancelHint) {
+        ctx.fillStyle = '#fde047';
+        ctx.font = '10px sans-serif';
+        ctx.fillText(cancelHint, 10, 44);
+      }
       const rows = tracker.getChecklistRows();
-      const rowStartY = 46;
-      const availH = Math.max(110, layout.panelH - 46 - 46);
+      const rowStartY = cancelHint ? 58 : 46;
+      const availH = Math.max(110, layout.panelH - rowStartY - 46);
       const rowStep = Math.floor(availH / rows.length);
       for (let i = 0; i < rows.length; i++) {
         const row = rows[i];
@@ -1964,6 +1999,7 @@ function installAndroidAcceptancePanel(config = {}) {
     hasPendingChunks,
     isPreExportChecklistComplete: () => tracker.isPreExportChecklistComplete(),
     getTopBannerText,
+    getCancelHintText,
     copyChunkAtIndex,
     openDegradedMenu,
     buildChunkBundle: forceRebuild => buildOrReuseChunkBundle(Boolean(forceRebuild)),
@@ -1990,6 +2026,8 @@ const panelExports = {
   MAX_FALLBACK_COPY_CHUNK_CHARS,
   MAX_CHUNK_CHARS,
   DEBUG_REQUIRED_BANNER,
+  CANCEL_HINT_TEXT,
+  AUDIBLE_REQUIRED_MODAL_CONTENT,
   REDRAW_MIN_INTERVAL_MS,
   redactExportText,
   detectEnableDebug,

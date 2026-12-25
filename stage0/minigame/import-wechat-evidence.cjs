@@ -112,6 +112,7 @@ function parseImportCliArgs(argv) {
     lifecycleSource: null,
     heardAudio: null,
     operatorConfirmed: false,
+    audibleSource: null,
     cueDescription: null,
     confirmedAt: null,
     platformMemoryMB: null,
@@ -141,6 +142,7 @@ function parseImportCliArgs(argv) {
     else if (a === '--lifecycle-source') opts.lifecycleSource = argv[++i];
     else if (a === '--heard-audio') opts.heardAudio = argv[++i];
     else if (a === '--operator-confirmed') opts.operatorConfirmed = true;
+    else if (a === '--audible-source') opts.audibleSource = argv[++i];
     else if (a === '--cue-description') opts.cueDescription = argv[++i];
     else if (a === '--confirmed-at') opts.confirmedAt = argv[++i];
     else if (a === '--platform-memory-mb') opts.platformMemoryMB = Number(argv[++i]);
@@ -371,6 +373,15 @@ function importRawWeChatEvidence({
     const rawLines = rawText.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
     assert(rawLines.length > 0, 'Raw plain-text console log contains no non-empty lines');
 
+    // R13: If --raw looks like a WeChat vConsole log export ([log] / [info] / [warn] / [error] / [debug] prefix)
+    // and contains no GODOTCSX_ACCEPTANCE_CHUNK blocks, give a clear actionable error before checking GODOTCSX_PACKAGE_IDENTITY.
+    if (/^\[(?:log|info|warn|error|debug)\]\s/m.test(rawText)) {
+      assert.fail(
+        '没有找到验收记录分段，请先在面板上点「导出记录」，再导出 vConsole 日志 '
+        + '(No GODOTCSX_ACCEPTANCE_CHUNK blocks found in vConsole log; tap "导出记录" on the acceptance panel before exporting the vConsole log).'
+      );
+    }
+
     // R1: Plain-text console/vConsole logs MUST NEVER auto-fill sourcePackageFingerprint from preflight
     // or capturedAt from import time (Date.now()). Package provenance MUST be cryptographically carried
     // by the runtime's GODOTCSX_PACKAGE_IDENTITY=<JSON> marker emitted at boot!
@@ -519,7 +530,76 @@ function importRawWeChatEvidence({
     assertNoConflict('lifecycleEvidence.source', envelope.lifecycleEvidence?.source, overrides.lifecycleSource);
     envelope.lifecycleEvidence = { ...(envelope.lifecycleEvidence || {}), source: overrides.lifecycleSource };
   }
-  if (overrides.heardAudio !== null && overrides.heardAudio !== undefined) {
+  const importNowMs = Date.now();
+  const envelopeRawLines = Array.isArray(envelope.lines)
+    ? envelope.lines.map(String)
+    : (Array.isArray(envelope.records) ? envelope.records.map(r => String(r?.text ?? r)) : []);
+  const envelopeParsedAudio = parseAudioTimeline(envelopeRawLines);
+  const isManualPanelEnvelope = envelope.kind === 'manual-acceptance-panel-export'
+    || envelopeParsedAudio.panelReadyMarkers.length > 0;
+
+  if (overrides.audibleSource !== null && overrides.audibleSource !== undefined) {
+    assert.equal(
+      String(overrides.audibleSource).trim(),
+      'operator-statement',
+      `Invalid --audible-source '${overrides.audibleSource}': only 'operator-statement' is supported`
+    );
+    // R10: Explicit operator-statement entry is ONLY allowed when the raw record has NO on-screen button conclusion
+    // (no GODOTCSX_OPERATOR_AUDIBLE marker and panelChecklist.audibleDecision === 'pending').
+    const existingDecision = envelope.panelChecklist && envelope.panelChecklist.audibleDecision;
+    const existingAudible = (envelope.audibleConfirmation && typeof envelope.audibleConfirmation === 'object')
+      ? envelope.audibleConfirmation
+      : null;
+    if (
+      envelopeParsedAudio.operatorAudibleEvents.length > 0
+      || (existingDecision !== undefined && existingDecision !== null && existingDecision !== 'pending')
+      || (existingAudible && (existingAudible.operatorConfirmed === true || typeof existingAudible.heardAudio === 'boolean'))
+    ) {
+      assert.fail(
+        'Refused --audible-source operator-statement: record already contains an on-screen panel button audible decision; on-screen button decision takes precedence.'
+      );
+    }
+    assert.strictEqual(
+      overrides.operatorConfirmed,
+      true,
+      '--audible-source operator-statement requires --operator-confirmed'
+    );
+    assert(
+      overrides.heardAudio !== null && overrides.heardAudio !== undefined && String(overrides.heardAudio).trim().length > 0,
+      '--audible-source operator-statement requires --heard-audio yes|no'
+    );
+    assert(
+      typeof overrides.confirmedAt === 'string'
+        && overrides.confirmedAt.trim().length > 0
+        && !/^\s*<[^>]+>\s*$/.test(overrides.confirmedAt)
+        && !Number.isNaN(Date.parse(overrides.confirmedAt)),
+      '--audible-source operator-statement requires an explicit valid ISO-8601 --confirmed-at timestamp'
+    );
+    assert(
+      typeof overrides.cueDescription === 'string'
+        && overrides.cueDescription.trim().length > 0
+        && !/^\s*<[^>]+>\s*$/.test(overrides.cueDescription),
+      '--audible-source operator-statement requires a non-empty --cue-description'
+    );
+    const confirmedMs = Date.parse(overrides.confirmedAt);
+    const capturedMs = Date.parse(envelope.capturedAt);
+    assert(
+      Number.isFinite(capturedMs) && confirmedMs >= capturedMs,
+      `Operator statement --confirmed-at (${overrides.confirmedAt}) predates record capturedAt (${envelope.capturedAt})`
+    );
+    assert(
+      confirmedMs <= importNowMs,
+      `Operator statement --confirmed-at (${overrides.confirmedAt}) is later than import time (${new Date(importNowMs).toISOString()})`
+    );
+    const heard = parseBooleanFlag(overrides.heardAudio, '--heard-audio');
+    envelope.audibleConfirmation = {
+      heardAudio: heard,
+      operatorConfirmed: true,
+      confirmedAt: overrides.confirmedAt.trim(),
+      cueDescription: overrides.cueDescription.trim(),
+      source: 'operator-statement',
+    };
+  } else if (overrides.heardAudio !== null && overrides.heardAudio !== undefined) {
     const heard = parseBooleanFlag(overrides.heardAudio, '--heard-audio');
     const existingAudible = (envelope.audibleConfirmation && typeof envelope.audibleConfirmation === 'object')
       ? envelope.audibleConfirmation
@@ -533,20 +613,33 @@ function importRawWeChatEvidence({
     if (existingAudible && existingAudible.cueDescription && overrides.cueDescription) {
       assertNoConflict('audibleConfirmation.cueDescription', existingAudible.cueDescription, overrides.cueDescription);
     }
-    envelope.audibleConfirmation = {
-      ...(existingAudible || {}),
-      heardAudio: heard,
-      operatorConfirmed: Boolean(overrides.operatorConfirmed || (existingAudible && existingAudible.operatorConfirmed)),
-      confirmedAt: overrides.confirmedAt || (existingAudible && existingAudible.confirmedAt) || envelope.capturedAt,
-      cueDescription: overrides.cueDescription || (existingAudible && existingAudible.cueDescription) || null,
-    };
+    // Preserve exact default rejection for pending manual acceptance panel exports when --audible-source operator-statement is NOT passed.
+    if (!isManualPanelEnvelope || existingAudible) {
+      envelope.audibleConfirmation = {
+        ...(existingAudible || {}),
+        heardAudio: heard,
+        operatorConfirmed: Boolean(overrides.operatorConfirmed || (existingAudible && existingAudible.operatorConfirmed)),
+        confirmedAt: overrides.confirmedAt || (existingAudible && existingAudible.confirmedAt) || envelope.capturedAt,
+        cueDescription: overrides.cueDescription || (existingAudible && existingAudible.cueDescription) || null,
+      };
+    }
   }
 
   const verified = verifyWeChatRuntimeLog({
     logInput: envelope,
     preflight,
     targetEnvironment,
+    referenceTimeMs: importNowMs,
   });
+
+  // Normalize audibleConfirmation.source on sourceEnvelope for panel-button exports (including pre-R10 archives)
+  // without mutating raw lines/records or raw file on disk.
+  if (verified.audibleConfirmation && envelope.audibleConfirmation && !envelope.audibleConfirmation.source && verified.audibleConfirmation.source) {
+    envelope.audibleConfirmation = {
+      ...envelope.audibleConfirmation,
+      source: verified.audibleConfirmation.source,
+    };
+  }
 
   // Preserve a clean, redacted sourceEnvelope so summarizeImportedEvidence ALWAYS re-verifies source evidence (kills metadata-only & tampered summaries!).
   const sourceEnvelope = JSON.parse(redactSensitiveText(JSON.stringify(envelope)));
@@ -556,7 +649,7 @@ function importRawWeChatEvidence({
     kind: 'wechat-imported-verified-evidence',
     unitStandard: 'MB (1 MB = 1,048,576 bytes)',
     importInfo: {
-      importedAt: new Date().toISOString(),
+      importedAt: new Date(importNowMs).toISOString(),
       rawFile: redactSensitiveText(resolvedRaw),
       rawLogSha256,
       rawLogUnmodified: true,
@@ -565,6 +658,7 @@ function importRawWeChatEvidence({
       chunkTransferInfo,
       metaSidecarFile: resolvedMetaPath ? redactSensitiveText(resolvedMetaPath) : null,
     },
+    audibleConfirmation: verified.audibleConfirmation || null,
     verdicts: {
       bootStatus: verified.bootStatus,
       touchStatus: verified.touchStatus,
@@ -576,6 +670,7 @@ function importRawWeChatEvidence({
       wechatHostAudioApiStatus: verified.wechatHostAudioApiStatus,
       firstTriggerTimingStatus: verified.firstTriggerTimingStatus,
       audibleHumanConfirmationStatus: verified.audibleHumanConfirmationStatus,
+      audibleConfirmationSource: verified.audibleConfirmationSource || null,
     },
     humanOnlyConfirmationItems: HUMAN_ONLY_CONFIRMATION_ITEMS,
     sourceEnvelope,
@@ -729,6 +824,13 @@ function summarizeImportedEvidence({ preflight, packageDir = null, verifiedInput
           );
         }
       }
+      if (diskParsed.panelChecklist && diskParsed.panelChecklist.audibleDecision !== undefined) {
+        assert.equal(
+          item.sourceEnvelope.panelChecklist?.audibleDecision,
+          diskParsed.panelChecklist.audibleDecision,
+          `Input #${i} rejected: sourceEnvelope.panelChecklist.audibleDecision disagrees with decoded chunked raw file`
+        );
+      }
     } else if (item.importInfo.rawInputFormat === 'json' || diskTrimmed.startsWith('{')) {
       let diskParsed;
       try { diskParsed = JSON.parse(diskTrimmed); } catch (err) {
@@ -805,10 +907,14 @@ function summarizeImportedEvidence({ preflight, packageDir = null, verifiedInput
     delete cleanEnvelope.requireRuntimeIdentity;
 
     // Re-verify the underlying raw sourceEnvelope directly against preflight so tampered conclusions can NEVER pass!
+    const importRefMs = item.importInfo && item.importInfo.importedAt && !Number.isNaN(Date.parse(item.importInfo.importedAt))
+      ? Date.parse(item.importInfo.importedAt)
+      : Date.now();
     const reverified = verifyWeChatRuntimeLog({
       logInput: cleanEnvelope,
       preflight,
       targetEnvironment: claimed.targetEnvironment,
+      referenceTimeMs: importRefMs,
     });
 
     for (const key of [
@@ -826,6 +932,7 @@ function summarizeImportedEvidence({ preflight, packageDir = null, verifiedInput
       'wechatHostAudioApiStatus',
       'firstTriggerTimingStatus',
       'audibleHumanConfirmationStatus',
+      'audibleConfirmationSource',
     ]) {
       if (claimed[key] !== undefined) {
         assert.equal(
@@ -909,6 +1016,7 @@ function summarizeImportedEvidence({ preflight, packageDir = null, verifiedInput
       wechatHostAudioApiStatus: reverified.wechatHostAudioApiStatus,
       firstTriggerTimingStatus: reverified.firstTriggerTimingStatus,
       audibleHumanConfirmationStatus: reverified.audibleHumanConfirmationStatus,
+      audibleConfirmationSource: reverified.audibleConfirmationSource || null,
     };
     const slotOverallStatus = computeSlotOverallStatus(slotVerdicts, slot);
 
@@ -925,6 +1033,8 @@ function summarizeImportedEvidence({ preflight, packageDir = null, verifiedInput
       deviceInfo: reverified.deviceInfo || null,
       rawLogSha256: lowerHash,
       packageBindingSource: item.importInfo.packageBindingSource || null,
+      audibleConfirmationSource: reverified.audibleConfirmationSource || null,
+      audibleConfirmation: reverified.audibleConfirmation || null,
       verdicts: slotVerdicts,
       manualChecklistGaps: reverified.manualChecklistGaps || [],
       audioDriver: reverified.audioDriver || null,
@@ -1008,6 +1118,7 @@ function main() {
     lifecycleSource: opts.lifecycleSource,
     heardAudio: opts.heardAudio,
     operatorConfirmed: opts.operatorConfirmed,
+    audibleSource: opts.audibleSource,
     cueDescription: opts.cueDescription,
     confirmedAt: opts.confirmedAt,
     platformMemoryMB: opts.platformMemoryMB,
