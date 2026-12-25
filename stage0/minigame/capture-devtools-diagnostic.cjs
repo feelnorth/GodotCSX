@@ -292,6 +292,9 @@ async function main() {
   let diagRawText = null;
   let panelStatusObj = null;
   let panelTransferInfo = null;
+  let panelConsoleLines = null;
+  let vconsoleExport = null;
+  let vconsoleExportPath = null;
   let clipboardRoundTrip = null;
   let diagFileRedactedPath = null;
   let payloadChecks = [];
@@ -346,6 +349,15 @@ async function main() {
               if (fs.existsSync(statusPath)) {
                 try { panelStatusObj = JSON.parse(fs.readFileSync(statusPath, 'utf8')); } catch {}
               }
+              const consolePath = `${foundPath}.console.json`;
+              if (fs.existsSync(consolePath)) {
+                try {
+                  const consoleObj = JSON.parse(fs.readFileSync(consolePath, 'utf8'));
+                  if (consoleObj && Array.isArray(consoleObj.lines)) {
+                    panelConsoleLines = consoleObj.lines.map(String);
+                  }
+                } catch {}
+              }
             }
           } else {
             parsed = JSON.parse(rawText);
@@ -363,8 +375,18 @@ async function main() {
             const hasMemSample = texts.some(t => t.includes('GODOTCSX_MEMORY_SAMPLE='));
             const hasProbeDone = !opts.interactiveProbe || texts.some(t => t.includes('GODOTCSX_EVENT_INJECTION_PROBE=PASS'));
             const hasAudioProbeDone = !opts.audioProbe || texts.some(t => t.includes('GODOTCSX_AUDIO_PROBE=PASS'));
+            const hasConsoleExportMarker = Boolean(
+              Array.isArray(panelConsoleLines)
+              && panelConsoleLines.some(l => l.includes('GODOTCSX_ACCEPTANCE_PANEL_CONSOLE_EXPORT=PASS'))
+            );
             const hasPanelExportDone = !opts.acceptancePanelWalkthrough
-              || Boolean(panelStatusObj && (panelStatusObj.status === 'clipboard_ok' || panelStatusObj.status === 'keyboard_fallback_ok') && panelTransferInfo && parsed.audibleConfirmation?.operatorConfirmed);
+              || Boolean(
+                panelStatusObj
+                && (panelStatusObj.status === 'console_export_ok' || panelStatusObj.status === 'clipboard_ok' || panelStatusObj.status === 'keyboard_fallback_ok')
+                && panelTransferInfo
+                && hasConsoleExportMarker
+                && parsed.audibleConfirmation?.operatorConfirmed
+              );
             if (hasFatal) {
               observedFatalDuringPoll = true;
               if (!firstFatalAt) firstFatalAt = Date.now();
@@ -373,8 +395,62 @@ async function main() {
             if (hasQueueFree && hasFirstFrame && hasTimeline && hasProbeDone && hasAudioProbeDone && hasPanelExportDone) {
               coreMilestonesComplete = true;
               if (!allCoreSeenAt) allCoreSeenAt = Date.now();
+              if (opts.acceptancePanelWalkthrough && !vconsoleExport && Array.isArray(panelConsoleLines)) {
+                const summaryLine = panelConsoleLines.find(l => l.includes('GODOTCSX_ACCEPTANCE_PANEL_CONSOLE_EXPORT=PASS')) || '';
+                const partsMatch = summaryLine.match(/\bparts=(\d+)/);
+                const shaMatch = summaryLine.match(/\bsha256=([0-9a-f]{64})/i);
+                const declaredParts = partsMatch ? Number(partsMatch[1]) : null;
+                const declaredSha = shaMatch ? shaMatch[1].toLowerCase() : null;
+                const chunkLines = panelConsoleLines.filter(l => l.startsWith('<<<GODOTCSX_ACCEPTANCE_CHUNK '));
+                const chunkLengths = chunkLines.map(l => l.length);
+                const maxLineChars = chunkLengths.length > 0 ? Math.max(...chunkLengths) : 0;
+                const allSingleLine = chunkLines.every(l => !/[\r\n]/.test(l));
+                const allWithin2000Chars = chunkLines.every(l => l.length <= 2000);
+                const leakedIntoRecords = texts.some(
+                  t => t.includes('<<<GODOTCSX_ACCEPTANCE_CHUNK') || t.includes('GODOTCSX_ACCEPTANCE_PANEL_CONSOLE_EXPORT=')
+                );
+                const zeroLeakIntoPanelRecords = !leakedIntoRecords;
+                const countMatches = declaredParts !== null && chunkLines.length === declaredParts && chunkLines.length > 0;
+                const shaMatches = Boolean(declaredSha && declaredSha === panelTransferInfo.fullSha256);
+                const vconsoleText = `${panelConsoleLines.map(line => `[log] ${line}`).join('\r\n')}\r\n`;
+                const scrubbedVc = redactSensitiveText(vconsoleText, secrets);
+                if (scrubbedVc !== vconsoleText) {
+                  throw new Error('Captured vConsole export lines contained an unredacted secret.');
+                }
+                vconsoleExportPath = path.join(outputDir, `${runId}-vconsole-export.log`);
+                fs.writeFileSync(vconsoleExportPath, vconsoleText, 'utf8');
+                const vconsolePassed = countMatches && shaMatches && allSingleLine && allWithin2000Chars && zeroLeakIntoPanelRecords;
+                vconsoleExport = {
+                  status: vconsolePassed ? 'passed' : 'failed',
+                  enableDebug: panelStatusObj.enableDebug ?? null,
+                  parts: chunkLines.length,
+                  declaredParts,
+                  maxLineChars,
+                  chunkLengths,
+                  allSingleLine,
+                  allWithin2000Chars,
+                  zeroLeakIntoPanelRecords,
+                  fullSha256: declaredSha,
+                  totalConsoleLines: panelConsoleLines.length,
+                  vconsoleFilePath: vconsoleExportPath,
+                  summaryLine,
+                };
+              }
               if (opts.acceptancePanelWalkthrough && !clipboardRoundTrip) {
-                if (panelStatusObj.status === 'clipboard_ok') {
+                if (panelStatusObj.status === 'console_export_ok') {
+                  clipboardRoundTrip = {
+                    status: 'skipped_vconsole_primary',
+                    verified: false,
+                    keyboardFallbackVerified: false,
+                    vconsolePrimaryVerified: Boolean(vconsoleExport && vconsoleExport.status === 'passed'),
+                    totalChunks: panelStatusObj.consoleParts ?? panelTransferInfo.totalChunks,
+                    chunkChars: panelStatusObj.consoleChunkChars || (vconsoleExport ? vconsoleExport.chunkLengths : null),
+                    maxChunkChars: panelStatusObj.consoleMaxLineChars ?? (vconsoleExport ? vconsoleExport.maxLineChars : null),
+                    fullSha256: panelTransferInfo.fullSha256,
+                    compressedMB: Number((panelTransferInfo.compressedBytes / 1048576).toFixed(3)),
+                    uncompressedMB: Number((panelTransferInfo.uncompressedBytes / 1048576).toFixed(3)),
+                  };
+                } else if (panelStatusObj.status === 'clipboard_ok') {
                   // R1 #5: Read the ACTUAL OS clipboard written by wx.setClipboardData in WeChat DevTools!
                   await new Promise(r => setTimeout(r, 300));
                   const clipText = readOsClipboardText();
@@ -511,7 +587,14 @@ async function main() {
     && Boolean(parsedStartupTimeline)
     && (!opts.interactiveProbe || redactedRecords.some(r => r.text.includes('GODOTCSX_EVENT_INJECTION_PROBE=PASS')))
     && (!opts.audioProbe || redactedRecords.some(r => r.text.includes('GODOTCSX_AUDIO_PROBE=PASS')))
-    && (!opts.acceptancePanelWalkthrough || Boolean(panelStatusObj && panelTransferInfo && clipboardRoundTrip && (clipboardRoundTrip.verified || clipboardRoundTrip.keyboardFallbackVerified)));
+    && (!opts.acceptancePanelWalkthrough || Boolean(
+      panelStatusObj
+      && panelTransferInfo
+      && vconsoleExport
+      && vconsoleExport.status === 'passed'
+      && clipboardRoundTrip
+      && (clipboardRoundTrip.vconsolePrimaryVerified || clipboardRoundTrip.verified || clipboardRoundTrip.keyboardFallbackVerified)
+    ));
   const hasFatalRecord = redactedRecords.some(r =>
     r.level === 'wx.onError' || r.level === 'wx.onUnhandledRejection' || r.level === 'error'
     || /GODOTCSX_\S*=FAIL|GODOTCSX_MINIGAME=FAIL|TypeError:|ReferenceError:|RuntimeError:|CompileError|LinkError|Uncaught/i.test(r.text)
@@ -631,11 +714,15 @@ async function main() {
     }
   }
 
+  if (vconsoleExport) {
+    result.vconsoleExport = vconsoleExport;
+  }
   if (clipboardRoundTrip) {
     result.clipboardRoundTrip = {
       status: clipboardRoundTrip.status || (clipboardRoundTrip.verified ? 'passed' : 'failed'),
       verified: Boolean(clipboardRoundTrip.verified),
       keyboardFallbackVerified: Boolean(clipboardRoundTrip.keyboardFallbackVerified),
+      vconsolePrimaryVerified: Boolean(clipboardRoundTrip.vconsolePrimaryVerified),
       clipboardErrno: clipboardRoundTrip.clipboardErrno ?? null,
       clipboardError: clipboardRoundTrip.clipboardError ?? null,
       error: clipboardRoundTrip.error || null,
@@ -657,7 +744,9 @@ async function main() {
   console.log(JSON.stringify({
     runId,
     outPath,
-    panelExportPath: clipboardRoundTripPath || panelExportPath,
+    vconsoleExportPath,
+    vconsoleExport: result.vconsoleExport || null,
+    panelExportPath: vconsoleExportPath || clipboardRoundTripPath || panelExportPath,
     panelFileExportPath: panelExportPath,
     clipboardRoundTripPath,
     clipboardRoundTrip: result.clipboardRoundTrip || null,

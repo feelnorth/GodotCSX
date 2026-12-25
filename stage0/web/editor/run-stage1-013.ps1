@@ -1,6 +1,6 @@
 ﻿[CmdletBinding()]
 param(
-    [string]$OutputDir = ".generated-checks/work-orders/stage1/stage1-013/implementation-04",
+    [string]$OutputDir = ".generated-checks/work-orders/stage1/stage1-013/implementation-05",
     [string]$GodotEditor = $env:GODOT_EDITOR,
     [string]$DevToolsCli = "D:\soft\微信开发工具\微信web开发者工具\cli.bat",
     [string]$AppIdConfig = "",
@@ -69,7 +69,7 @@ function Get-Stage1013ProtectedDirs([string]$CanonRepo) {
     $s013Root = Join-Path $stage1Root "stage1-013"
     if (Test-Path -LiteralPath $s013Root -PathType Container) {
         foreach ($d in (Get-ChildItem -LiteralPath $s013Root -Directory -ErrorAction SilentlyContinue)) {
-            if ($d.Name -match '^(?:review|recheck|verification|release)-' -or $d.Name -match '^implementation-0[1-3]$' -or $d.Name -match '^rerun-(?:0[1-9]|1[0-1])$') {
+            if ($d.Name -match '^(?:review|recheck|verification|release|android-device)-' -or $d.Name -eq 'formal-qr' -or $d.Name -match '^implementation-0[1-4]$' -or $d.Name -match '^rerun-(?:0[1-9]|1[0-3])$') {
                 $protectedDirs.Add($d.FullName)
             }
         }
@@ -159,6 +159,7 @@ function Assert-SafeStage1013OutputDir([string]$CandidateOutRoot, [string]$RepoR
             "probe-012-replay.json",
             "probe-013b-replay.json",
             "probe-013c-replay.json",
+            "probe-013d-replay.json",
             "rerun-stability-summary.json",
             "account-id-audit.json",
             "export-chunk-sizing.json",
@@ -166,6 +167,9 @@ function Assert-SafeStage1013OutputDir([string]$CandidateOutRoot, [string]$RepoR
             "devtools-sessions.log",
             "repackage.log",
             "tests-regression.log",
+            "unit-tests-real-clock.log",
+            "unit-tests-plus30d-clock.log",
+            "git-bash-rerun14.log",
             "REPORT.md",
             "ANDROID-QR-ACCEPTANCE-GUIDE.md",
             "DEVICE-CAPTURE-CHECKLIST.md",
@@ -832,22 +836,28 @@ fs.writeFileSync(path.join(process.argv[3], "data", "stage1-config.json"), JSON.
             return (($panelRaw -join "`n") | ConvertFrom-Json)
         }
         $panelInfo = $panelRun.info
-        if (-not $panelInfo.panelExportPath -or -not (Test-Path -LiteralPath $panelInfo.panelExportPath)) {
-            throw "Acceptance-panel simulator walkthrough did not produce panelExportPath"
+        if (-not $panelInfo.vconsoleExportPath -or -not (Test-Path -LiteralPath $panelInfo.vconsoleExportPath)) {
+            throw "Acceptance-panel simulator walkthrough did not produce vconsoleExportPath"
         }
         $panelWalkthroughCapture = Get-Content -LiteralPath $panelInfo.outPath -Raw | ConvertFrom-Json
-        if (-not $panelWalkthroughCapture.clipboardRoundTrip -or (-not $panelWalkthroughCapture.clipboardRoundTrip.verified -and -not $panelWalkthroughCapture.clipboardRoundTrip.keyboardFallbackVerified)) {
-            throw "Acceptance-panel simulator walkthrough failed export path verification (neither clipboard nor keyboard fallback succeeded): $($panelWalkthroughCapture.clipboardRoundTrip | ConvertTo-Json -Compress)"
+        if (-not $panelWalkthroughCapture.vconsoleExport -or $panelWalkthroughCapture.vconsoleExport.status -ne "passed" -or -not $panelWalkthroughCapture.vconsoleExport.allSingleLine -or -not $panelWalkthroughCapture.vconsoleExport.allWithin2000Chars -or -not $panelWalkthroughCapture.vconsoleExport.zeroLeakIntoPanelRecords) {
+            throw "Acceptance-panel simulator walkthrough failed vConsole single-line chunk export verification: $($panelWalkthroughCapture.vconsoleExport | ConvertTo-Json -Compress)"
         }
-        # Verify OS-clipboard chunked compressed export imports ZERO-EDIT via import-wechat-evidence.cjs!
-        & $node $importerScript import --preflight $preflightPath --raw $panelInfo.panelExportPath --target wechat-devtools --output $devtoolsPanelImportedPath | Out-Null
+        if (-not $panelWalkthroughCapture.clipboardRoundTrip -or (-not $panelWalkthroughCapture.clipboardRoundTrip.vconsolePrimaryVerified -and -not $panelWalkthroughCapture.clipboardRoundTrip.verified -and -not $panelWalkthroughCapture.clipboardRoundTrip.keyboardFallbackVerified)) {
+            throw "Acceptance-panel simulator walkthrough failed export path verification: $($panelWalkthroughCapture.clipboardRoundTrip | ConvertTo-Json -Compress)"
+        }
+        # R9 #6: Verify authentic vConsole-formatted ([log] + CRLF) exported log imports ZERO-EDIT via import-wechat-evidence.cjs!
+        & $node $importerScript import --preflight $preflightPath --raw $panelInfo.vconsoleExportPath --target wechat-devtools --output $devtoolsPanelImportedPath | Out-Null
         if ($LASTEXITCODE -ne 0) {
             Write-DevToolsSessionLog "[DEVTOOLS_VERIFICATION_FAILURE] label=stage1-013-acceptance-panel-walkthrough retry_allowed=false reason=panel_export_import_failed runId=$($panelInfo.runId)"
-            throw "Exported acceptance-panel record failed zero-edit importer verification"
+            throw "Exported acceptance-panel vConsole log failed zero-edit importer verification"
         }
         $panelWalkthroughImported = Get-Content -LiteralPath $devtoolsPanelImportedPath -Raw | ConvertFrom-Json
         if ($panelWalkthroughImported.importInfo.rawInputFormat -ne "chunked-compressed") {
-            throw "Expected chunked-compressed import format from clipboard round-trip, got '$($panelWalkthroughImported.importInfo.rawInputFormat)'"
+            throw "Expected chunked-compressed import format from vConsole export, got '$($panelWalkthroughImported.importInfo.rawInputFormat)'"
+        }
+        if ($panelWalkthroughImported.importInfo.chunkTransferInfo.sourceContainerFormat -ne "vconsole-log") {
+            throw "Expected sourceContainerFormat='vconsole-log' from vConsole export, got '$($panelWalkthroughImported.importInfo.chunkTransferInfo.sourceContainerFormat)'"
         }
         if (-not $panelWalkthroughImported.sourceEnvelope.naclSelfTest -or -not $panelWalkthroughImported.sourceEnvelope.naclSelfTest.ok) {
             throw "Acceptance-panel tweetnacl self-test failed or missing in simulator walkthrough"
@@ -927,7 +937,7 @@ fs.writeFileSync(path.join(process.argv[3], "data", "stage1-config.json"), JSON.
     $ideInjPassed = [bool]($audioInjVerified -and $audioInjVerified.status -eq "passed" -and $audioInjVerified.touchChain.status -eq "passed" -and $audioInjVerified.resumeChain.status -eq "passed" -and $audioInjVerified.hostAudioChain.status -eq "passed" -and $audioInjVerified.wechatHostAudioProgressStatus -eq "passed")
     $idePatchAppliedPassed = [bool]($patchAppliedVerified -and $patchAppliedVerified.status -eq "passed" -and $patchAppliedParsed -and $patchAppliedParsed.status -eq "APPLIED")
     $idePatchFallbackPassed = [bool]($patchFallbackVerified -and $patchFallbackVerified.status -eq "passed" -and $patchFallbackParsed -and $patchFallbackParsed.status -eq "FALLBACK_BASE")
-    $idePanelPassed = [bool]($panelWalkthroughImported -and $panelWalkthroughImported.verified.status -eq "passed" -and $panelWalkthroughImported.importInfo.rawInputFormat -eq "chunked-compressed" -and $panelWalkthroughCapture -and $panelWalkthroughCapture.clipboardRoundTrip -and ($panelWalkthroughCapture.clipboardRoundTrip.verified -or $panelWalkthroughCapture.clipboardRoundTrip.keyboardFallbackVerified) -and ($panelWalkthroughCapture.lines -contains "GODOTCSX_ACCEPTANCE_PANEL_GL=READY") -and $panelWalkthroughImported.sourceEnvelope.naclSelfTest -and $panelWalkthroughImported.sourceEnvelope.naclSelfTest.ok)
+    $idePanelPassed = [bool]($panelWalkthroughImported -and $panelWalkthroughImported.verified.status -eq "passed" -and $panelWalkthroughImported.importInfo.rawInputFormat -eq "chunked-compressed" -and $panelWalkthroughImported.importInfo.chunkTransferInfo.sourceContainerFormat -eq "vconsole-log" -and $panelWalkthroughCapture -and $panelWalkthroughCapture.vconsoleExport -and $panelWalkthroughCapture.vconsoleExport.status -eq "passed" -and $panelWalkthroughCapture.vconsoleExport.allSingleLine -and $panelWalkthroughCapture.vconsoleExport.allWithin2000Chars -and $panelWalkthroughCapture.vconsoleExport.zeroLeakIntoPanelRecords -and $panelWalkthroughCapture.clipboardRoundTrip -and ($panelWalkthroughCapture.clipboardRoundTrip.vconsolePrimaryVerified -or $panelWalkthroughCapture.clipboardRoundTrip.verified -or $panelWalkthroughCapture.clipboardRoundTrip.keyboardFallbackVerified) -and ($panelWalkthroughCapture.lines -contains "GODOTCSX_ACCEPTANCE_PANEL_GL=READY") -and $panelWalkthroughImported.sourceEnvelope.naclSelfTest -and $panelWalkthroughImported.sourceEnvelope.naclSelfTest.ok)
     $androidDevices = @($probe.devices.android.devices)
     $iosDevices = @($probe.devices.ios.devices)
 
@@ -1202,6 +1212,14 @@ fs.writeFileSync(path.join(process.argv[3], "data", "stage1-config.json"), JSON.
                 status = if ($idePanelPassed) { "passed" } else { "blocked" }
                 countsAsRealDeviceOrHumanListening = $false
                 panelGlReady = [bool]($panelWalkthroughCapture -and ($panelWalkthroughCapture.lines -contains "GODOTCSX_ACCEPTANCE_PANEL_GL=READY"))
+                enableDebugDetected = if ($panelWalkthroughCapture -and $panelWalkthroughCapture.vconsoleExport) { $panelWalkthroughCapture.vconsoleExport.enableDebug } else { $null }
+                vconsoleExportStatus = if ($panelWalkthroughCapture -and $panelWalkthroughCapture.vconsoleExport) { $panelWalkthroughCapture.vconsoleExport.status } else { "not_run" }
+                vconsoleExportParts = if ($panelWalkthroughCapture -and $panelWalkthroughCapture.vconsoleExport) { $panelWalkthroughCapture.vconsoleExport.parts } else { $null }
+                vconsoleExportMaxLineChars = if ($panelWalkthroughCapture -and $panelWalkthroughCapture.vconsoleExport) { $panelWalkthroughCapture.vconsoleExport.maxLineChars } else { $null }
+                vconsoleExportAllSingleLine = [bool]($panelWalkthroughCapture -and $panelWalkthroughCapture.vconsoleExport -and $panelWalkthroughCapture.vconsoleExport.allSingleLine)
+                vconsoleExportAllWithin2000Chars = [bool]($panelWalkthroughCapture -and $panelWalkthroughCapture.vconsoleExport -and $panelWalkthroughCapture.vconsoleExport.allWithin2000Chars)
+                vconsoleExportZeroLeakIntoPanelRecords = [bool]($panelWalkthroughCapture -and $panelWalkthroughCapture.vconsoleExport -and $panelWalkthroughCapture.vconsoleExport.zeroLeakIntoPanelRecords)
+                sourceContainerFormat = if ($panelWalkthroughImported -and $panelWalkthroughImported.importInfo.chunkTransferInfo) { $panelWalkthroughImported.importInfo.chunkTransferInfo.sourceContainerFormat } else { $null }
                 clipboardExportStatus = if ($panelWalkthroughCapture -and $panelWalkthroughCapture.clipboardRoundTrip) { $panelWalkthroughCapture.clipboardRoundTrip.status } else { "not_run" }
                 clipboardRoundTripVerified = [bool]($panelWalkthroughCapture -and $panelWalkthroughCapture.clipboardRoundTrip -and $panelWalkthroughCapture.clipboardRoundTrip.verified)
                 keyboardFallbackVerified = [bool]($panelWalkthroughCapture -and $panelWalkthroughCapture.clipboardRoundTrip -and $panelWalkthroughCapture.clipboardRoundTrip.keyboardFallbackVerified)
@@ -1222,6 +1240,7 @@ fs.writeFileSync(path.join(process.argv[3], "data", "stage1-config.json"), JSON.
                 postCloseAppIdScrubbed = if ($panelWalkthroughCapture) { [bool]$panelWalkthroughCapture.postCloseAppIdScrubbed } else { $false }
                 postCloseUrlCheckRestored = if ($panelWalkthroughCapture) { [bool]$panelWalkthroughCapture.postCloseUrlCheckRestored } else { $false }
                 importedEvidence = if ($panelWalkthroughImported) { (& $relPath $devtoolsPanelImportedPath) } else { $null }
+                vconsoleExportFile = if ($panelInfo -and $panelInfo.vconsoleExportPath) { (& $relPath $panelInfo.vconsoleExportPath) } else { $null }
                 clipboardRoundTripFile = if ($panelInfo -and $panelInfo.clipboardRoundTripPath) { (& $relPath $panelInfo.clipboardRoundTripPath) } else { $null }
                 rawPanelExport = if ($panelInfo -and $panelInfo.panelFileExportPath) { (& $relPath $panelInfo.panelFileExportPath) } else { $null }
                 rawCapture = if ($panelWalkthroughCapture) { (& $relPath (Join-Path $diagDir ($panelWalkthroughCapture.runId + "-capture.redacted.json"))) } else { $null }

@@ -1965,7 +1965,15 @@ function computeProtectedStageDirs({ repoRoot = REPO_ROOT, activeWorkOrder = nul
   const stage1013Dir = path.join(stage1Root, 'stage1-013');
   if (fs.existsSync(stage1013Dir)) {
     for (const entry of fs.readdirSync(stage1013Dir, { withFileTypes: true })) {
-      if (entry.isDirectory() && /^(?:review|recheck|verification|release)-/i.test(entry.name)) {
+      if (
+        entry.isDirectory()
+        && (
+          /^(?:review|recheck|verification|release|android-device)-/i.test(entry.name)
+          || /^formal-qr$/i.test(entry.name)
+          || /^implementation-0[1-4]$/i.test(entry.name)
+          || /^rerun-(?:0[1-9]|1[0-3])$/i.test(entry.name)
+        )
+      ) {
         protectedDirs.push(path.join(stage1013Dir, entry.name));
       }
     }
@@ -5516,6 +5524,7 @@ function decodeAcceptancePanelChunkedText(rawText) {
   const text = String(rawText ?? '');
   const markerCount = (text.match(/<<<GODOTCSX_ACCEPTANCE_CHUNK\b/g) || []).length;
   assert(markerCount > 0, 'No GODOTCSX_ACCEPTANCE_CHUNK markers found in text');
+  const isVConsoleFormat = /^\[(?:log|info|warn|error)\]\s/m.test(text);
 
   const blockRe = /<<<GODOTCSX_ACCEPTANCE_CHUNK\s+v=(\d+)\s+session=([^\s>]+)\s+part=(\d+)\/(\d+)\s+sha256=([0-9a-f]{64})\s+encoding=([a-z0-9_-]+)>>>([\s\S]*?)<<<END_GODOTCSX_ACCEPTANCE_CHUNK\s+part=(\d+)\/(\d+)\s+sha256=([0-9a-f]{64})>>>/gi;
   const groups = new Map();
@@ -5542,13 +5551,14 @@ function decodeAcceptancePanelChunkedText(rawText) {
     assert.equal(partNum, endPartNum, `Chunk header part ${partNum}/${totalNum} disagrees with footer part ${endPartNum}/${endTotalNum}`);
     assert.equal(totalNum, endTotalNum, `Chunk header total ${totalNum} disagrees with footer total ${endTotalNum}`);
     assert.equal(sha, endSha, `Chunk ${partNum}/${totalNum} header sha256 disagrees with footer sha256`);
-    assert(Number.isInteger(totalNum) && totalNum >= 1 && totalNum <= 256, `Invalid chunk total count: ${totalNum}`);
+    assert(Number.isInteger(totalNum) && totalNum >= 1 && totalNum <= 999, `Invalid chunk total count: ${totalNum}`);
     assert(Number.isInteger(partNum) && partNum >= 1 && partNum <= totalNum, `Out-of-range chunk part ${partNum}/${totalNum}`);
 
     const cleanedB64 = payloadRaw.replace(/\s+/g, '');
     assert(cleanedB64.length > 0 && /^[A-Za-z0-9+/=]+$/.test(cleanedB64), `Corrupted base64 payload in chunk ${partNum}/${totalNum}`);
 
-    let group = groups.get(sha);
+    const groupKey = `${sha}|${totalNum}`;
+    let group = groups.get(groupKey);
     if (!group) {
       group = {
         sha,
@@ -5569,7 +5579,7 @@ function decodeAcceptancePanelChunkedText(rawText) {
         compressedBytes: 0,
         uncompressedBytes: 0,
       };
-      groups.set(sha, group);
+      groups.set(groupKey, group);
     } else {
       assert.equal(session, group.session, `Mixed sessions within chunk group sha256=${sha.slice(0, 12)}: '${session}' != '${group.session}'`);
       assert.equal(totalNum, group.totalNum, `Inconsistent chunk total within chunk group sha256=${sha.slice(0, 12)}: ${totalNum} != ${group.totalNum}`);
@@ -5702,7 +5712,7 @@ function decodeAcceptancePanelChunkedText(rawText) {
 
   if (completeGroups.length === 0) {
     const details = allGroups.map(
-      g => `[session=${g.session} sha256=${g.sha.slice(0, 12)} have=${g.parts.size}/${g.totalNum} missing=${g.missingParts.join(',')}]`
+      g => `[session=${g.session} sha256=${g.sha.slice(0, 12)} found=${g.parts.size}/${g.totalNum} missing=${g.missingParts.join(',')}]`
     ).join('; ');
     assert.fail(`No complete acceptance chunk export group found (${allGroups.length} incomplete group(s)): ${details}`);
   }
@@ -5732,6 +5742,7 @@ function decodeAcceptancePanelChunkedText(rawText) {
   return {
     envelope: selected.envelope,
     transferInfo: {
+      sourceContainerFormat: isVConsoleFormat ? 'vconsole-log' : 'chunked-text',
       session: selected.session,
       encoding: selected.encoding,
       totalChunks: selected.totalNum,

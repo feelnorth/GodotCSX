@@ -42,8 +42,12 @@ const {
   buildDataPatch,
 } = require('../../minigame/build-data-patch.cjs');
 const {
+  MAX_CONSOLE_CHUNK_CHARS,
+  MAX_FALLBACK_COPY_CHUNK_CHARS,
   MAX_CHUNK_CHARS,
+  DEBUG_REQUIRED_BANNER,
   redactExportText,
+  detectEnableDebug,
   collectAllowedDeviceMetadata,
   createCalibratedMonotonicClock,
   encodeAcceptanceExportChunks,
@@ -844,10 +848,11 @@ test('STAGE1-013 R1: vendored fflate integrity, compact chunked export (<=8000 c
     const payload = tracker.buildExportPayload({ deviceMeta: devMeta, records: recs });
     assert.equal(payload.lines, undefined, 'Compact export payload must not duplicate lines array');
 
-    // Default 8,000-char cap produces <= 3 chunks and every chunk <= 8,000 chars
-    const encoded8k = encodeAcceptanceExportChunks(payload);
-    assert(encoded8k.maxChunkChars <= MAX_CHUNK_CHARS, `Chunk exceeded ${MAX_CHUNK_CHARS}: ${encoded8k.maxChunkChars}`);
-    assert(encoded8k.totalChunks <= 3, `Expected <= 3 chunks for short-gesture session, got ${encoded8k.totalChunks}`);
+    // Default 4,500-char fallback copy cap produces compact chunks and every chunk <= 4,500 chars
+    const encodedDefault = encodeAcceptanceExportChunks(payload);
+    assert(encodedDefault.maxChunkChars <= MAX_FALLBACK_COPY_CHUNK_CHARS, `Chunk exceeded ${MAX_FALLBACK_COPY_CHUNK_CHARS}: ${encodedDefault.maxChunkChars}`);
+    assert(encodedDefault.totalChunks <= 4, `Expected <= 4 chunks for short-gesture session at 4500-char cap, got ${encodedDefault.totalChunks}`);
+    assert(encodedDefault.consoleMaxChunkChars <= MAX_CONSOLE_CHUNK_CHARS, `Console chunk exceeded ${MAX_CONSOLE_CHUNK_CHARS}: ${encodedDefault.consoleMaxChunkChars}`);
 
     // Force 3 chunks via maxChunkChars=3000 so we test multi-chunk out-of-order noisy WeChat chat reassembly thoroughly!
     const encoded3 = encodeAcceptanceExportChunks(payload, { maxChunkChars: 3000 });
@@ -963,7 +968,7 @@ test('STAGE1-013 R1: vendored fflate integrity, compact chunked export (<=8000 c
         if (fail) fail({ errno: 1026, errMsg: 'setClipboardData:fail please go to mp to announce your privacy usage' });
       },
       showKeyboard: ({ defaultValue, maxLength, multiple, confirmHold, success }) => {
-        assert(defaultValue.length <= 8000 && maxLength === 8000 && multiple === true);
+        assert(defaultValue.length <= MAX_FALLBACK_COPY_CHUNK_CHARS && maxLength === MAX_FALLBACK_COPY_CHUNK_CHARS && multiple === true);
         assert.equal(confirmHold, false, 'P2 #4: showKeyboard must use confirmHold=false so Done dismisses keyboard');
         kbChunks.push(defaultValue);
         if (success) success({ errMsg: 'showKeyboard:ok', height: 200 });
@@ -2070,6 +2075,345 @@ test('STAGE1-013 R8: degraded menu opens only after all 8 pre-export items compl
       assert.equal(imp.verified.resumeChain.qualifiedPostResumeTouchCycles, 3);
       assert.equal(imp.verified.resumeChain.passThroughNoTouchCycles, 1);
     }
+  } finally {
+    fs.rmSync(fix.runDir, { recursive: true, force: true });
+    fs.rmSync(workDir, { recursive: true, force: true });
+  }
+});
+
+test('STAGE1-013 R9: vConsole single-line <=2000-char chunk print, zero self-ingestion, 1000-line evicted vConsole zero-edit import, multi-reexport, missing-part errors, and enableDebug UX/fallback (synthetic only)', () => {
+  const kp = generateEphemeralEd25519KeyPair();
+  const fix = createFixturePackage({ dataPatchPublicKey: kp.publicKeyBase64, dataPatchMinVersion: 2 });
+  const workDir = makeTempDir('godotcsx-013-r9-');
+  const panelSrc = fs.readFileSync(path.join(REPO_ROOT, 'stage0', 'minigame', 'android-acceptance-panel.js'), 'utf8');
+  const fflateMod = require('../../minigame/vendor/fflate-0.8.2.umd.min.js');
+  const dprMod = require('../../minigame/data-patch-runtime.js');
+
+  try {
+    const baseLines = buildManualPanelFullLines(fix.preflight, { sessionId: 'sess-r9vc001', platform: 'android', sdkVersion: '3.18.1' });
+
+    // Helper: create isolated VM running android-acceptance-panel.js with configurable enableDebug & wx mode.
+    function makeR9Harness({ sessionId = 'sess-r9vc001', enableDebug = null, frozenWx = false, clipboardErrno1026 = false } = {}) {
+      const rawConsoleOutput = [];
+      const clipboardWrites = [];
+      const keyboardWrites = [];
+      const modals = [];
+      const sheets = [];
+      const onShowCbs = [];
+      const pendingTimers = [];
+      let wallMs = (Date.parse(fix.preflight.packageGeneratedAt) || Date.now()) + 120_000;
+      let monoMs = 0;
+
+      const appBaseInfo = { version: '8.0.54', SDKVersion: '3.18.1' };
+      if (typeof enableDebug === 'boolean') appBaseInfo.enableDebug = enableDebug;
+
+      const wxObj = {
+        getDeviceInfo: () => ({ platform: 'android', system: 'Android 14', brand: 'Synthetic', model: 'SynPhone-01' }),
+        getAppBaseInfo: () => appBaseInfo,
+        getWindowInfo: () => ({ windowWidth: 390, windowHeight: 844, pixelRatio: 2 }),
+        createCanvas: () => ({ getContext: () => null }),
+        onTouchStart: () => {},
+        onTouchMove: () => {},
+        onTouchEnd: () => {},
+        onTouchCancel: () => {},
+        onShow: cb => { onShowCbs.push(cb); },
+        setClipboardData: ({ data, success, fail }) => {
+          if (clipboardErrno1026) {
+            if (fail) fail({ errno: 1026, errMsg: 'setClipboardData:fail privacy restricted' });
+            return;
+          }
+          clipboardWrites.push(data);
+          if (success) success();
+        },
+        showKeyboard: opts => {
+          keyboardWrites.push(opts);
+          if (opts && opts.success) opts.success({ errMsg: 'showKeyboard:ok', height: 220 });
+        },
+        hideKeyboard: () => {},
+        showModal: opts => { modals.push(opts); },
+        showToast: () => {},
+        showActionSheet: opts => { sheets.push(opts); },
+      };
+      if (frozenWx) Object.freeze(wxObj);
+
+      const RealDate = Date;
+      class MockDate extends RealDate {
+        constructor(...args) {
+          if (args.length === 0) super(wallMs);
+          else super(...args);
+        }
+        static now() { return wallMs; }
+      }
+
+      const sandbox = vm.createContext({
+        console: {
+          log: (...a) => rawConsoleOutput.push(a.join(' ')),
+          info: (...a) => rawConsoleOutput.push(a.join(' ')),
+          warn: (...a) => rawConsoleOutput.push(a.join(' ')),
+          error: (...a) => rawConsoleOutput.push(a.join(' ')),
+        },
+        wx: wxObj,
+        Uint8Array,
+        Float32Array,
+        TextEncoder,
+        TextDecoder,
+        Date: MockDate,
+        performance: { now: () => monoMs },
+        requestAnimationFrame: () => 0,
+        setTimeout: fn => { pendingTimers.push(fn); return pendingTimers.length; },
+        clearTimeout: () => {},
+        __GODOTCSX_VENDOR_FFLATE__: fflateMod,
+        GodotCSXDataPatch: dprMod,
+      });
+      sandbox.globalThis = sandbox;
+      const box = { exports: {} };
+      vm.runInContext(`(function(module, exports){ ${panelSrc} })`, sandbox)(box, box.exports);
+
+      const panel = box.exports.installAndroidAcceptancePanel({
+        root: sandbox,
+        api: wxObj,
+        sessionId,
+        sourcePackageFingerprint: fix.preflight.packageFingerprint,
+        runtimePayloadFingerprint: fix.preflight.runtimePayloadFingerprint,
+        wasmDecompressedSha256: fix.preflight.hashes.wasmDecompressedSha256,
+        pckSha256: fix.preflight.hashes.pckSha256,
+        variant: fix.preflight.variant,
+        moduleProfile: fix.preflight.moduleProfile,
+        silentUi: false,
+      });
+
+      const feedLines = lines => {
+        for (const l of lines) {
+          if (l.startsWith('GODOTCSX_ACCEPTANCE_PANEL_READY')) continue;
+          wallMs += 15;
+          monoMs += 15;
+          sandbox.console.log(l);
+        }
+      };
+      const flushTimers = () => {
+        let guard = 0;
+        while (pendingTimers.length > 0 && guard++ < 32) {
+          const fn = pendingTimers.shift();
+          fn();
+        }
+      };
+
+      return {
+        panel,
+        sandbox,
+        rawConsoleOutput,
+        clipboardWrites,
+        keyboardWrites,
+        modals,
+        sheets,
+        onShowCbs,
+        feedLines,
+        flushTimers,
+        advanceClock: ms => { wallMs += ms; monoMs += ms; },
+      };
+    }
+
+    // 1. enableDebug === true: single-line <= 2,000-char chunks printed to rawConsoleLog, zero self-ingestion into panel.records,
+    //    NO clipboard write, NO showKeyboard call, exact vConsole modal wording, and repeat export does NOT nest/grow!
+    const h1 = makeR9Harness({ sessionId: 'sess-r9vc001', enableDebug: true });
+    assert.equal(detectEnableDebug({ getAppBaseInfo: () => ({ enableDebug: true }) }), true);
+    assert.equal(detectEnableDebug({ getAppBaseInfo: () => ({ enableDebug: false }) }), false);
+    assert.equal(detectEnableDebug({ getAppBaseInfo: () => ({}) }), null);
+    assert.equal(h1.panel.enableDebug, true);
+    assert(!h1.panel.getTopBannerText().includes(DEBUG_REQUIRED_BANNER));
+
+    h1.feedLines(baseLines);
+    // Add synthetic telemetry lines so compressed payload spans multiple <= 2,000-char console chunks (5+ chunks).
+    const syntheticFiller = [];
+    for (let k = 0; k < 160; k++) {
+      syntheticFiller.push(`GODOTCSX_SYNTH_SAMPLE seq=${k} hash=${crypto.createHash('sha256').update(`r9-synth-${k}`).digest('hex')}`);
+    }
+    h1.feedLines(syntheticFiller);
+    h1.panel.handleAudibleClick(true);
+
+    const recordsBeforeExport = h1.panel.records.length;
+    const exp1 = h1.panel.handleExportClick();
+    assert.equal(exp1.mode, 'vconsole');
+    assert.equal(h1.clipboardWrites.length, 0, 'enableDebug=true MUST NOT write clipboard');
+    assert.equal(h1.keyboardWrites.length, 0, 'enableDebug=true MUST NOT open showKeyboard');
+    assert.equal(h1.panel.hasPendingChunks(), false, 'enableDebug=true prints all chunks at once without pending copy queue');
+    assert.equal(h1.panel.tracker.state.lastExportStatus, 'console_export_ok');
+
+    // Exact modal wording check (R9 #4)
+    const expModal = h1.modals.find(m => m && typeof m.content === 'string' && m.content.includes('记录已写入调试日志'));
+    assert(expModal, 'Expected vConsole post-export modal when enableDebug=true');
+    assert(
+      expModal.content.includes(`记录已写入调试日志，共 ${exp1.total} 条；请打开 vConsole 导出日志，发到电脑`),
+      `Unexpected vConsole modal content: ${expModal.content}`
+    );
+
+    // Every emitted chunk is single-line, <= 2,000 chars, complete 1..n, followed by CONSOLE_EXPORT=PASS
+    const emittedChunks1 = h1.rawConsoleOutput.filter(l => l.startsWith('<<<GODOTCSX_ACCEPTANCE_CHUNK '));
+    const summaryLines1 = h1.rawConsoleOutput.filter(l => l.startsWith('GODOTCSX_ACCEPTANCE_PANEL_CONSOLE_EXPORT=PASS'));
+    assert(emittedChunks1.length >= 3, `Expected >= 3 console chunks for synthetic workload, got ${emittedChunks1.length}`);
+    assert.equal(emittedChunks1.length, exp1.total);
+    assert.equal(summaryLines1.length, 1);
+    assert(summaryLines1[0].includes(`session=sess-r9vc001`) && summaryLines1[0].includes(`parts=${emittedChunks1.length}`) && summaryLines1[0].includes(`sha256=${exp1.bundle.fullSha256}`));
+    for (let i = 0; i < emittedChunks1.length; i++) {
+      assert(!/[\r\n]/.test(emittedChunks1[i]), `Console chunk #${i + 1} must be strictly single-line`);
+      assert(emittedChunks1[i].length <= MAX_CONSOLE_CHUNK_CHARS, `Console chunk #${i + 1} length ${emittedChunks1[i].length} exceeded ${MAX_CONSOLE_CHUNK_CHARS}`);
+      assert(emittedChunks1[i].includes(`part=${i + 1}/${emittedChunks1.length}`), `Console chunk #${i + 1} missing part header`);
+    }
+
+    // Zero self-ingestion: panel.records MUST NOT contain any exported chunk or CONSOLE_EXPORT line,
+    // and repeating export does NOT nest or grow records!
+    assert.equal(h1.panel.records.length, recordsBeforeExport, 'Console chunk printing must NOT append to panel.records');
+    assert(!h1.panel.records.some(r => r.text.includes('<<<GODOTCSX_ACCEPTANCE_CHUNK') || r.text.includes('GODOTCSX_ACCEPTANCE_PANEL_CONSOLE_EXPORT=')), 'Exported chunks leaked into panel.records');
+    assert.equal(h1.panel.tracker.state.fatalCount, 0, 'Exported chunks must not trigger panel fatal detection');
+
+    // 2. Synthetic 1,000-line vConsole ring-buffer file (evicted boot / AOT / first 3 cycles from outer log, chunks intact at tail)
+    //    imports ZERO-EDIT via importRawWeChatEvidence(..., { targetEnvironment: 'android-device' })!
+    const syntheticNoiseBefore = [];
+    for (let n = 0; n < 1200; n++) {
+      syntheticNoiseBefore.push(`GODOTCSX_SYNTH_RING_NOISE idx=${n} note=evicts_boot_from_outer_vconsole_buffer`);
+    }
+    const allSimulatedVConsoleLines = [
+      ...h1.rawConsoleOutput.filter(l => !l.startsWith('<<<GODOTCSX_ACCEPTANCE_CHUNK ') && !l.startsWith('GODOTCSX_ACCEPTANCE_PANEL_CONSOLE_EXPORT=')),
+      ...syntheticNoiseBefore,
+      ...emittedChunks1,
+      summaryLines1[0],
+    ];
+    // Trim strictly to the last 1,000 lines just like WeChat Android vConsole ring buffer!
+    const last1000Lines = allSimulatedVConsoleLines.slice(-1000);
+    assert.equal(last1000Lines.length, 1000);
+    assert(!last1000Lines.some(l => l.includes('GODOTCSX_PACKAGE_IDENTITY=')), 'Outer 1000-line ring buffer must have evicted boot lines');
+    assert(!last1000Lines.some(l => l.includes('GODOTCSX_FIRST_FRAME=PASS')), 'Outer 1000-line ring buffer must have evicted first-frame line');
+
+    const vconsoleLogContent = `${last1000Lines.map(l => `[log] ${l}`).join('\r\n')}\r\n`;
+    const vconsoleFilePath = path.join(workDir, 'vconsole_synthetic_1000.log');
+    fs.writeFileSync(vconsoleFilePath, vconsoleLogContent, 'utf8');
+
+    const importedVc = importRawWeChatEvidence({
+      preflight: fix.preflight,
+      packageDir: fix.pkgDir,
+      rawFilePath: vconsoleFilePath,
+      targetEnvironment: 'android-device',
+    });
+    assert.equal(importedVc.importInfo.rawInputFormat, 'chunked-compressed');
+    assert.equal(importedVc.importInfo.chunkTransferInfo.sourceContainerFormat, 'vconsole-log');
+    assert.equal(importedVc.importInfo.chunkTransferInfo.totalChunks, emittedChunks1.length);
+    assert.equal(importedVc.importInfo.chunkTransferInfo.fullSha256, exp1.bundle.fullSha256);
+    assert.equal(importedVc.verified.status, 'passed');
+    assert.equal(importedVc.verdicts.audibleHumanConfirmationStatus, 'confirmed');
+    const summaryVc = summarizeImportedEvidence({
+      preflight: fix.preflight,
+      packageDir: fix.pkgDir,
+      verifiedInputs: [importedVc],
+    });
+    assert.equal(summaryVc.environments.androidDevice.status, 'passed');
+
+    // 3. Multiple re-exports in one vConsole file (including evicted early chunks of export #1 + complete newer export #2) -> selects newest!
+    h1.advanceClock(4000);
+    h1.feedLines(['GODOTCSX_SYNTH_AFTER_REEXPORT seq=999']);
+    const countBeforeExp2 = h1.rawConsoleOutput.length;
+    const exp2 = h1.panel.handleRestartExportClick();
+    assert.notEqual(exp2.bundle.fullSha256, exp1.bundle.fullSha256);
+    assert.equal(h1.panel.records.length, recordsBeforeExport + 1, 'Re-export must not nest previous export chunks into panel.records');
+    const emittedChunks2 = h1.rawConsoleOutput.slice(countBeforeExp2).filter(l => l.startsWith('<<<GODOTCSX_ACCEPTANCE_CHUNK '));
+    const summaryLine2 = h1.rawConsoleOutput.slice(countBeforeExp2).find(l => l.startsWith('GODOTCSX_ACCEPTANCE_PANEL_CONSOLE_EXPORT=PASS'));
+    assert(emittedChunks2.length >= 3 && summaryLine2);
+
+    const multiReexportVConsole = [
+      ...emittedChunks1.slice(1), // partial older export (part 1/n evicted!)
+      '[log] GODOTCSX_SYNTH_BETWEEN_EXPORTS',
+      ...emittedChunks2,          // complete newer export
+      summaryLine2,
+    ].map(l => (l.startsWith('[log] ') ? l : `[log] ${l}`)).join('\r\n') + '\r\n';
+    const multiVcPath = path.join(workDir, 'vconsole_multi_reexport.log');
+    fs.writeFileSync(multiVcPath, multiReexportVConsole, 'utf8');
+    const impMulti = importRawWeChatEvidence({
+      preflight: fix.preflight,
+      packageDir: fix.pkgDir,
+      rawFilePath: multiVcPath,
+      targetEnvironment: 'android-device',
+    });
+    assert.equal(impMulti.verified.status, 'passed');
+    assert.equal(impMulti.importInfo.chunkTransferInfo.fullSha256, exp2.bundle.fullSha256);
+    assert.equal(impMulti.importInfo.chunkTransferInfo.sourceContainerFormat, 'vconsole-log');
+    assert.equal(impMulti.importInfo.chunkTransferInfo.ignoredExportGroups.length, 1);
+    assert.equal(impMulti.importInfo.chunkTransferInfo.ignoredExportGroups[0].reason, 'incomplete_group_ignored');
+
+    // 4. Missing chunks in vConsole file -> REJECTED with explicit found=k/n and exact missing part numbers!
+    const missingTwo = emittedChunks2.filter((_, idx) => idx !== 0 && idx !== emittedChunks2.length - 1);
+    const missingVcText = missingTwo.map(l => `[log] ${l}`).join('\r\n') + '\r\n';
+    const missingVcPath = path.join(workDir, 'vconsole_missing_parts.log');
+    fs.writeFileSync(missingVcPath, missingVcText, 'utf8');
+    assert.throws(
+      () => importRawWeChatEvidence({
+        preflight: fix.preflight,
+        packageDir: fix.pkgDir,
+        rawFilePath: missingVcPath,
+        targetEnvironment: 'android-device',
+      }),
+      new RegExp(`found=${missingTwo.length}/${emittedChunks2.length}.*missing=1/${emittedChunks2.length},${emittedChunks2.length}/${emittedChunks2.length}`, 'i')
+    );
+
+    // 5. enableDebug === false: top banner warns user to open debug, fallback copy flow runs with <= 4,500 chars!
+    const hFalse = makeR9Harness({ sessionId: 'sess-r9dbgfalse', enableDebug: false, clipboardErrno1026: true });
+    assert.equal(hFalse.panel.enableDebug, false);
+    assert.equal(hFalse.panel.getTopBannerText(), DEBUG_REQUIRED_BANNER);
+    hFalse.feedLines(buildManualPanelFullLines(fix.preflight, { sessionId: 'sess-r9dbgfalse', platform: 'android', sdkVersion: '3.18.1' }));
+    hFalse.feedLines(syntheticFiller);
+    hFalse.panel.handleAudibleClick(true);
+    const fbFirst = hFalse.panel.handleExportClick();
+    assert(fbFirst.total >= 2, `Expected multi-chunk fallback copy at 4500-char cap, got ${fbFirst.total}`);
+    for (let p = 1; p < fbFirst.total; p++) hFalse.panel.handleExportClick();
+    assert.equal(hFalse.keyboardWrites.length, fbFirst.total, 'Fallback copy flow must run showKeyboard when clipboard hits errno 1026');
+    for (const kw of hFalse.keyboardWrites) {
+      assert.equal(kw.maxLength, MAX_FALLBACK_COPY_CHUNK_CHARS);
+      assert(kw.defaultValue.length <= MAX_FALLBACK_COPY_CHUNK_CHARS, `Fallback copy chunk exceeded ${MAX_FALLBACK_COPY_CHUNK_CHARS}: ${kw.defaultValue.length}`);
+      assert.equal(kw.confirmHold, false);
+    }
+    const fbFile = path.join(workDir, 'fallback-copy-4500.txt');
+    fs.writeFileSync(fbFile, hFalse.keyboardWrites.map(k => k.defaultValue).join('\n\n'), 'utf8');
+    const impFb = importRawWeChatEvidence({
+      preflight: fix.preflight,
+      packageDir: fix.pkgDir,
+      rawFilePath: fbFile,
+      targetEnvironment: 'android-device',
+    });
+    assert.equal(impFb.verified.status, 'passed');
+    assert.equal(impFb.importInfo.chunkTransferInfo.sourceContainerFormat, 'chunked-text');
+
+    // 5b. enableDebug === undefined (unreadable): keeps fallback copy flow without showing debug-required warning banner!
+    const hUndef = makeR9Harness({ sessionId: 'sess-r9dbgundef', enableDebug: null, clipboardErrno1026: false });
+    assert.equal(hUndef.panel.enableDebug, null);
+    assert(!hUndef.panel.getTopBannerText().includes(DEBUG_REQUIRED_BANNER), 'Unreadable enableDebug must not show false warning banner');
+    hUndef.feedLines(buildManualPanelFullLines(fix.preflight, { sessionId: 'sess-r9dbgundef', platform: 'android', sdkVersion: '3.18.1' }));
+    hUndef.panel.handleAudibleClick(true);
+    const uFirst = hUndef.panel.handleExportClick();
+    for (let p = 1; p < uFirst.total; p++) hUndef.panel.handleExportClick();
+    assert.equal(hUndef.clipboardWrites.length, uFirst.total, 'Unreadable enableDebug must keep existing copy flow');
+    for (const cw of hUndef.clipboardWrites) assert(cw.length <= MAX_FALLBACK_COPY_CHUNK_CHARS);
+
+    // 6. Degraded mode + enableDebug === true: ActionSheet item 3 exports directly to vConsole without clipboard/keyboard!
+    const hDeg = makeR9Harness({ sessionId: 'sess-r9degvc', enableDebug: true, frozenWx: true });
+    assert.equal(hDeg.panel.hookResults.degraded, true);
+    hDeg.feedLines(buildManualPanelFullLines(fix.preflight, { sessionId: 'sess-r9degvc', platform: 'android', sdkVersion: '3.18.1' }));
+    hDeg.flushTimers();
+    assert(hDeg.sheets.length >= 1, 'Degraded menu must open after checklist completes');
+    hDeg.sheets[hDeg.sheets.length - 1].success({ tapIndex: 1 }); // 听到了
+    assert(hDeg.sheets[hDeg.sheets.length - 1].itemList[3].includes('写入调试日志'));
+    hDeg.sheets[hDeg.sheets.length - 1].success({ tapIndex: 3 }); // 导出记录
+    assert.equal(hDeg.clipboardWrites.length, 0);
+    assert.equal(hDeg.keyboardWrites.length, 0);
+    const degVcText = hDeg.rawConsoleOutput.map(l => `[log] ${l}`).join('\r\n') + '\r\n';
+    const degVcPath = path.join(workDir, 'vconsole_degraded.log');
+    fs.writeFileSync(degVcPath, degVcText, 'utf8');
+    const impDeg = importRawWeChatEvidence({
+      preflight: fix.preflight,
+      packageDir: fix.pkgDir,
+      rawFilePath: degVcPath,
+      targetEnvironment: 'android-device',
+    });
+    assert.equal(impDeg.verified.status, 'passed');
+    assert.equal(impDeg.sourceEnvelope.hookStatus.degraded, true);
+    assert.equal(impDeg.importInfo.chunkTransferInfo.sourceContainerFormat, 'vconsole-log');
   } finally {
     fs.rmSync(fix.runDir, { recursive: true, force: true });
     fs.rmSync(workDir, { recursive: true, force: true });

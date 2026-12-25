@@ -14,10 +14,13 @@
 const PANEL_SCHEMA = 3;
 const COMPACT_EXPORT_KIND = 'manual-acceptance-panel-export-compact';
 const CHUNK_FORMAT_VERSION = 1;
-const MAX_CHUNK_CHARS = 8000;
-const MAX_CHUNK_SLICE_CHARS = 7600;
+const MAX_CONSOLE_CHUNK_CHARS = 2000;
+const MAX_FALLBACK_COPY_CHUNK_CHARS = 4500;
+const MAX_CHUNK_CHARS = MAX_FALLBACK_COPY_CHUNK_CHARS;
+const MAX_CHUNK_SLICE_CHARS = 4200;
 const REDRAW_MIN_INTERVAL_MS = 250; // <= 4 redraws/sec
 const DEFAULT_LEVEL_TABLE = ['log', 'info', 'warn', 'error', 'wx.onError', 'wx.onUnhandledRejection'];
+const DEBUG_REQUIRED_BANNER = '请先点右上角 ··· 打开调试，否则无法导出记录';
 
 function roundMs(value) {
   return Number.isFinite(value) ? Number(value.toFixed(3)) : 0;
@@ -31,6 +34,18 @@ function redactExportText(text) {
   out = out.replace(/(User Data[\\/])([0-9a-f]{16,})([\\/])/gi, '$1[REDACTED_PROFILE]$3');
   out = out.replace(/("(?:openid|unionid|nickname|deviceId|serial|imei|token|ticket|access_token|session_key)"\s*:\s*")([^"]+)(")/gi, '$1[REDACTED]$3');
   return out;
+}
+
+function detectEnableDebug(api) {
+  try {
+    const appBase = (api && typeof api.getAppBaseInfo === 'function' ? api.getAppBaseInfo() : null)
+      || (api && typeof api.getSystemInfoSync === 'function' ? api.getSystemInfoSync() : null)
+      || null;
+    if (appBase && typeof appBase.enableDebug === 'boolean') {
+      return appBase.enableDebug;
+    }
+  } catch {}
+  return null;
 }
 
 function collectAllowedDeviceMetadata(api) {
@@ -282,14 +297,56 @@ function computeSha256Hex(bytes, dataPatchMod = null) {
   throw new Error('SHA-256 helper unavailable for acceptance export integrity hash');
 }
 
-// R1: Encode full acceptance payload into compact delta-encoded schema=3 JSON (zero duplicate lines),
-// compress with vendored fflate zlibSync(level=9), compute full SHA-256, and slice into <= 8,000-char chunks.
+function sliceBase64IntoAcceptanceChunks({
+  sessionTag,
+  fullSha256,
+  b64,
+  maxChunkChars,
+  singleLine = false,
+}) {
+  const capLimit = singleLine ? MAX_CONSOLE_CHUNK_CHARS : MAX_FALLBACK_COPY_CHUNK_CHARS;
+  const effectiveMax = Math.min(capLimit, Math.max(512, Number(maxChunkChars) || capLimit));
+  const sep = singleLine ? '' : '\n';
+  const sampleHeader = `<<<GODOTCSX_ACCEPTANCE_CHUNK v=${CHUNK_FORMAT_VERSION} session=${sessionTag} part=999/999 sha256=${fullSha256} encoding=zlib-b64>>>${sep}`;
+  const sampleFooter = `${sep}<<<END_GODOTCSX_ACCEPTANCE_CHUNK part=999/999 sha256=${fullSha256}>>>`;
+  const sliceCap = singleLine ? MAX_CONSOLE_CHUNK_CHARS : MAX_CHUNK_SLICE_CHARS;
+  const sliceMax = Math.min(sliceCap, Math.max(128, effectiveMax - sampleHeader.length - sampleFooter.length));
+  const totalChunks = Math.max(1, Math.ceil(b64.length / sliceMax));
+
+  const chunks = [];
+  for (let i = 0; i < totalChunks; i++) {
+    const part = i + 1;
+    const slice = b64.slice(i * sliceMax, (i + 1) * sliceMax);
+    const header = `<<<GODOTCSX_ACCEPTANCE_CHUNK v=${CHUNK_FORMAT_VERSION} session=${sessionTag} part=${part}/${totalChunks} sha256=${fullSha256} encoding=zlib-b64>>>`;
+    const footer = `<<<END_GODOTCSX_ACCEPTANCE_CHUNK part=${part}/${totalChunks} sha256=${fullSha256}>>>`;
+    const text = singleLine ? `${header}${slice}${footer}` : `${header}\n${slice}\n${footer}`;
+    if (text.length > effectiveMax) {
+      throw new Error(`Chunk ${part}/${totalChunks} length ${text.length} exceeded limit ${effectiveMax}`);
+    }
+    if (singleLine && (text.includes('\n') || text.includes('\r'))) {
+      throw new Error(`Single-line console chunk ${part}/${totalChunks} unexpectedly contained a newline`);
+    }
+    chunks.push({ part, total: totalChunks, chars: text.length, text });
+  }
+  return {
+    totalChunks,
+    maxChunkChars: chunks.reduce((m, c) => Math.max(m, c.chars), 0),
+    chunks,
+    combinedText: chunks.map(c => c.text).join(singleLine ? '\n' : '\n\n'),
+  };
+}
+
+// R1 + R9: Encode full acceptance payload into compact delta-encoded schema=3 JSON (zero duplicate lines),
+// compress with vendored fflate zlibSync(level=9), compute full SHA-256, and slice into BOTH:
+// - single-line vConsole chunks (<= 2,000 chars/line, zero embedded newlines), and
+// - fallback copy chunks (<= 4,500 chars/chunk, or caller-specified <= 4,500 limit).
 function encodeAcceptanceExportChunks(payload, {
-  maxChunkChars = MAX_CHUNK_CHARS,
+  maxChunkChars = MAX_FALLBACK_COPY_CHUNK_CHARS,
+  consoleMaxChunkChars = MAX_CONSOLE_CHUNK_CHARS,
+  singleLine = false,
   fflate = null,
   dataPatchMod = null,
 } = {}) {
-  const effectiveMax = Math.min(MAX_CHUNK_CHARS, Math.max(512, Number(maxChunkChars) || MAX_CHUNK_CHARS));
   const rawRecords = Array.isArray(payload.records) ? payload.records : [];
   const levelTable = DEFAULT_LEVEL_TABLE.slice();
   const levelIdxMap = new Map(levelTable.map((l, i) => [l, i]));
@@ -358,23 +415,22 @@ function encodeAcceptanceExportChunks(payload, {
   const b64 = bytesToBase64(compressed);
 
   const sessionTag = String(payload.runId || 'unknown').replace(/\s+/g, '_');
-  const sampleHeader = `<<<GODOTCSX_ACCEPTANCE_CHUNK v=${CHUNK_FORMAT_VERSION} session=${sessionTag} part=99/99 sha256=${fullSha256} encoding=zlib-b64>>>\n`;
-  const sampleFooter = `\n<<<END_GODOTCSX_ACCEPTANCE_CHUNK part=99/99 sha256=${fullSha256}>>>`;
-  const sliceMax = Math.min(MAX_CHUNK_SLICE_CHARS, Math.max(128, effectiveMax - sampleHeader.length - sampleFooter.length));
-  const totalChunks = Math.max(1, Math.ceil(b64.length / sliceMax));
-
-  const chunks = [];
-  for (let i = 0; i < totalChunks; i++) {
-    const part = i + 1;
-    const slice = b64.slice(i * sliceMax, (i + 1) * sliceMax);
-    const header = `<<<GODOTCSX_ACCEPTANCE_CHUNK v=${CHUNK_FORMAT_VERSION} session=${sessionTag} part=${part}/${totalChunks} sha256=${fullSha256} encoding=zlib-b64>>>`;
-    const footer = `<<<END_GODOTCSX_ACCEPTANCE_CHUNK part=${part}/${totalChunks} sha256=${fullSha256}>>>`;
-    const text = `${header}\n${slice}\n${footer}`;
-    if (text.length > effectiveMax) {
-      throw new Error(`Chunk ${part}/${totalChunks} length ${text.length} exceeded limit ${effectiveMax}`);
-    }
-    chunks.push({ part, total: totalChunks, chars: text.length, text });
-  }
+  const primarySlice = sliceBase64IntoAcceptanceChunks({
+    sessionTag,
+    fullSha256,
+    b64,
+    maxChunkChars,
+    singleLine,
+  });
+  const consoleSlice = singleLine
+    ? primarySlice
+    : sliceBase64IntoAcceptanceChunks({
+      sessionTag,
+      fullSha256,
+      b64,
+      maxChunkChars: consoleMaxChunkChars,
+      singleLine: true,
+    });
 
   return {
     schema: PANEL_SCHEMA,
@@ -385,10 +441,14 @@ function encodeAcceptanceExportChunks(payload, {
     uncompressedBytes: compactBytes.length,
     compressedBytes: compressed.length,
     base64Chars: b64.length,
-    totalChunks,
-    maxChunkChars: chunks.reduce((m, c) => Math.max(m, c.chars), 0),
-    chunks,
-    combinedText: chunks.map(c => c.text).join('\n\n'),
+    totalChunks: primarySlice.totalChunks,
+    maxChunkChars: primarySlice.maxChunkChars,
+    chunks: primarySlice.chunks,
+    combinedText: primarySlice.combinedText,
+    consoleTotalChunks: consoleSlice.totalChunks,
+    consoleMaxChunkChars: consoleSlice.maxChunkChars,
+    consoleChunks: consoleSlice.chunks,
+    consoleCombinedText: consoleSlice.combinedText,
   };
 }
 
@@ -806,6 +866,7 @@ function installAndroidAcceptancePanel(config = {}) {
   });
 
   const deviceMeta = collectAllowedDeviceMetadata(api);
+  const enableDebugState = typeof config.enableDebugOverride === 'boolean' ? config.enableDebugOverride : detectEnableDebug(api);
   const tracker = createAcceptanceChecklistState(config);
   let expanded = config.startExpanded !== false;
   let overlayDirty = true;
@@ -901,6 +962,11 @@ function installAndroidAcceptancePanel(config = {}) {
     raf: { ok: false, reason: 'not_attempted' },
     degraded: false,
   };
+
+  // Save original console.log BEFORE hooking so R9 vConsole export lines bypass pushRecord / records[] / tracker.ingestLine!
+  const rawConsoleLog = (typeof console !== 'undefined' && typeof console.log === 'function')
+    ? console.log.bind(console)
+    : () => {};
 
   let consoleOkCount = 0;
   for (const level of ['log', 'info', 'warn', 'error']) {
@@ -1020,12 +1086,110 @@ function installAndroidAcceptancePanel(config = {}) {
     return frozenExportBundle;
   }
 
+  function emitBundleToVConsole(bundle) {
+    // R9 #1: Emit ALL single-line (<= 2,000 chars) chunks + summary directly to rawConsoleLog,
+    // bypassing pushRecord / records[] / tracker.ingestLine so exported chunks never nest or trigger false markers.
+    const consoleChunks = Array.isArray(bundle.consoleChunks) ? bundle.consoleChunks : bundle.chunks;
+    for (let i = 0; i < consoleChunks.length; i++) {
+      rawConsoleLog(consoleChunks[i].text);
+    }
+    const summaryLine = `GODOTCSX_ACCEPTANCE_PANEL_CONSOLE_EXPORT=PASS session=${bundle.session} parts=${consoleChunks.length} sha256=${bundle.fullSha256} max_line_chars=${bundle.consoleMaxChunkChars || bundle.maxChunkChars}`;
+    rawConsoleLog(summaryLine);
+    return {
+      parts: consoleChunks.length,
+      maxLineChars: bundle.consoleMaxChunkChars || bundle.maxChunkChars,
+      chunkLengths: consoleChunks.map(c => c.chars),
+      summaryLine,
+    };
+  }
+
+  function writeMirrorFiles(bundle, status, extra = null) {
+    if (!config.mirrorFileName || !api || typeof api.getFileSystemManager !== 'function' || !api.env || !api.env.USER_DATA_PATH) {
+      return;
+    }
+    const info = (extra && typeof extra === 'object') ? extra : (extra ? { detail: String(extra) } : {});
+    try {
+      const fsMgr = api.getFileSystemManager();
+      fsMgr.writeFileSync(`${api.env.USER_DATA_PATH}/${config.mirrorFileName}`, bundle.combinedText, 'utf8');
+      fsMgr.writeFileSync(
+        `${api.env.USER_DATA_PATH}/${config.mirrorFileName}.status.json`,
+        JSON.stringify({
+          schema: 3,
+          session: bundle.session,
+          status,
+          enableDebug: enableDebugState,
+          clipboardErrno: info.clipboardErrno ?? null,
+          clipboardError: info.clipboardError ?? info.detail ?? null,
+          keyboardFallbackOk: Boolean(info.keyboardFallbackOk),
+          keyboardError: info.keyboardError ?? null,
+          consoleExportOk: Boolean(info.consoleExportOk),
+          consoleParts: bundle.consoleTotalChunks ?? bundle.totalChunks,
+          consoleMaxLineChars: bundle.consoleMaxChunkChars ?? bundle.maxChunkChars,
+          consoleChunkChars: (bundle.consoleChunks || bundle.chunks).map(c => c.chars),
+          part: info.part ?? 1,
+          totalChunks: bundle.totalChunks,
+          chunkChars: bundle.chunks.map(c => c.chars),
+          maxChunkChars: bundle.maxChunkChars,
+          base64Chars: bundle.base64Chars,
+          uncompressedBytes: bundle.uncompressedBytes,
+          compressedBytes: bundle.compressedBytes,
+          fullSha256: bundle.fullSha256,
+          audibleDecision: tracker.state.audibleDecision,
+          updatedAt: new Date().toISOString(),
+        }),
+        'utf8'
+      );
+    } catch {}
+  }
+
   function copyChunkAtIndex(partIndex, { autoRebuild = false, restartedNotice = false } = {}) {
     const bundle = buildOrReuseChunkBundle(autoRebuild);
     const idx = Math.max(0, Math.min(bundle.totalChunks - 1, Number(partIndex) || 0));
     const chunk = bundle.chunks[idx];
-    const hasMore = chunk.part < bundle.totalChunks;
     const fileRes = persistExportTextToFile(bundle.combinedText);
+
+    // R9 #1: Whenever a fresh frozen snapshot starts exporting (idx === 0), print all single-line <= 2,000-char chunks to vConsole!
+    let consoleEmitInfo = null;
+    if (idx === 0) {
+      consoleEmitInfo = emitBundleToVConsole(bundle);
+    }
+
+    // R9 #3 & #4: When enableDebug === true, vConsole log export is primary: do NOT touch clipboard or keyboard!
+    if (enableDebugState === true) {
+      tracker.state.exportedCount++;
+      tracker.state.lastExportChars = consoleEmitInfo ? consoleEmitInfo.maxLineChars : bundle.consoleMaxChunkChars;
+      tracker.state.lastExportChunks = consoleEmitInfo ? consoleEmitInfo.parts : bundle.consoleTotalChunks;
+      tracker.state.lastExportStatus = 'console_export_ok';
+      // All console parts have already been printed in full; release frozen bundle so next tap exports fresh.
+      frozenExportBundle = null;
+      frozenNextPartIndex = 0;
+      overlayDirty = true;
+      forceRedraw = true;
+      writeMirrorFiles(bundle, 'console_export_ok', {
+        consoleExportOk: true,
+        part: bundle.consoleTotalChunks,
+      });
+      if (!config.silentUi && api && typeof api.showModal === 'function') {
+        try {
+          api.showModal({
+            title: '记录已写入调试日志',
+            content: `记录已写入调试日志，共 ${bundle.consoleTotalChunks} 条；请打开 vConsole 导出日志，发到电脑。`,
+            showCancel: false,
+            confirmText: '知道了',
+          });
+        } catch {}
+      }
+      return {
+        bundle,
+        chunk: (bundle.consoleChunks && bundle.consoleChunks[0]) || chunk,
+        part: bundle.consoleTotalChunks,
+        total: bundle.consoleTotalChunks,
+        mode: 'vconsole',
+        consoleExport: consoleEmitInfo,
+      };
+    }
+
+    const hasMore = chunk.part < bundle.totalChunks;
     tracker.state.exportedCount++;
     tracker.state.lastExportChars = chunk.chars;
     tracker.state.lastExportChunks = bundle.totalChunks;
@@ -1047,35 +1211,11 @@ function installAndroidAcceptancePanel(config = {}) {
       console.log(
         `GODOTCSX_ACCEPTANCE_PANEL_EXPORT=PASS session=${bundle.session} chunks=${bundle.totalChunks} part=${chunk.part}/${bundle.totalChunks} chunk_chars=${chunk.chars} max_chunk_chars=${bundle.maxChunkChars} total_b64_chars=${bundle.base64Chars} sha256=${bundle.fullSha256} status=${status} audible=${tracker.state.audibleDecision}${info.clipboardErrno ? ` clipboard_errno=${info.clipboardErrno}` : ''}${info.keyboardFallbackOk ? ' keyboard_fallback=ok' : ''}`
       );
-      if (config.mirrorFileName && api && typeof api.getFileSystemManager === 'function' && api.env && api.env.USER_DATA_PATH) {
-        try {
-          const fsMgr = api.getFileSystemManager();
-          fsMgr.writeFileSync(`${api.env.USER_DATA_PATH}/${config.mirrorFileName}`, bundle.combinedText, 'utf8');
-          fsMgr.writeFileSync(
-            `${api.env.USER_DATA_PATH}/${config.mirrorFileName}.status.json`,
-            JSON.stringify({
-              schema: 2,
-              session: bundle.session,
-              status,
-              clipboardErrno: info.clipboardErrno ?? null,
-              clipboardError: info.clipboardError ?? info.detail ?? null,
-              keyboardFallbackOk: Boolean(info.keyboardFallbackOk),
-              keyboardError: info.keyboardError ?? null,
-              part: chunk.part,
-              totalChunks: bundle.totalChunks,
-              chunkChars: bundle.chunks.map(c => c.chars),
-              maxChunkChars: bundle.maxChunkChars,
-              base64Chars: bundle.base64Chars,
-              uncompressedBytes: bundle.uncompressedBytes,
-              compressedBytes: bundle.compressedBytes,
-              fullSha256: bundle.fullSha256,
-              audibleDecision: tracker.state.audibleDecision,
-              updatedAt: new Date().toISOString(),
-            }),
-            'utf8'
-          );
-        } catch {}
-      }
+      writeMirrorFiles(bundle, status, {
+        ...info,
+        consoleExportOk: Boolean(consoleEmitInfo),
+        part: chunk.part,
+      });
     };
 
     // R5 #2: Post-copy modal ONLY has "知道了" and NEVER copies the next chunk (prevents overwriting clipboard before pasting).
@@ -1255,7 +1395,7 @@ function installAndroidAcceptancePanel(config = {}) {
           '查看当前验收进度',
           `听感结论：听到了${tracker.state.audibleDecision === 'yes' ? ' ✓' : ''}`,
           `听感结论：没听到${tracker.state.audibleDecision === 'no' ? ' ✓' : ''}`,
-          '导出记录（压缩分段复制到剪贴板）',
+          enableDebugState === true ? '导出记录（写入调试日志）' : '导出记录（压缩分段复制到剪贴板）',
         ];
         api.showActionSheet({
           itemList: items,
@@ -1360,6 +1500,16 @@ function installAndroidAcceptancePanel(config = {}) {
     return { w, h, pad, panelX: 0, panelY, panelW: w, panelH, buttons: layoutButtons };
   }
 
+  function getTopBannerText() {
+    if (enableDebugState === false) {
+      return DEBUG_REQUIRED_BANNER;
+    }
+    if (hasPendingChunks()) {
+      return `待继续：点右下角「复制 ${frozenNextPartIndex + 1}/${frozenExportBundle.totalChunks}」（快照已冻结）`;
+    }
+    return '▲ 测试区：在此上方·屏幕下半部操作（点击重播音效，勿碰上半屏）';
+  }
+
   function redrawOverlayCanvas() {
     if (!overlay2dCanvas || !overlay2dCtx) return null;
     const win = getWindowSize();
@@ -1378,20 +1528,19 @@ function installAndroidAcceptancePanel(config = {}) {
     ctx.clearRect(0, 0, layout.panelW, layout.panelH);
     ctx.fillStyle = 'rgba(15, 23, 42, 0.88)';
     ctx.fillRect(0, 0, layout.panelW, layout.panelH);
-    ctx.fillStyle = '#38bdf8';
+    ctx.fillStyle = enableDebugState === false ? '#f59e0b' : '#38bdf8';
     ctx.fillRect(0, 0, layout.panelW, 2);
 
     const pending = hasPendingChunks();
-    const hintText = pending
-      ? `待继续：点右下角「复制 ${frozenNextPartIndex + 1}/${frozenExportBundle.totalChunks}」（快照已冻结）`
-      : '▲ 测试区：在此上方·屏幕下半部操作（点击重播音效，勿碰上半屏）';
+    const hintText = getTopBannerText();
+    const hintColor = enableDebugState === false ? '#fbbf24' : (pending ? '#fbbf24' : '#38bdf8');
 
     if (expanded) {
       ctx.fillStyle = '#e2e8f0';
       ctx.font = 'bold 11px sans-serif';
       ctx.fillText(`STAGE1-013 真机验收 | ${deviceMeta.displayDeviceSummary}`, 10, 17);
-      ctx.fillStyle = pending ? '#fbbf24' : '#38bdf8';
-      ctx.font = '10px sans-serif';
+      ctx.fillStyle = hintColor;
+      ctx.font = enableDebugState === false ? 'bold 10px sans-serif' : '10px sans-serif';
       ctx.fillText(hintText, 10, 31);
       const rows = tracker.getChecklistRows();
       const rowStartY = 46;
@@ -1412,8 +1561,8 @@ function installAndroidAcceptancePanel(config = {}) {
         ctx.fillText(row.label, 52, y);
       }
     } else {
-      ctx.fillStyle = pending ? '#fbbf24' : '#38bdf8';
-      ctx.font = '10px sans-serif';
+      ctx.fillStyle = hintColor;
+      ctx.font = enableDebugState === false ? 'bold 10px sans-serif' : '10px sans-serif';
       ctx.fillText(hintText, 10, 14);
     }
 
@@ -1770,7 +1919,7 @@ function installAndroidAcceptancePanel(config = {}) {
       try {
         api.showModal({
           title: '验收面板已切入降级菜单模式',
-          content: '当前宿主限制覆写绘图/触控钩子，游戏本身正常运行不受影响。请按清单完成单击、短拖动、双指切换、按住取消、3 轮「切后台→切回→单指点击空白画布」与测试音效；全部 8 项完成后会自动弹出听感与分段导出菜单（如不小心点掉菜单，切到后台再切回小游戏即可重新弹出）。',
+          content: `${enableDebugState === false ? `提示：${DEBUG_REQUIRED_BANNER}。\n` : ''}当前宿主限制覆写绘图/触控钩子，游戏本身正常运行不受影响。请按清单完成单击、短拖动、双指切换、按住取消、3 轮「切后台→切回→单指点击空白画布」与测试音效；全部 8 项完成后会自动弹出听感与导出菜单（如不小心点掉菜单，切到后台再切回小游戏即可重新弹出）。`,
           showCancel: false,
           confirmText: '开始测试',
         });
@@ -1781,6 +1930,9 @@ function installAndroidAcceptancePanel(config = {}) {
   consoleHookReady = true;
   const clk = clock.getInfo();
   if (clk.calibrated) panelClockCalibratedLogged = true;
+  console.log(
+    `GODOTCSX_ACCEPTANCE_PANEL_DEBUG_CHECK enable_debug=${enableDebugState === null ? 'unknown' : String(enableDebugState)} export_mode=${enableDebugState === true ? 'vconsole-primary' : 'copy-fallback-with-console'}`
+  );
   console.log(
     `GODOTCSX_ACCEPTANCE_PANEL_HOOKS=console:${hookResults.console.ok ? 'ok' : 'fail'},canvas:${hookResults.canvas.ok ? 'ok' : 'fail'},touch:${hookResults.touch.ok ? 'ok' : 'fail'},raf:${hookResults.raf.ok ? 'ok' : 'fail'},degraded:${hookResults.degraded}`
   );
@@ -1800,6 +1952,7 @@ function installAndroidAcceptancePanel(config = {}) {
   const panelHandle = {
     tracker,
     deviceMeta,
+    enableDebug: enableDebugState,
     records,
     clock,
     hookResults,
@@ -1810,6 +1963,7 @@ function installAndroidAcceptancePanel(config = {}) {
     handleRestartExportClick,
     hasPendingChunks,
     isPreExportChecklistComplete: () => tracker.isPreExportChecklistComplete(),
+    getTopBannerText,
     copyChunkAtIndex,
     openDegradedMenu,
     buildChunkBundle: forceRebuild => buildOrReuseChunkBundle(Boolean(forceRebuild)),
@@ -1832,9 +1986,13 @@ const panelExports = {
   PANEL_SCHEMA,
   COMPACT_EXPORT_KIND,
   CHUNK_FORMAT_VERSION,
+  MAX_CONSOLE_CHUNK_CHARS,
+  MAX_FALLBACK_COPY_CHUNK_CHARS,
   MAX_CHUNK_CHARS,
+  DEBUG_REQUIRED_BANNER,
   REDRAW_MIN_INTERVAL_MS,
   redactExportText,
+  detectEnableDebug,
   collectAllowedDeviceMetadata,
   createCalibratedMonotonicClock,
   encodeAcceptanceExportChunks,

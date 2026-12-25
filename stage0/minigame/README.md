@@ -87,10 +87,10 @@ All commands keep archived builds (`stage1-007/` through `stage1-011/` including
 DevTools sessions wait for the closed project's `autoPort` to stop listening plus IDE quiescence before starting the next session, log `environment_timeout` vs `verification_failure` distinctly in `devtools-sessions.log`, retry **at most once** ONLY on `environment_timeout`, and NEVER retry on `verification_failure`.
 
 ```powershell
-# STAGE1-013 shortest full verification rerun (writes to rerun-13; note parameter name is -AppIdConfig)
-$delivery013 = Get-Content .generated-checks/work-orders/stage1/stage1-013/implementation-04/acceptance.json -Raw | ConvertFrom-Json
+# STAGE1-013 shortest full verification rerun (writes to rerun-15; note parameter name is -AppIdConfig)
+$delivery013 = Get-Content .generated-checks/work-orders/stage1/stage1-013/implementation-05/acceptance.json -Raw | ConvertFrom-Json
 pwsh -NoProfile -File stage0/web/editor/run-stage1-013.ps1 `
-  -OutputDir ".generated-checks/work-orders/stage1/stage1-013/rerun-13" `
+  -OutputDir ".generated-checks/work-orders/stage1/stage1-013/rerun-15" `
   -ExistingRunDir $delivery013.deliveredAcceptancePackage.buildRunDirectory `
   -AppIdConfig "<authorized-public-project.config.json>"
 
@@ -111,22 +111,24 @@ pwsh -NoProfile -File stage0/web/editor/run-stage1-011.ps1 `
 
 ### 4.1b One-Click Android Preview QR Generation (Preview ONLY — No Upload/Publish)
 
-Generates a time-limited WeChat DevTools **preview** QR PNG from an isolated copy containing the on-screen Android Acceptance Panel (`code/android-acceptance-panel.js`) and acceptance-only vendored compression (`code/vendor/fflate-0.8.2.umd.min.js`, MIT, SHA-256 locked — never added to base `acceptance-package`), verifies `cli islogin` first (stopping cleanly if unauthenticated; never calls `cli login` or `upload`), records package fingerprint & QR path, and scrubs AppID + restores `urlCheck = true` in `finally`. The panel protects each `wx` hook individually (degrading safely to `wx.showActionSheet`/`wx.showModal` on read-only/frozen/getter-only `wx` without blocking game boot), calibrates microsecond `Performance.now()` clocks against `Date.now()` (logging both initial provisional and final calibrated status), runs an offline RFC 8032 `tweetnacl` self-test, fires buttons on `touchend` inside the same button, throttles 2D redraws to `<= 4 Hz` with dirty-only GL texture uploads, freezes the multi-chunk snapshot on the first `导出记录` tap across background/foreground paste round-trips (prompting `复制 k+1/n` on return, and using `wx.showKeyboard(..., confirmHold: false)` fallback when `wx.setClipboardData` is privacy-blocked), and exports compact compressed `<= 8,000`-character chunks (`<<<GODOTCSX_ACCEPTANCE_CHUNK ...>>>`) with full-payload SHA-256:
+Generates a time-limited WeChat DevTools **preview** QR PNG from an isolated copy containing the on-screen Android Acceptance Panel (`code/android-acceptance-panel.js`) and acceptance-only vendored compression (`code/vendor/fflate-0.8.2.umd.min.js`, MIT, SHA-256 locked — never added to base `acceptance-package`), verifies `cli islogin` first (stopping cleanly if unauthenticated; never calls `cli login` or `upload`), records package fingerprint & QR path, and scrubs AppID + restores `urlCheck = true` in `finally`. The panel protects each `wx` hook individually (degrading safely to `wx.showActionSheet`/`wx.showModal` on read-only/frozen/getter-only `wx` without blocking game boot), calibrates microsecond `Performance.now()` clocks against `Date.now()`, runs an offline RFC 8032 `tweetnacl` self-test, fires buttons on `touchend` inside the same button, throttles 2D redraws to `<= 4 Hz` with dirty-only GL texture uploads, checks `wx.getAppBaseInfo().enableDebug` on startup (showing a top warning banner when `false`), and exports the frozen compressed snapshot as single-line `<= 2,000`-character chunks (`<<<GODOTCSX_ACCEPTANCE_CHUNK ...>>>BASE64<<<END_GODOTCSX_ACCEPTANCE_CHUNK ...>>>`) directly to vConsole via raw `console.log` (bypassing `panel.records` so chunks never nest) followed by `GODOTCSX_ACCEPTANCE_PANEL_CONSOLE_EXPORT=PASS`:
+- When `enableDebug === true`: skips clipboard and `showKeyboard` completely and pops a single modal instructing the user to export the vConsole log file to PC.
+- When `enableDebug` is `false` or unreadable: retains the frozen-snapshot copy fallback (`setClipboardData` -> `wx.showKeyboard(..., confirmHold: false)`) with chunks capped at `<= 4,500` characters.
 
 ```powershell
 node stage0/minigame/generate-wechat-preview-qr.cjs `
-  --acceptance .generated-checks/work-orders/stage1/stage1-013/implementation-04/acceptance.json `
+  --acceptance .generated-checks/work-orders/stage1/stage1-013/implementation-05/acceptance.json `
   --appid-config "<authorized-public-project.config.json>" `
-  --output-dir .generated-checks/work-orders/stage1/stage1-013/formal-qr `
+  --output-dir .generated-checks/work-orders/stage1/stage1-013/formal-qr-02 `
   --cli-path "D:\soft\微信开发工具\微信web开发者工具\cli.bat"
 ```
 
-After the user scans the QR on Android, taps `[听到了]` or `[没听到]`, copies all chunk(s) (`复制第 k/n 段`) to WeChat File Transfer, and copies each chat message one by one on PC WeChat into one UTF-8 file `<android-export.txt>` (arbitrary chunk order, WeChat nicknames/timestamps, byte-identical duplicate chunks, and multiple export groups in one file are supported — selecting the newest complete `capturedAt` group and logging ignored groups in `chunkTransferInfo`; conflicting duplicates, missing chunks without a complete group, or tampered payloads are rejected; `manual-lifecycle` requires at least 3 qualified resume cycles each with a completed post-resume canvas tap while allowing extra no-touch cycles that still pass hide/focus_out/show/focus_in/post-resume-frames/same-instance/no-crash checks; Godot coalesced same-index drag moves are paired against C# `touch_delta`), verify zero-edit:
+After the user enables debug mode (`···` -> `开发调试`/`打开调试`), completes the checklist in the lower-half test zone, taps `[听到了]` or `[没听到]`, taps `[导出记录]`, exports the vConsole log file (`vconsole_xxx.log`) to PC, and drops it into the workspace/chat, verify **zero-edit** directly on the unmodified vConsole log file (supports `[log] ` prefixes, CRLF, 1,000-line ring-buffer eviction of earlier boot lines, multiple re-exports picking the newest complete `capturedAt` group, byte-identical duplicate deduplication, explicit `found=k/n missing=...` errors on incomplete groups, `manual-lifecycle` `>= 3` qualified cycles with pass-through extra cycles, and Godot coalesced drag move pairing via C# `touch_delta`):
 
 ```powershell
 node stage0/minigame/import-wechat-evidence.cjs import `
-  --preflight .generated-checks/work-orders/stage1/stage1-013/implementation-04/acceptance-preflight.json `
-  --raw <android-export.txt> `
+  --preflight .generated-checks/work-orders/stage1/stage1-013/implementation-05/acceptance-preflight.json `
+  --raw <vconsole_xxx.log> `
   --target android-device `
   --output .generated-checks/work-orders/stage1/stage1-013/android-imported/android.verified.json
 ```
