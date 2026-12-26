@@ -3,8 +3,9 @@ param(
     [string]$GodotEditor = $env:GODOT_EDITOR,
     [string]$EvidenceRoot = ".generated-checks/work-orders/stage1/stage1-004/inspector/matrix",
     [switch]$Resume,
-    [ValidateSet("default", "slim-2d")][string]$ModuleProfile = "default",
+    [ValidateSet("default", "slim-2d", "slim-2d-v2")][string]$ModuleProfile = "default",
     [switch]$MiniGameHost,
+    [int]$Jobs = 0,
     [string[]]$Cases = @("cruise-aot", "baseline-aot", "cruise-aot-strip", "baseline-aot-strip", "cruise-interpreter", "baseline-interpreter")
 )
 $ErrorActionPreference = "Stop"
@@ -106,6 +107,7 @@ foreach ($case in $matrix) {
         $state | ConvertTo-Json | Set-Content -LiteralPath $stateFile -Encoding utf8
         $args = @("-NoProfile", "-File", (Join-Path $repo "stage0/web/build-stage0.ps1"), "-Route", "net10", "-Variant", $case.variant, "-ModuleProfile", $ModuleProfile, "-Step", "All", "-GodotEditor", $GodotEditor, "-ProjectRoot", $project, "-OutputRoot", $dir)
         if ($MiniGameHost) { $args += "-MiniGameHost" }
+        if ($Jobs -gt 0) { $args += @("-Jobs", "$Jobs") }
         $lines = & $pwsh @args 2>&1
         $code = $LASTEXITCODE
         $lines | Set-Content -LiteralPath $buildLog -Encoding utf8

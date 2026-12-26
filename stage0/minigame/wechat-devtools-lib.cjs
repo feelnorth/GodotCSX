@@ -1512,10 +1512,18 @@ function preflightMiniGamePackage({
   assert.equal(packageManifest.moduleProfile || 'default', expectedModuleProfile, `package-manifest.json moduleProfile mismatches expected '${expectedModuleProfile}'`);
   assert.equal(Boolean(packageManifest.aotStrip), expectedVariant === 'aot-strip', 'package-manifest.json aotStrip flag mismatches expected variant');
 
-  const expectedAotCount = expectedVariant === 'interpreter' ? 0 : 8;
   assert(Array.isArray(buildManifest.aotModules), 'build-manifest.json missing aotModules array');
-  assert.equal(buildManifest.aotModules.length, expectedAotCount, `Expected ${expectedAotCount} AOT modules in build-manifest.json, got ${buildManifest.aotModules.length}`);
-  if (expectedVariant !== 'interpreter') {
+  if (expectedVariant === 'interpreter') {
+    assert.equal(buildManifest.aotModules.length, 0, `Expected 0 AOT modules in interpreter build-manifest.json, got ${buildManifest.aotModules.length}`);
+  } else if (expectedModuleProfile === 'slim-2d-v2') {
+    assert(
+      buildManifest.aotModules.length >= 2 && buildManifest.aotModules.length <= 8,
+      `Expected 2..8 AOT modules for slim-2d-v2 in build-manifest.json, got ${buildManifest.aotModules.length}`
+    );
+    assert(buildManifest.aotModules.includes('mono_aot_module_GodotCSX_Stage0_Managed_info'), 'build-manifest.json missing managed AOT module');
+    assert(buildManifest.aotModules.includes('mono_aot_module_System_Private_CoreLib_info'), 'build-manifest.json missing CoreLib AOT module');
+  } else {
+    assert.equal(buildManifest.aotModules.length, 8, `Expected 8 AOT modules in build-manifest.json, got ${buildManifest.aotModules.length}`);
     assert(buildManifest.aotModules.includes('mono_aot_module_GodotCSX_Stage0_Managed_info'), 'build-manifest.json missing managed AOT module');
   }
 

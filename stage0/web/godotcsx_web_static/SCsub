@@ -35,6 +35,8 @@ env_module.AppendUnique(CPPPATH=[include_root, include_mono, include_wasm, gener
 api_method_object = env_module.Object("MonoWasmHost.cpp")
 env.Depends(api_method_object, [api_bindings, os.path.join(generated_root, "script_exports.generated.h")])
 env_module.AppendUnique(CPPDEFINES=["GEN_PINVOKE", "LINK_ICALLS", "INVARIANT_GLOBALIZATION"])
+if os.environ.get("GODOTCSX_INVARIANT_TIMEZONE") == "1":
+    env_module.AppendUnique(CPPDEFINES=["INVARIANT_TIMEZONE=1"])
 minigame_host_js = os.environ.get("GODOTCSX_MINIGAME_HOST_JS", "")
 if minigame_host_js:
     if not os.path.isfile(minigame_host_js):

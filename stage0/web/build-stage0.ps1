@@ -3,7 +3,7 @@ param(
     [ValidateSet("net10", "net11")][string]$Route = "net10",
     [ValidateSet("interpreter", "aot", "aot-strip")][string]$Variant = "interpreter",
     [ValidateSet("js", "wasm")][string]$ExceptionMode = "js",
-    [ValidateSet("default", "slim-2d")][string]$ModuleProfile = "default",
+    [ValidateSet("default", "slim-2d", "slim-2d-v2")][string]$ModuleProfile = "default",
     [ValidateSet("All", "Managed", "Template", "Package", "Check")][string]$Step = "All",
     [string]$DotnetRoot,
     [string]$GodotRoot,
@@ -176,6 +176,9 @@ function Get-Stage0InputHashes {
         if (Test-Path -LiteralPath (Join-Path $projectRoot "data") -PathType Container) {
             Get-ChildItem -LiteralPath (Join-Path $projectRoot "data") -Filter "*.json" -File | Select-Object -ExpandProperty FullName
         }
+        if ($ModuleProfile -eq "slim-2d-v2") {
+            Join-Path $PSScriptRoot "profiles\slim-2d-v2.gdbuild"
+        }
         foreach ($sceneFile in $sceneFiles) { $sceneFile }
         if ($Variant -ne "aot-strip") { Join-Path $outputPath "hot-reload-build/GodotCSX.Stage0.HotReload.dll" }
         Get-ChildItem -LiteralPath $managedPath -File | Select-Object -ExpandProperty FullName
@@ -286,6 +289,10 @@ if ($Step -in @("All", "Managed") -and -not $ResumeBuild) {
         $publishArgs += "-p:AOTMode=LLVMOnlyInterp"
     }
     if ($Variant -eq "aot-strip") { $publishArgs += "-p:Stage0AotStrip=true" }
+    if ($ModuleProfile -eq "slim-2d-v2") {
+        $publishArgs += "-p:Stage0MinimalTrimming=true"
+        $publishArgs += "-p:InvariantTimezone=true"
+    }
     if ($SkipRestore -and (Test-Path -LiteralPath (Join-Path $buildPath "project.assets.json"))) { $publishArgs += "--no-restore" }
     @{ executable = $dotnet; arguments = $publishArgs } | ConvertTo-Json -Depth 4 |
         Set-Content -LiteralPath (Join-Path $outputPath "managed-command.json") -Encoding UTF8
@@ -513,15 +520,35 @@ if ($Step -in @("All", "Template")) {
     $env:PATH = "$shimBin;$EmscriptenRoot;$llvmRoot;" + ($environmentCleanPath -join [IO.Path]::PathSeparator)
     Invoke-Logged (Join-Path $EmscriptenRoot "emcc.bat") @("--version") "emcc-version.log"
 
-    $exceptionArchiveName = if ($ExceptionMode -eq "wasm") { "libmono-wasm-eh-wasm.a" } else { "libmono-wasm-eh-js.a" }
-    $archives = @(Get-ChildItem -LiteralPath $runtimeRoot -Filter "*.a" -File |
-        Where-Object { $_.Name -notin @("libmono-wasm-simd.a", "libmono-wasm-eh-wasm.a", "libmono-wasm-eh-js.a") })
-
-    $selectedExceptionArchive = Join-Path $runtimeRoot $exceptionArchiveName
-    if (-not (Test-Path -LiteralPath $selectedExceptionArchive)) { throw "Required Mono exception archive is missing: $exceptionArchiveName" }
-    $archives += Get-Item -LiteralPath $selectedExceptionArchive
     $archivesFile = Join-Path $outputPath "mono-archives.txt"
-    $archives.FullName | Set-Content -LiteralPath $archivesFile -Encoding UTF8
+    if ($ModuleProfile -eq "slim-2d-v2") {
+        $monoSelectionReport = Join-Path $outputPath "mono-archives-selection.json"
+        Invoke-Logged $node @(
+            (Join-Path $repoRoot "stage0\tools\select-mono-archives.cjs"),
+            "--emcc-link-rsp", (Join-Path $generatedPath "emcc-link.rsp"),
+            "--emcc-compile-rsp", (Join-Path $generatedPath "emcc-compile.rsp"),
+            "--runtime-root", $runtimeRoot,
+            "--exception-mode", $ExceptionMode,
+            "--output", $archivesFile,
+            "--report", $monoSelectionReport
+        ) "mono-archives-selection.log"
+        $selObj = Get-Content -LiteralPath $monoSelectionReport -Raw | ConvertFrom-Json
+        if ($selObj.invariantTimezoneDefine) {
+            $env:GODOTCSX_INVARIANT_TIMEZONE = "1"
+        } else {
+            Remove-Item Env:GODOTCSX_INVARIANT_TIMEZONE -ErrorAction SilentlyContinue
+        }
+    } else {
+        Remove-Item Env:GODOTCSX_INVARIANT_TIMEZONE -ErrorAction SilentlyContinue
+        $exceptionArchiveName = if ($ExceptionMode -eq "wasm") { "libmono-wasm-eh-wasm.a" } else { "libmono-wasm-eh-js.a" }
+        $archives = @(Get-ChildItem -LiteralPath $runtimeRoot -Filter "*.a" -File |
+            Where-Object { $_.Name -notin @("libmono-wasm-simd.a", "libmono-wasm-eh-wasm.a", "libmono-wasm-eh-js.a") })
+
+        $selectedExceptionArchive = Join-Path $runtimeRoot $exceptionArchiveName
+        if (-not (Test-Path -LiteralPath $selectedExceptionArchive)) { throw "Required Mono exception archive is missing: $exceptionArchiveName" }
+        $archives += Get-Item -LiteralPath $selectedExceptionArchive
+        $archives.FullName | Set-Content -LiteralPath $archivesFile -Encoding UTF8
+    }
     $aotObjectsFile = Join-Path $outputPath "mono-aot-objects.txt"
     if ($Variant -ne "interpreter" -and -not (Test-Path -LiteralPath $aotObjectsFile)) {
         throw "The current official AOT object list is missing."
@@ -557,14 +584,15 @@ if ($Step -in @("All", "Template")) {
     }
 
     $env:PYTHONPATH = $pythonPath
+    $optimizeLevel = if ($ModuleProfile -eq "slim-2d-v2") { "size_extra" } else { "size" }
     $sconsArgs = @(
         "-m", "SCons", "-C", $GodotRoot, "-j$Jobs",
         "platform=web", "arch=wasm32", "target=template_release",
-        "threads=no", "optimize=size", "production=yes", "disable_3d=yes",
+        "threads=no", "optimize=$optimizeLevel", "production=yes", "disable_3d=yes",
         "custom_modules=$modulePath", "module_godotcsx_web_static_enabled=yes",
         "module_gdscript_enabled=no", "module_webrtc_enabled=no"
     )
-    if ($ModuleProfile -eq "slim-2d") {
+    if ($ModuleProfile -eq "slim-2d" -or $ModuleProfile -eq "slim-2d-v2") {
         $sconsArgs += @(
             "disable_navigation_2d=yes",
             "module_text_server_adv_enabled=no",
@@ -596,6 +624,31 @@ if ($Step -in @("All", "Template")) {
             "module_astcenc_enabled=no",
             "module_etcpak_enabled=no",
             "module_bcdec_enabled=no"
+        )
+    }
+    if ($ModuleProfile -eq "slim-2d-v2") {
+        $buildProfilePath = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "profiles\slim-2d-v2.gdbuild")).Path.Replace('\', '/')
+        $verifyApiPath = if ($ExtensionApi -and (Test-Path -LiteralPath $ExtensionApi)) { $ExtensionApi } else { Join-Path $PSScriptRoot "project\extension_api.json" }
+        Invoke-Logged $node @(
+            (Join-Path $repoRoot "stage0\tools\generate-godot-build-profile.cjs"),
+            "--verify-profile", $buildProfilePath,
+            "--api", $verifyApiPath,
+            "--project-root", $projectRoot
+        ) "build-profile-verify.log"
+        $sconsArgs += @(
+            "disable_physics_2d=yes",
+            "disable_advanced_gui=yes",
+            "deprecated=no",
+            "minizip=no",
+            "module_godot_physics_2d_enabled=no",
+            "module_jpg_enabled=no",
+            "module_webp_enabled=no",
+            "module_svg_enabled=no",
+            "module_mp3_enabled=no",
+            "module_msdfgen_enabled=no",
+            "module_websocket_enabled=no",
+            "module_zip_enabled=no",
+            "build_profile=$buildProfilePath"
         )
     }
     $exceptionDisabled = if ($ExceptionMode -eq "wasm") { "no" } else { "yes" }

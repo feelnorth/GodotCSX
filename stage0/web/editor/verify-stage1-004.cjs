@@ -19,7 +19,7 @@ const digest = file => hash(fs.readFileSync(file));
 
 assert(['TravelRate', 'CruiseRate'].includes(rate));
 assert(['interpreter', 'aot', 'aot-strip'].includes(variant));
-assert(['default', 'slim-2d'].includes(expectedModuleProfile));
+assert(['default', 'slim-2d', 'slim-2d-v2'].includes(expectedModuleProfile));
 const expected = rate === 'TravelRate' ? 100 : 417.5;
 const manifest = json(run + '/build-manifest.json');
 assert.equal(manifest.variant, variant);
@@ -404,7 +404,12 @@ if (variant === 'aot' || variant === 'aot-strip') {
     const registrations = [...driver.matchAll(/mono_aot_register_module\s*\((mono_aot_module_\w+_info)\)/g)].map(m => m[1]);
     const recordedRegistrations = [...driver.matchAll(/mono_aot_register_module\s*\((mono_aot_module_\w+_info)\);\s*godotcsx_aot_module_registered\s*\(\"\1\"\);/g)].map(match => match[1]);
     assert.deepEqual(recordedRegistrations, registrations, 'Every registration must record its actual module after returning');
-    assert.equal(registrations.length, 8);
+    if (expectedModuleProfile === 'slim-2d-v2') {
+        assert(registrations.length >= 2 && registrations.length <= 8, `Expected 2..8 AOT registrations for slim-2d-v2, got ${registrations.length}`);
+        assert(registrations.includes('mono_aot_module_System_Private_CoreLib_info'), 'Missing System.Private.CoreLib AOT module');
+    } else {
+        assert.equal(registrations.length, 8);
+    }
     assert.deepEqual(registrations.sort(), [...manifest.aotModules].sort());
     assert(registrations.includes('mono_aot_module_GodotCSX_Stage0_Managed_info'));
     const objects = read(run + '/mono-aot-objects.txt').trim().split(/\r?\n/);
@@ -501,9 +506,9 @@ const sizes = json(run + '/artifact-sizes.json').files.map(item => {
     };
 });
 assert.deepEqual(sizes.map(s => s.name).sort(), ['godot.pck', 'godot.wasm']);
-if (expectedModuleProfile === 'slim-2d' && variant === 'aot-strip') {
+if ((expectedModuleProfile === 'slim-2d' || expectedModuleProfile === 'slim-2d-v2') && variant === 'aot-strip') {
     const wasmSize = sizes.find(s => s.name === 'godot.wasm');
-    assert(wasmSize.brotliBytes <= 5 * 1048576, `slim-2d aot-strip godot.wasm.br (${wasmSize.brotliMB} MB) exceeds 5.000 MB budget`);
+    assert(wasmSize.brotliBytes <= 5 * 1048576, `${expectedModuleProfile} aot-strip godot.wasm.br (${wasmSize.brotliMB} MB) exceeds 5.000 MB budget`);
 }
 
 const out = {

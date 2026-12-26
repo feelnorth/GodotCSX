@@ -479,6 +479,9 @@ function buildWeChatMiniGamePackage(sourceDirArg, packageDirArg, options = {}) {
   const mainPackagePassed = mainPackageBytes <= maxMainMB * BYTES_PER_MB;
   const godotSubpackagePassed = godotSubpackageBytes <= maxGodotMB * BYTES_PER_MB;
   const totalPackagePassed = totalBytes <= maxTotalMB * BYTES_PER_MB;
+  const maxGodotBytes = Math.round(maxGodotMB * BYTES_PER_MB);
+  const godotSubpackageHeadroomBytes = Math.max(0, maxGodotBytes - godotSubpackageBytes);
+  const godotSubpackageHeadroomMB = toMB(godotSubpackageHeadroomBytes);
 
   const budgetErrors = [];
   if (!mainPackagePassed) {
@@ -515,6 +518,8 @@ function buildWeChatMiniGamePackage(sourceDirArg, packageDirArg, options = {}) {
     subpackageMB: { godot: toMB(godotSubpackageBytes), assets: toMB(assetsSubpackageBytes) },
     godotSubpackageBytes,
     godotSubpackageMB: toMB(godotSubpackageBytes),
+    godotSubpackageHeadroomBytes,
+    godotSubpackageHeadroomMB,
     assetsSubpackageBytes,
     assetsSubpackageMB: toMB(assetsSubpackageBytes),
     totalBytes,
@@ -524,6 +529,8 @@ function buildWeChatMiniGamePackage(sourceDirArg, packageDirArg, options = {}) {
       maxMainPackageMB: maxMainMB,
       maxGodotSubpackageMB: maxGodotMB,
       maxTotalPackageMB: maxTotalMB,
+      godotSubpackageHeadroomBytes,
+      godotSubpackageHeadroomMB,
       mainPackagePassed,
       godotSubpackagePassed,
       totalPackagePassed,
@@ -553,6 +560,9 @@ if (require.main === module) {
   const { positional, options } = parseArgs(process.argv.slice(2));
   const manifest = buildWeChatMiniGamePackage(positional[0], positional[1], options);
   console.log(JSON.stringify(manifest, null, 2));
+  console.error(
+    `GODOTCSX_GODOT_SUBPACKAGE_HEADROOM: used=${manifest.godotSubpackageMB.toFixed(3)} MB / limit=${manifest.budgets.maxGodotSubpackageMB.toFixed(2)} MB, remaining=${manifest.godotSubpackageHeadroomMB.toFixed(3)} MB`
+  );
 }
 
 module.exports = { buildWeChatMiniGamePackage, assertReplaceablePackage, BYTES_PER_MB, toMB };

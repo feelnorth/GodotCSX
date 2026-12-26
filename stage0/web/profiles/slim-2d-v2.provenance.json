@@ -1,0 +1,5818 @@
+{
+  "schema": 1,
+  "profileName": "slim-2d-v2",
+  "generatedAt": "2026-12-25T14:29:26.555Z",
+  "inputs": {
+    "apiPath": "stage0/web/project/extension_api.json",
+    "apiSha256": "3cb6463677a34988e5366d5d7e3e9152f84f8c17fec5a27388599c039ad7baa5",
+    "projectRoot": "stage0/web/project",
+    "pckPath": ".generated-checks/work-orders/stage1/stage1-012/implementation-01/build/baseline-aot-strip/minigame/run-9797c84e349443129c03bd5f4235c05e/web/godot.pck",
+    "scannedSceneSources": [
+      "pck:editor_scene.tscn",
+      "pck:main.tscn",
+      "pck:scenes/collectible_item.tscn",
+      "pck:scenes/probe.tscn",
+      "project:editor_scene.tscn",
+      "project:main.tscn",
+      "project:scenes/collectible_item.tscn",
+      "project:scenes/probe.tscn",
+      "project:scenes/script_player.tscn"
+    ],
+    "apiSubsetMethodCount": 38
+  },
+  "counts": {
+    "totalApiClasses": 1023,
+    "editorOnlySkipped": 79,
+    "keptClassCount": 203,
+    "disabledClassCount": 741,
+    "customNonApiClasses": 3
+  },
+  "disabledFamilyCounts": {
+    "3d_xr_mesh_environment": 304,
+    "visual_shader": 112,
+    "other_unused": 75,
+    "unused_audio_effects_and_streams": 47,
+    "advanced_or_unused_gui": 45,
+    "physics_2d": 39,
+    "unused_2d_specialty": 36,
+    "animation": 33,
+    "rendering_device_rd": 29,
+    "navigation": 12,
+    "tilemap": 8,
+    "unused_text_server": 1
+  },
+  "customClasses": {
+    "GodotCSXScript": [
+      {
+        "source": "scene-resource",
+        "detail": "pck:editor_scene.tscn"
+      },
+      {
+        "source": "scene-resource",
+        "detail": "pck:scenes/collectible_item.tscn"
+      },
+      {
+        "source": "scene-resource",
+        "detail": "project:scenes/script_player.tscn"
+      }
+    ],
+    "MonoWasmHost": [
+      {
+        "source": "scene-resource",
+        "detail": "pck:main.tscn"
+      },
+      {
+        "source": "scene-resource",
+        "detail": "project:main.tscn"
+      }
+    ],
+    "TextServerFallback": [
+      {
+        "source": "runtime-text-font",
+        "detail": "Active lightweight text server (module_text_server_fb; not present in default editor extension_api.json) (modules/text_server_fb/config.py)"
+      }
+    ]
+  },
+  "keptClasses": [
+    {
+      "className": "AnimatedSprite2D",
+      "inherits": "Node2D",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-2d-core",
+          "detail": "Core 2D animated sprite node (scene/2d/animated_sprite_2d.h)"
+        }
+      ]
+    },
+    {
+      "className": "AtlasTexture",
+      "inherits": "Texture2D",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-rendering",
+          "detail": "2D sprite atlas regions (scene/resources/atlas_texture.h)"
+        }
+      ]
+    },
+    {
+      "className": "AudioBusLayout",
+      "inherits": "Resource",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-audio-bridge",
+          "detail": "Default AudioServer bus layout resource (servers/audio_server.cpp)"
+        }
+      ]
+    },
+    {
+      "className": "AudioSample",
+      "inherits": "RefCounted",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-audio-bridge",
+          "detail": "Referenced by AudioDriverWeb sample registration (platform/web/audio_driver_web.cpp:215)"
+        }
+      ]
+    },
+    {
+      "className": "AudioSamplePlayback",
+      "inherits": "RefCounted",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-audio-bridge",
+          "detail": "Referenced by AudioDriverWeb playback control (platform/web/audio_driver_web.cpp:63)"
+        }
+      ]
+    },
+    {
+      "className": "AudioServer",
+      "inherits": "Object",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-audio-bridge",
+          "detail": "Queried at boot for GODOTCSX_AUDIO_DRIVER (MonoWasmHost.cpp:354)"
+        }
+      ]
+    },
+    {
+      "className": "AudioStream",
+      "inherits": "Resource",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-audio-bridge",
+          "detail": "Referenced by AudioDriverWeb::register_sample (platform/web/audio_driver_web.cpp:210)"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of AudioStreamWAV"
+        }
+      ]
+    },
+    {
+      "className": "AudioStreamPlayback",
+      "inherits": "RefCounted",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-audio-bridge",
+          "detail": "Referenced by AudioDriverWeb::register_sample (platform/web/audio_driver_web.cpp:243)"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of AudioStreamPlaybackResampled"
+        }
+      ]
+    },
+    {
+      "className": "AudioStreamPlaybackResampled",
+      "inherits": "AudioStreamPlayback",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-audio-bridge",
+          "detail": "Base playback class for WAV streams (servers/audio/audio_stream.h)"
+        }
+      ]
+    },
+    {
+      "className": "AudioStreamPlayer",
+      "inherits": "Node",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-audio-bridge",
+          "detail": "Minimal non-positional audio player node (scene/audio/audio_stream_player.h)"
+        }
+      ]
+    },
+    {
+      "className": "AudioStreamWAV",
+      "inherits": "AudioStream",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-audio-bridge",
+          "detail": "Built-in WAV audio stream resource (scene/resources/audio_stream_wav.h)"
+        }
+      ]
+    },
+    {
+      "className": "BaseButton",
+      "inherits": "Control",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-ui-theme",
+          "detail": "Base UI button control (scene/gui/base_button.h)"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Button"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of TextureButton"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of CheckBox"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of CheckButton"
+        }
+      ]
+    },
+    {
+      "className": "BitMap",
+      "inherits": "Resource",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-ui-theme",
+          "detail": "Used by DPITexture/Control hit masks (scene/resources/dpi_texture.cpp)"
+        }
+      ]
+    },
+    {
+      "className": "BoxContainer",
+      "inherits": "Container",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-ui-theme",
+          "detail": "UI box layout base (scene/gui/box_container.h)"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of HBoxContainer"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of VBoxContainer"
+        }
+      ]
+    },
+    {
+      "className": "Button",
+      "inherits": "BaseButton",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-ui-theme",
+          "detail": "Standard UI button control (scene/gui/button.h)"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of CheckBox"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of CheckButton"
+        }
+      ]
+    },
+    {
+      "className": "ButtonGroup",
+      "inherits": "Resource",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-ui-theme",
+          "detail": "Button radio group resource (scene/gui/base_button.h)"
+        }
+      ]
+    },
+    {
+      "className": "Camera2D",
+      "inherits": "Node2D",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-2d-core",
+          "detail": "Core 2D camera node (scene/2d/camera_2d.h)"
+        }
+      ]
+    },
+    {
+      "className": "CanvasGroup",
+      "inherits": "Node2D",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-2d-core",
+          "detail": "2D compositing group (scene/2d/canvas_group.h)"
+        }
+      ]
+    },
+    {
+      "className": "CanvasItem",
+      "inherits": "Node",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "api-subset",
+          "detail": "CanvasItem.is_visible_in_tree (slot 36)"
+        },
+        {
+          "source": "api-subset",
+          "detail": "CanvasItem.set_visible (slot 37)"
+        },
+        {
+          "source": "runtime-boot",
+          "detail": "Base class for Node2D and Control (scene/main/canvas_item.h)"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Node2D"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Control"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Sprite2D"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of AnimatedSprite2D"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Marker2D"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Camera2D"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of CanvasModulate"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of CanvasGroup"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of TouchScreenButton"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of ColorRect"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Label"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of BaseButton"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Button"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of TextureButton"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of TextureRect"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of NinePatchRect"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Panel"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Container"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of BoxContainer"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of HBoxContainer"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of VBoxContainer"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of MarginContainer"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of CenterContainer"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of PanelContainer"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of GridContainer"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of ScrollContainer"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Range"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of ScrollBar"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of HScrollBar"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of VScrollBar"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of ProgressBar"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of TextureProgressBar"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of CheckBox"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of CheckButton"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Slider"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of HSlider"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of VSlider"
+        }
+      ]
+    },
+    {
+      "className": "CanvasItemMaterial",
+      "inherits": "Material",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-rendering",
+          "detail": "2D blend/light CanvasItem material (scene/resources/material.h)"
+        }
+      ]
+    },
+    {
+      "className": "CanvasLayer",
+      "inherits": "Node",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-boot",
+          "detail": "2D UI / HUD layering (scene/main/canvas_layer.h)"
+        }
+      ]
+    },
+    {
+      "className": "CanvasModulate",
+      "inherits": "Node2D",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-2d-core",
+          "detail": "2D scene tint node (scene/2d/canvas_modulate.h)"
+        }
+      ]
+    },
+    {
+      "className": "CanvasTexture",
+      "inherits": "Texture2D",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-rendering",
+          "detail": "2D canvas texture (scene/resources/canvas_texture.h)"
+        }
+      ]
+    },
+    {
+      "className": "CenterContainer",
+      "inherits": "Container",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-ui-theme",
+          "detail": "Centered UI layout container (scene/gui/center_container.h)"
+        }
+      ]
+    },
+    {
+      "className": "CheckBox",
+      "inherits": "Button",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-ui-theme",
+          "detail": "Basic toggle control (scene/gui/check_box.h)"
+        }
+      ]
+    },
+    {
+      "className": "CheckButton",
+      "inherits": "Button",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-ui-theme",
+          "detail": "Basic switch control (scene/gui/check_button.h)"
+        }
+      ]
+    },
+    {
+      "className": "ClassDB",
+      "inherits": "Object",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "api-subset",
+          "detail": "ClassDB.instantiate (slot 32)"
+        },
+        {
+          "source": "runtime-boot",
+          "detail": "MethodBind lookup & class instantiation (MonoWasmHost.cpp)"
+        }
+      ]
+    },
+    {
+      "className": "ColorRect",
+      "inherits": "Control",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-ui-theme",
+          "detail": "HudVisualSurface & AudioControlBar visuals instantiated by MonoWasmHost (MonoWasmHost.cpp:741-776)"
+        }
+      ]
+    },
+    {
+      "className": "CompressedTexture2D",
+      "inherits": "Texture2D",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-rendering",
+          "detail": "Imported 2D compressed textures (scene/resources/compressed_texture.h)"
+        }
+      ]
+    },
+    {
+      "className": "ConfigFile",
+      "inherits": "RefCounted",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-boot",
+          "detail": "Core config file & project cache parsing (core/io/config_file.h)"
+        }
+      ]
+    },
+    {
+      "className": "Container",
+      "inherits": "Control",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-ui-theme",
+          "detail": "UI layout container base (scene/gui/container.h)"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of BoxContainer"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of HBoxContainer"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of VBoxContainer"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of MarginContainer"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of CenterContainer"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of PanelContainer"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of GridContainer"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of ScrollContainer"
+        }
+      ]
+    },
+    {
+      "className": "Control",
+      "inherits": "CanvasItem",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "api-subset",
+          "detail": "Control.get_size (slot 34)"
+        },
+        {
+          "source": "api-subset",
+          "detail": "Control.set_size (slot 35)"
+        },
+        {
+          "source": "scene-resource",
+          "detail": "pck:editor_scene.tscn"
+        },
+        {
+          "source": "scene-resource",
+          "detail": "project:editor_scene.tscn"
+        },
+        {
+          "source": "runtime-ui-theme",
+          "detail": "ControlScript / HudPanelNode base & audio control bars (MonoWasmHost.cpp; HudPanelNode.cs)"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of ColorRect"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Label"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of BaseButton"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Button"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of TextureButton"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of TextureRect"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of NinePatchRect"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Panel"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Container"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of BoxContainer"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of HBoxContainer"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of VBoxContainer"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of MarginContainer"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of CenterContainer"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of PanelContainer"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of GridContainer"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of ScrollContainer"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Range"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of ScrollBar"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of HScrollBar"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of VScrollBar"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of ProgressBar"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of TextureProgressBar"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of CheckBox"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of CheckButton"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Slider"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of HSlider"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of VSlider"
+        }
+      ]
+    },
+    {
+      "className": "Crypto",
+      "inherits": "RefCounted",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-boot",
+          "detail": "Core crypto class registration (core/register_core_types.cpp)"
+        }
+      ]
+    },
+    {
+      "className": "CryptoKey",
+      "inherits": "Resource",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-boot",
+          "detail": "Core crypto key class (core/register_core_types.cpp)"
+        }
+      ]
+    },
+    {
+      "className": "DirAccess",
+      "inherits": "RefCounted",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-boot",
+          "detail": "Enumerates res://managed assemblies (MonoWasmHost.cpp)"
+        }
+      ]
+    },
+    {
+      "className": "DisplayServer",
+      "inherits": "Object",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-rendering",
+          "detail": "DisplayServerWeb base singleton (platform/web/display_server_web.h)"
+        }
+      ]
+    },
+    {
+      "className": "DPITexture",
+      "inherits": "Texture2D",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-ui-theme",
+          "detail": "Instantiated by fill_default_theme() during startup (scene/theme/default_theme.cpp:83)"
+        }
+      ]
+    },
+    {
+      "className": "EncodedObjectAsID",
+      "inherits": "RefCounted",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-boot",
+          "detail": "Core object ID helper (core/register_core_types.cpp)"
+        }
+      ]
+    },
+    {
+      "className": "Engine",
+      "inherits": "Object",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-boot",
+          "detail": "Engine singleton & main loop coordination (core/config/engine.h)"
+        }
+      ]
+    },
+    {
+      "className": "EngineDebugger",
+      "inherits": "Object",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-boot",
+          "detail": "Core debugger singleton (core/register_core_types.cpp)"
+        }
+      ]
+    },
+    {
+      "className": "EngineProfiler",
+      "inherits": "RefCounted",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-boot",
+          "detail": "Core profiler base (core/register_core_types.cpp)"
+        }
+      ]
+    },
+    {
+      "className": "Expression",
+      "inherits": "RefCounted",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-boot",
+          "detail": "Core expression evaluator (core/register_core_types.cpp)"
+        }
+      ]
+    },
+    {
+      "className": "FileAccess",
+      "inherits": "RefCounted",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-data-patch",
+          "detail": "Reads res://managed/*.dll, runtimeconfig.json & stage1-config.json (MonoWasmHost.cpp)"
+        }
+      ]
+    },
+    {
+      "className": "Font",
+      "inherits": "Resource",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-text-font",
+          "detail": "Base font resource required by default_theme & text rendering (scene/theme/default_theme.cpp)"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of FontFile"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of FontVariation"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of SystemFont"
+        }
+      ]
+    },
+    {
+      "className": "FontFile",
+      "inherits": "Font",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-text-font",
+          "detail": "Default embedded font & FreeType font loading (scene/theme/default_theme.cpp)"
+        }
+      ]
+    },
+    {
+      "className": "FontVariation",
+      "inherits": "Font",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-text-font",
+          "detail": "Bold/italic default theme font variants (scene/theme/default_theme.cpp)"
+        }
+      ]
+    },
+    {
+      "className": "GDExtension",
+      "inherits": "Resource",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-scripting",
+          "detail": "GDExtension interface table used by MonoWasmHost & GodotCSXScript (MonoWasmHost.cpp; GodotCSXScript.cpp)"
+        }
+      ]
+    },
+    {
+      "className": "GDExtensionManager",
+      "inherits": "Object",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-scripting",
+          "detail": "Core GDExtension manager singleton (core/register_core_types.cpp)"
+        }
+      ]
+    },
+    {
+      "className": "Geometry2D",
+      "inherits": "Object",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-boot",
+          "detail": "Core 2D geometry singleton (core/register_core_types.cpp)"
+        }
+      ]
+    },
+    {
+      "className": "Geometry3D",
+      "inherits": "Object",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-boot",
+          "detail": "Registered in namespace CoreBind::Geometry3D (incompatible with global disabled_classes forward-decl) (core/register_core_types.cpp:309)"
+        }
+      ]
+    },
+    {
+      "className": "GodotInstance",
+      "inherits": "Object",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-boot",
+          "detail": "Core GodotInstance class (core/register_core_types.cpp)"
+        }
+      ]
+    },
+    {
+      "className": "GridContainer",
+      "inherits": "Container",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-ui-theme",
+          "detail": "Grid UI layout container (scene/gui/grid_container.h)"
+        }
+      ]
+    },
+    {
+      "className": "HashingContext",
+      "inherits": "RefCounted",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-boot",
+          "detail": "Core hashing context (core/register_core_types.cpp)"
+        }
+      ]
+    },
+    {
+      "className": "HBoxContainer",
+      "inherits": "BoxContainer",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-ui-theme",
+          "detail": "Horizontal UI layout container (scene/gui/box_container.h)"
+        }
+      ]
+    },
+    {
+      "className": "HMACContext",
+      "inherits": "RefCounted",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-boot",
+          "detail": "Core HMAC context (core/register_core_types.cpp)"
+        }
+      ]
+    },
+    {
+      "className": "HScrollBar",
+      "inherits": "ScrollBar",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-ui-theme",
+          "detail": "Horizontal scrollbar for ScrollContainer (scene/gui/scroll_container.h)"
+        }
+      ]
+    },
+    {
+      "className": "HSlider",
+      "inherits": "Slider",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-ui-theme",
+          "detail": "Horizontal slider control (e.g., volume) (scene/gui/slider.h)"
+        }
+      ]
+    },
+    {
+      "className": "HTTPClient",
+      "inherits": "RefCounted",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-boot",
+          "detail": "Web platform HTTPClientWeb base class (platform/web/http_client_web.cpp)"
+        }
+      ]
+    },
+    {
+      "className": "Image",
+      "inherits": "Resource",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-boot",
+          "detail": "2D texture & fallback DPITexture image backing (scene/resources/dpi_texture.cpp)"
+        }
+      ]
+    },
+    {
+      "className": "ImageFormatLoader",
+      "inherits": "RefCounted",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-boot",
+          "detail": "PNG image format loader base (core/io/image_loader.h)"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of ImageFormatLoaderExtension"
+        }
+      ]
+    },
+    {
+      "className": "ImageFormatLoaderExtension",
+      "inherits": "ImageFormatLoader",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-boot",
+          "detail": "Core image format loader extension registration (core/register_core_types.cpp)"
+        }
+      ]
+    },
+    {
+      "className": "ImageTexture",
+      "inherits": "Texture2D",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-rendering",
+          "detail": "Runtime image-backed 2D texture (scene/resources/image_texture.h)"
+        }
+      ]
+    },
+    {
+      "className": "Input",
+      "inherits": "Object",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-input",
+          "detail": "Input singleton for touch/focus dispatch (platform/web/display_server_web.cpp)"
+        }
+      ]
+    },
+    {
+      "className": "InputEvent",
+      "inherits": "Resource",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-input",
+          "detail": "Base input event class (MonoWasmHost.cpp)"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of InputEventFromWindow"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of InputEventWithModifiers"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of InputEventKey"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of InputEventShortcut"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of InputEventMouse"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of InputEventMouseButton"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of InputEventMouseMotion"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of InputEventScreenTouch"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of InputEventScreenDrag"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of InputEventAction"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of InputEventGesture"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of InputEventMagnifyGesture"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of InputEventPanGesture"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of InputEventJoypadButton"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of InputEventJoypadMotion"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of InputEventMIDI"
+        }
+      ]
+    },
+    {
+      "className": "InputEventAction",
+      "inherits": "InputEvent",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-input",
+          "detail": "Core input action event (core/register_core_types.cpp)"
+        }
+      ]
+    },
+    {
+      "className": "InputEventFromWindow",
+      "inherits": "InputEvent",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-input",
+          "detail": "Ancestor of touch/mouse/key events (core/input/input_event.h)"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of InputEventWithModifiers"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of InputEventKey"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of InputEventMouse"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of InputEventMouseButton"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of InputEventMouseMotion"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of InputEventScreenTouch"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of InputEventScreenDrag"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of InputEventGesture"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of InputEventMagnifyGesture"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of InputEventPanGesture"
+        }
+      ]
+    },
+    {
+      "className": "InputEventGesture",
+      "inherits": "InputEventWithModifiers",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-input",
+          "detail": "Core gesture event base (core/register_core_types.cpp)"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of InputEventMagnifyGesture"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of InputEventPanGesture"
+        }
+      ]
+    },
+    {
+      "className": "InputEventJoypadButton",
+      "inherits": "InputEvent",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-input",
+          "detail": "Core joypad button event (core/register_core_types.cpp)"
+        }
+      ]
+    },
+    {
+      "className": "InputEventJoypadMotion",
+      "inherits": "InputEvent",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-input",
+          "detail": "Core joypad motion event (core/register_core_types.cpp)"
+        }
+      ]
+    },
+    {
+      "className": "InputEventKey",
+      "inherits": "InputEventWithModifiers",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-input",
+          "detail": "Instantiated by DisplayServerWeb keyboard handler (platform/web/display_server_web.cpp:802)"
+        }
+      ]
+    },
+    {
+      "className": "InputEventMagnifyGesture",
+      "inherits": "InputEventGesture",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-input",
+          "detail": "Core magnify gesture event (core/register_core_types.cpp)"
+        }
+      ]
+    },
+    {
+      "className": "InputEventMIDI",
+      "inherits": "InputEvent",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-input",
+          "detail": "Web platform webmidi_driver event type (platform/web/webmidi_driver.cpp)"
+        }
+      ]
+    },
+    {
+      "className": "InputEventMouse",
+      "inherits": "InputEventWithModifiers",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-input",
+          "detail": "Base mouse input event (platform/web/display_server_web.cpp)"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of InputEventMouseButton"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of InputEventMouseMotion"
+        }
+      ]
+    },
+    {
+      "className": "InputEventMouseButton",
+      "inherits": "InputEventMouse",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-input",
+          "detail": "Instantiated by DisplayServerWeb mouse/pointer handler (platform/web/display_server_web.cpp:237)"
+        }
+      ]
+    },
+    {
+      "className": "InputEventMouseMotion",
+      "inherits": "InputEventMouse",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-input",
+          "detail": "Instantiated by DisplayServerWeb pointer motion handler (platform/web/display_server_web.cpp:329)"
+        }
+      ]
+    },
+    {
+      "className": "InputEventPanGesture",
+      "inherits": "InputEventGesture",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-input",
+          "detail": "Core pan gesture event (core/register_core_types.cpp)"
+        }
+      ]
+    },
+    {
+      "className": "InputEventScreenDrag",
+      "inherits": "InputEventFromWindow",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-input",
+          "detail": "Real touch move/drag events forwarded to C# (platform/web/display_server_web.cpp:743; MonoWasmHost.cpp)"
+        }
+      ]
+    },
+    {
+      "className": "InputEventScreenTouch",
+      "inherits": "InputEventFromWindow",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-input",
+          "detail": "Real touch start/end/cancel events forwarded to C# (platform/web/display_server_web.cpp:756; MonoWasmHost.cpp)"
+        }
+      ]
+    },
+    {
+      "className": "InputEventShortcut",
+      "inherits": "InputEvent",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-input",
+          "detail": "Core input shortcut event (core/register_core_types.cpp)"
+        }
+      ]
+    },
+    {
+      "className": "InputEventWithModifiers",
+      "inherits": "InputEventFromWindow",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-input",
+          "detail": "Used by DisplayServerWeb::dom2godot_mod (platform/web/display_server_web.cpp:148)"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of InputEventKey"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of InputEventMouse"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of InputEventMouseButton"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of InputEventMouseMotion"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of InputEventGesture"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of InputEventMagnifyGesture"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of InputEventPanGesture"
+        }
+      ]
+    },
+    {
+      "className": "InputMap",
+      "inherits": "Object",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-input",
+          "detail": "Input action map singleton initialized at boot (main/main.cpp)"
+        }
+      ]
+    },
+    {
+      "className": "InstancePlaceholder",
+      "inherits": "Node",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-boot",
+          "detail": "Scene placeholder support (scene/main/instance_placeholder.h)"
+        }
+      ]
+    },
+    {
+      "className": "IP",
+      "inherits": "Object",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-boot",
+          "detail": "Core IP singleton (core/register_core_types.cpp)"
+        }
+      ]
+    },
+    {
+      "className": "JavaScriptBridge",
+      "inherits": "Object",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-boot",
+          "detail": "Web platform JS bridge singleton (platform/web/javascript_bridge_singleton.cpp)"
+        }
+      ]
+    },
+    {
+      "className": "JavaScriptObject",
+      "inherits": "RefCounted",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-boot",
+          "detail": "Web platform JS object wrapper (platform/web/javascript_bridge_singleton.cpp)"
+        }
+      ]
+    },
+    {
+      "className": "JSON",
+      "inherits": "Resource",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-data-patch",
+          "detail": "Parses runtimeconfig.json, stage1-config.json & benchmark output (MonoWasmHost.cpp)"
+        }
+      ]
+    },
+    {
+      "className": "Label",
+      "inherits": "Control",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-text-font",
+          "detail": "Core UI text display control (scene/gui/label.h)"
+        }
+      ]
+    },
+    {
+      "className": "LabelSettings",
+      "inherits": "Resource",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-text-font",
+          "detail": "Label text styling resource (scene/resources/label_settings.h)"
+        }
+      ]
+    },
+    {
+      "className": "Logger",
+      "inherits": "RefCounted",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-boot",
+          "detail": "Core logging pipeline (platform/web/os_web.cpp)"
+        }
+      ]
+    },
+    {
+      "className": "MainLoop",
+      "inherits": "Object",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-boot",
+          "detail": "Base class of SceneTree (core/os/main_loop.h)"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of SceneTree"
+        }
+      ]
+    },
+    {
+      "className": "MarginContainer",
+      "inherits": "Container",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-ui-theme",
+          "detail": "Margin UI layout container (scene/gui/margin_container.h)"
+        }
+      ]
+    },
+    {
+      "className": "Marker2D",
+      "inherits": "Node2D",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-2d-core",
+          "detail": "Lightweight 2D marker node (scene/2d/marker_2d.h)"
+        }
+      ]
+    },
+    {
+      "className": "Marshalls",
+      "inherits": "Object",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-boot",
+          "detail": "Core base64/variant marshaling singleton (core/register_core_types.cpp)"
+        }
+      ]
+    },
+    {
+      "className": "Material",
+      "inherits": "Resource",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-rendering",
+          "detail": "Base material for CanvasItem (scene/resources/material.h)"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of CanvasItemMaterial"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of ShaderMaterial"
+        }
+      ]
+    },
+    {
+      "className": "MissingNode",
+      "inherits": "Node",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-boot",
+          "detail": "Fail-loud missing node fallback (scene/main/missing_node.h)"
+        }
+      ]
+    },
+    {
+      "className": "MissingResource",
+      "inherits": "Resource",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-boot",
+          "detail": "Fail-loud placeholder for missing resource types (core/io/missing_resource.h)"
+        }
+      ]
+    },
+    {
+      "className": "MultiplayerAPI",
+      "inherits": "RefCounted",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-boot",
+          "detail": "SceneTree ctor calls MultiplayerAPI::create_default_interface() (scene/main/scene_tree.cpp:2074)"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of MultiplayerAPIExtension"
+        }
+      ]
+    },
+    {
+      "className": "MultiplayerAPIExtension",
+      "inherits": "MultiplayerAPI",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-boot",
+          "detail": "Default MultiplayerAPI fallback instantiated by SceneTree ctor (scene/main/multiplayer_api.cpp:49)"
+        }
+      ]
+    },
+    {
+      "className": "MultiplayerPeer",
+      "inherits": "PacketPeer",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-boot",
+          "detail": "Referenced by MultiplayerAPI method signatures (scene/main/multiplayer_api.h)"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of MultiplayerPeerExtension"
+        }
+      ]
+    },
+    {
+      "className": "MultiplayerPeerExtension",
+      "inherits": "MultiplayerPeer",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-boot",
+          "detail": "MultiplayerPeer extension base (scene/main/multiplayer_peer.h)"
+        }
+      ]
+    },
+    {
+      "className": "Mutex",
+      "inherits": "RefCounted",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-boot",
+          "detail": "Core mutex wrapper (core/register_core_types.cpp)"
+        }
+      ]
+    },
+    {
+      "className": "NinePatchRect",
+      "inherits": "Control",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-ui-theme",
+          "detail": "UI 9-slice panel control (scene/gui/nine_patch_rect.h)"
+        }
+      ]
+    },
+    {
+      "className": "Node",
+      "inherits": "Object",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "api-subset",
+          "detail": "Node.get_child_count (slot 0)"
+        },
+        {
+          "source": "api-subset",
+          "detail": "Node.add_child (slot 3)"
+        },
+        {
+          "source": "api-subset-signature",
+          "detail": "Arg 'node' of Node.add_child"
+        },
+        {
+          "source": "api-subset",
+          "detail": "Node.remove_child (slot 4)"
+        },
+        {
+          "source": "api-subset-signature",
+          "detail": "Arg 'node' of Node.remove_child"
+        },
+        {
+          "source": "api-subset",
+          "detail": "Node.get_name (slot 5)"
+        },
+        {
+          "source": "api-subset",
+          "detail": "Node.set_name (slot 6)"
+        },
+        {
+          "source": "api-subset",
+          "detail": "Node.queue_free (slot 7)"
+        },
+        {
+          "source": "api-subset",
+          "detail": "Node.get_parent (slot 8)"
+        },
+        {
+          "source": "api-subset-signature",
+          "detail": "Return type of Node.get_parent"
+        },
+        {
+          "source": "api-subset",
+          "detail": "Node.is_inside_tree (slot 9)"
+        },
+        {
+          "source": "api-subset",
+          "detail": "Node.emit_signal (slot 10)"
+        },
+        {
+          "source": "api-subset",
+          "detail": "Node.connect (slot 11)"
+        },
+        {
+          "source": "api-subset",
+          "detail": "Node.connect (slot 22)"
+        },
+        {
+          "source": "api-subset",
+          "detail": "Node.emit_signal (slot 23)"
+        },
+        {
+          "source": "api-subset",
+          "detail": "Node.is_connected (slot 24)"
+        },
+        {
+          "source": "api-subset",
+          "detail": "Node.disconnect (slot 25)"
+        },
+        {
+          "source": "api-subset-signature",
+          "detail": "Return type of PackedScene.instantiate"
+        },
+        {
+          "source": "scene-resource",
+          "detail": "pck:editor_scene.tscn"
+        },
+        {
+          "source": "scene-resource",
+          "detail": "pck:scenes/probe.tscn"
+        },
+        {
+          "source": "scene-resource",
+          "detail": "project:editor_scene.tscn"
+        },
+        {
+          "source": "scene-resource",
+          "detail": "project:scenes/probe.tscn"
+        },
+        {
+          "source": "runtime-boot",
+          "detail": "Scene graph node base (scene/main/node.h)"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Node2D"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Control"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of CanvasItem"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Timer"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of MissingNode"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of InstancePlaceholder"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Viewport"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of SubViewport"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Window"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of CanvasLayer"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Sprite2D"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of AnimatedSprite2D"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Marker2D"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Camera2D"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of CanvasModulate"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of CanvasGroup"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of TouchScreenButton"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of ColorRect"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Label"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of BaseButton"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Button"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of TextureButton"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of TextureRect"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of NinePatchRect"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Panel"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Container"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of BoxContainer"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of HBoxContainer"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of VBoxContainer"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of MarginContainer"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of CenterContainer"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of PanelContainer"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of GridContainer"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of ScrollContainer"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Range"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of ScrollBar"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of HScrollBar"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of VScrollBar"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of ProgressBar"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of TextureProgressBar"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of CheckBox"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of CheckButton"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Slider"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of HSlider"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of VSlider"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Popup"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of PopupPanel"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of AudioStreamPlayer"
+        }
+      ]
+    },
+    {
+      "className": "Node2D",
+      "inherits": "CanvasItem",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "api-subset",
+          "detail": "Node2D.get_position (slot 1)"
+        },
+        {
+          "source": "api-subset",
+          "detail": "Node2D.set_position (slot 2)"
+        },
+        {
+          "source": "api-subset",
+          "detail": "Node2D.get_rotation (slot 12)"
+        },
+        {
+          "source": "api-subset",
+          "detail": "Node2D.set_rotation (slot 13)"
+        },
+        {
+          "source": "api-subset",
+          "detail": "Node2D.get_scale (slot 14)"
+        },
+        {
+          "source": "api-subset",
+          "detail": "Node2D.set_scale (slot 15)"
+        },
+        {
+          "source": "api-subset",
+          "detail": "Node2D.get_global_position (slot 16)"
+        },
+        {
+          "source": "api-subset",
+          "detail": "Node2D.set_global_position (slot 17)"
+        },
+        {
+          "source": "scene-resource",
+          "detail": "pck:editor_scene.tscn"
+        },
+        {
+          "source": "scene-resource",
+          "detail": "pck:scenes/collectible_item.tscn"
+        },
+        {
+          "source": "scene-resource",
+          "detail": "pck:scenes/probe.tscn"
+        },
+        {
+          "source": "scene-resource",
+          "detail": "project:editor_scene.tscn"
+        },
+        {
+          "source": "scene-resource",
+          "detail": "project:scenes/collectible_item.tscn"
+        },
+        {
+          "source": "scene-resource",
+          "detail": "project:scenes/probe.tscn"
+        },
+        {
+          "source": "scene-resource",
+          "detail": "project:scenes/script_player.tscn"
+        },
+        {
+          "source": "runtime-boot",
+          "detail": "2D transform node base (scene/2d/node_2d.h)"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Sprite2D"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of AnimatedSprite2D"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Marker2D"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Camera2D"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of CanvasModulate"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of CanvasGroup"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of TouchScreenButton"
+        }
+      ]
+    },
+    {
+      "className": "Object",
+      "inherits": null,
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "api-subset-declaring",
+          "detail": "Declares Node.emit_signal"
+        },
+        {
+          "source": "api-subset-declaring",
+          "detail": "Declares Node.connect"
+        },
+        {
+          "source": "api-subset",
+          "detail": "Object.get_instance_id (slot 18)"
+        },
+        {
+          "source": "api-subset",
+          "detail": "Object.set_meta (slot 19)"
+        },
+        {
+          "source": "api-subset",
+          "detail": "Object.get_meta (slot 20)"
+        },
+        {
+          "source": "api-subset",
+          "detail": "Object.has_meta (slot 21)"
+        },
+        {
+          "source": "api-subset-declaring",
+          "detail": "Declares Node.is_connected"
+        },
+        {
+          "source": "api-subset-declaring",
+          "detail": "Declares Node.disconnect"
+        },
+        {
+          "source": "api-subset",
+          "detail": "Object.get_script (slot 26)"
+        },
+        {
+          "source": "api-subset",
+          "detail": "Object.set_script (slot 27)"
+        },
+        {
+          "source": "api-subset",
+          "detail": "Object.get (slot 28)"
+        },
+        {
+          "source": "api-subset",
+          "detail": "Object.set (slot 29)"
+        },
+        {
+          "source": "api-subset",
+          "detail": "Object.add_user_signal (slot 33)"
+        },
+        {
+          "source": "runtime-boot",
+          "detail": "Root Godot class (core/object/object.h)"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Node"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Node2D"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of PackedScene"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of ResourceLoader"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Resource"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of ClassDB"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Control"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of CanvasItem"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Timer"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Script"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of RefCounted"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of WeakRef"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of ResourceFormatLoader"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of ResourceFormatSaver"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of ResourceSaver"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of ResourceUID"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of MissingResource"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of PackedDataContainer"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of PackedDataContainerRef"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of ProjectSettings"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of OS"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Engine"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Time"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Performance"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of MainLoop"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of SceneTree"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of SceneTreeTimer"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of MissingNode"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of InstancePlaceholder"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Viewport"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of SubViewport"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Window"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of CanvasLayer"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of World2D"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of SceneState"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of JSON"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of FileAccess"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of DirAccess"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of ConfigFile"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Image"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of ImageFormatLoader"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of ImageFormatLoaderExtension"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of BitMap"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Marshalls"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of TranslationServer"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Translation"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of TranslationDomain"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Logger"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of WorkerThreadPool"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Thread"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Mutex"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Semaphore"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of RandomNumberGenerator"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Expression"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Crypto"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of CryptoKey"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of X509Certificate"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of TLSOptions"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of HashingContext"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of HMACContext"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of StreamPeer"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of StreamPeerBuffer"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of StreamPeerGZIP"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of StreamPeerSocket"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of StreamPeerTCP"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of StreamPeerTLS"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of StreamPeerExtension"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of SocketServer"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of TCPServer"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of PacketPeer"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of PacketPeerStream"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of PacketPeerUDP"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of PacketPeerExtension"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of UDPServer"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of HTTPClient"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of IP"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of GDExtension"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of GDExtensionManager"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of GodotInstance"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of EngineDebugger"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of EngineProfiler"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of EncodedObjectAsID"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of JavaScriptBridge"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of JavaScriptObject"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of MultiplayerAPI"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of MultiplayerAPIExtension"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of MultiplayerPeer"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of MultiplayerPeerExtension"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Geometry2D"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Geometry3D"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of RenderData"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of RenderSceneBuffers"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of RenderSceneBuffersConfiguration"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of RenderSceneData"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of ShaderIncludeDB"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of ScriptExtension"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of ScriptLanguage"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of ScriptLanguageExtension"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of ScriptBacktrace"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Input"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of InputMap"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of InputEvent"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of InputEventFromWindow"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of InputEventWithModifiers"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of InputEventKey"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of InputEventShortcut"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Shortcut"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of InputEventMouse"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of InputEventMouseButton"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of InputEventMouseMotion"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of InputEventScreenTouch"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of InputEventScreenDrag"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of InputEventAction"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of InputEventGesture"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of InputEventMagnifyGesture"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of InputEventPanGesture"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of InputEventJoypadButton"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of InputEventJoypadMotion"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of InputEventMIDI"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of DisplayServer"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of RenderingServer"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Texture"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Texture2D"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of ImageTexture"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of CanvasTexture"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of CompressedTexture2D"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of PortableCompressedTexture2D"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of AtlasTexture"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of ViewportTexture"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of PlaceholderTexture2D"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of DPITexture"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Material"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of CanvasItemMaterial"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Shader"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of ShaderMaterial"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of ShaderInclude"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Sprite2D"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of AnimatedSprite2D"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of SpriteFrames"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Marker2D"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Camera2D"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of CanvasModulate"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of CanvasGroup"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of TouchScreenButton"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of ColorRect"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Theme"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of ThemeDB"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of StyleBox"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of StyleBoxEmpty"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of StyleBoxFlat"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of StyleBoxTexture"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of StyleBoxLine"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Font"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of FontFile"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of FontVariation"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of SystemFont"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of TextServer"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of TextServerManager"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of TextServerDummy"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Label"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of LabelSettings"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of TextLine"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of TextParagraph"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of BaseButton"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Button"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of ButtonGroup"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of TextureButton"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of TextureRect"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of NinePatchRect"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Panel"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Container"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of BoxContainer"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of HBoxContainer"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of VBoxContainer"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of MarginContainer"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of CenterContainer"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of PanelContainer"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of GridContainer"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of ScrollContainer"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Range"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of ScrollBar"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of HScrollBar"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of VScrollBar"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of ProgressBar"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of TextureProgressBar"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of CheckBox"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of CheckButton"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Slider"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of HSlider"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of VSlider"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Popup"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of PopupPanel"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of AudioServer"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of AudioBusLayout"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of AudioStream"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of AudioStreamPlayback"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of AudioStreamPlaybackResampled"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of AudioStreamPlayer"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of AudioStreamWAV"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of AudioSample"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of AudioSamplePlayback"
+        }
+      ]
+    },
+    {
+      "className": "OS",
+      "inherits": "Object",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-boot",
+          "detail": "Command-line user args, ticks_usec, platform runtime (MonoWasmHost.cpp)"
+        }
+      ]
+    },
+    {
+      "className": "PackedDataContainer",
+      "inherits": "Resource",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-boot",
+          "detail": "Core packed data container (core/register_core_types.cpp)"
+        }
+      ]
+    },
+    {
+      "className": "PackedDataContainerRef",
+      "inherits": "RefCounted",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-boot",
+          "detail": "Core packed data container ref (core/register_core_types.cpp)"
+        }
+      ]
+    },
+    {
+      "className": "PackedScene",
+      "inherits": "Resource",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "api-subset",
+          "detail": "PackedScene.instantiate (slot 30)"
+        },
+        {
+          "source": "runtime-boot",
+          "detail": "Scene & subscene prefab instantiation (MonoWasmHost.cpp)"
+        }
+      ]
+    },
+    {
+      "className": "PacketPeer",
+      "inherits": "RefCounted",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-boot",
+          "detail": "Core packet peer base (core/register_core_types.cpp)"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of PacketPeerStream"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of PacketPeerUDP"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of PacketPeerExtension"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of MultiplayerPeer"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of MultiplayerPeerExtension"
+        }
+      ]
+    },
+    {
+      "className": "PacketPeerExtension",
+      "inherits": "PacketPeer",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-boot",
+          "detail": "Core packet peer extension (core/register_core_types.cpp)"
+        }
+      ]
+    },
+    {
+      "className": "PacketPeerStream",
+      "inherits": "PacketPeer",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-boot",
+          "detail": "Core packet peer stream (core/register_core_types.cpp)"
+        }
+      ]
+    },
+    {
+      "className": "PacketPeerUDP",
+      "inherits": "PacketPeer",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-boot",
+          "detail": "Core UDP packet peer (core/register_core_types.cpp)"
+        }
+      ]
+    },
+    {
+      "className": "Panel",
+      "inherits": "Control",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-ui-theme",
+          "detail": "Basic UI background panel (scene/gui/panel.h)"
+        }
+      ]
+    },
+    {
+      "className": "PanelContainer",
+      "inherits": "Container",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-ui-theme",
+          "detail": "Panel UI layout container (scene/gui/panel_container.h)"
+        }
+      ]
+    },
+    {
+      "className": "Performance",
+      "inherits": "Object",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-boot",
+          "detail": "Core Performance singleton (main/performance.h)"
+        }
+      ]
+    },
+    {
+      "className": "PlaceholderTexture2D",
+      "inherits": "Texture2D",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-rendering",
+          "detail": "Placeholder 2D texture (scene/resources/placeholder_textures.h)"
+        }
+      ]
+    },
+    {
+      "className": "Popup",
+      "inherits": "Window",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-ui-theme",
+          "detail": "Basic popup window base (scene/gui/popup.h)"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of PopupPanel"
+        }
+      ]
+    },
+    {
+      "className": "PopupPanel",
+      "inherits": "Popup",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-ui-theme",
+          "detail": "Basic modal popup panel (scene/gui/popup.h)"
+        }
+      ]
+    },
+    {
+      "className": "PortableCompressedTexture2D",
+      "inherits": "Texture2D",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-rendering",
+          "detail": "Portable 2D compressed textures (scene/resources/portable_compressed_texture.h)"
+        }
+      ]
+    },
+    {
+      "className": "ProgressBar",
+      "inherits": "Range",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-ui-theme",
+          "detail": "Basic HUD progress bar (scene/gui/progress_bar.h)"
+        }
+      ]
+    },
+    {
+      "className": "ProjectSettings",
+      "inherits": "Object",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-data-patch",
+          "detail": "project.godot settings + load_resource_pack() for data hot-patch (MonoWasmHost.cpp)"
+        }
+      ]
+    },
+    {
+      "className": "RandomNumberGenerator",
+      "inherits": "RefCounted",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-boot",
+          "detail": "Core RNG utility (core/register_core_types.cpp)"
+        }
+      ]
+    },
+    {
+      "className": "Range",
+      "inherits": "Control",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-ui-theme",
+          "detail": "Base class of ProgressBar/ScrollBar/Slider (scene/gui/range.h)"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of ScrollBar"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of HScrollBar"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of VScrollBar"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of ProgressBar"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of TextureProgressBar"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Slider"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of HSlider"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of VSlider"
+        }
+      ]
+    },
+    {
+      "className": "RefCounted",
+      "inherits": "Object",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-boot",
+          "detail": "Reference-counted object base (core/object/ref_counted.h)"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of PackedScene"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Resource"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Script"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of WeakRef"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of ResourceFormatLoader"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of ResourceFormatSaver"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of MissingResource"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of PackedDataContainer"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of PackedDataContainerRef"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of SceneTreeTimer"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of World2D"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of SceneState"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of JSON"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of FileAccess"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of DirAccess"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of ConfigFile"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Image"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of ImageFormatLoader"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of ImageFormatLoaderExtension"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of BitMap"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Translation"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of TranslationDomain"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Logger"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Thread"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Mutex"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Semaphore"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of RandomNumberGenerator"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Expression"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Crypto"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of CryptoKey"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of X509Certificate"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of TLSOptions"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of HashingContext"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of HMACContext"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of StreamPeer"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of StreamPeerBuffer"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of StreamPeerGZIP"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of StreamPeerSocket"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of StreamPeerTCP"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of StreamPeerTLS"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of StreamPeerExtension"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of SocketServer"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of TCPServer"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of PacketPeer"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of PacketPeerStream"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of PacketPeerUDP"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of PacketPeerExtension"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of UDPServer"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of HTTPClient"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of GDExtension"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of EngineProfiler"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of EncodedObjectAsID"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of JavaScriptObject"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of MultiplayerAPI"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of MultiplayerAPIExtension"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of MultiplayerPeer"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of MultiplayerPeerExtension"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of RenderSceneBuffers"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of RenderSceneBuffersConfiguration"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of ScriptExtension"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of ScriptBacktrace"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of InputEvent"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of InputEventFromWindow"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of InputEventWithModifiers"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of InputEventKey"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of InputEventShortcut"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Shortcut"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of InputEventMouse"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of InputEventMouseButton"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of InputEventMouseMotion"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of InputEventScreenTouch"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of InputEventScreenDrag"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of InputEventAction"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of InputEventGesture"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of InputEventMagnifyGesture"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of InputEventPanGesture"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of InputEventJoypadButton"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of InputEventJoypadMotion"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of InputEventMIDI"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Texture"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Texture2D"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of ImageTexture"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of CanvasTexture"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of CompressedTexture2D"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of PortableCompressedTexture2D"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of AtlasTexture"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of ViewportTexture"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of PlaceholderTexture2D"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of DPITexture"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Material"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of CanvasItemMaterial"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Shader"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of ShaderMaterial"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of ShaderInclude"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of SpriteFrames"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Theme"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of StyleBox"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of StyleBoxEmpty"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of StyleBoxFlat"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of StyleBoxTexture"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of StyleBoxLine"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Font"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of FontFile"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of FontVariation"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of SystemFont"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of TextServer"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of TextServerDummy"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of LabelSettings"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of TextLine"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of TextParagraph"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of ButtonGroup"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of AudioBusLayout"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of AudioStream"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of AudioStreamPlayback"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of AudioStreamPlaybackResampled"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of AudioStreamWAV"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of AudioSample"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of AudioSamplePlayback"
+        }
+      ]
+    },
+    {
+      "className": "RenderData",
+      "inherits": "Object",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-rendering",
+          "detail": "Referenced by GLES3 compatibility RasterizerSceneGLES3 (drivers/gles3/rasterizer_scene_gles3.h)"
+        }
+      ]
+    },
+    {
+      "className": "RenderingServer",
+      "inherits": "Object",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-rendering",
+          "detail": "frame_post_draw signal & WebGL2 2D rendering (MonoWasmHost.cpp)"
+        }
+      ]
+    },
+    {
+      "className": "RenderSceneBuffers",
+      "inherits": "RefCounted",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-rendering",
+          "detail": "Base class of RenderSceneBuffersGLES3 in GLES3 compatibility driver (drivers/gles3/storage/render_scene_buffers_gles3.h)"
+        }
+      ]
+    },
+    {
+      "className": "RenderSceneBuffersConfiguration",
+      "inherits": "RefCounted",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-rendering",
+          "detail": "Used by RenderSceneBuffersGLES3::configure() (drivers/gles3/storage/render_scene_buffers_gles3.h)"
+        }
+      ]
+    },
+    {
+      "className": "RenderSceneData",
+      "inherits": "Object",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-rendering",
+          "detail": "Scene data struct base referenced by RendererSceneCull (servers/rendering/renderer_scene_cull.h)"
+        }
+      ]
+    },
+    {
+      "className": "Resource",
+      "inherits": "RefCounted",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "api-subset-signature",
+          "detail": "Return type of ResourceLoader.load"
+        },
+        {
+          "source": "runtime-boot",
+          "detail": "Base resource type for scenes/themes/fonts (core/io/resource.h)"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of PackedScene"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Script"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of MissingResource"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of PackedDataContainer"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of World2D"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of JSON"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Image"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of BitMap"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Translation"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of CryptoKey"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of X509Certificate"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of GDExtension"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of ScriptExtension"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of InputEvent"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of InputEventFromWindow"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of InputEventWithModifiers"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of InputEventKey"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of InputEventShortcut"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Shortcut"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of InputEventMouse"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of InputEventMouseButton"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of InputEventMouseMotion"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of InputEventScreenTouch"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of InputEventScreenDrag"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of InputEventAction"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of InputEventGesture"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of InputEventMagnifyGesture"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of InputEventPanGesture"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of InputEventJoypadButton"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of InputEventJoypadMotion"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of InputEventMIDI"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Texture"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Texture2D"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of ImageTexture"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of CanvasTexture"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of CompressedTexture2D"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of PortableCompressedTexture2D"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of AtlasTexture"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of ViewportTexture"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of PlaceholderTexture2D"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of DPITexture"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Material"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of CanvasItemMaterial"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Shader"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of ShaderMaterial"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of ShaderInclude"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of SpriteFrames"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Theme"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of StyleBox"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of StyleBoxEmpty"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of StyleBoxFlat"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of StyleBoxTexture"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of StyleBoxLine"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Font"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of FontFile"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of FontVariation"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of SystemFont"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of LabelSettings"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of ButtonGroup"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of AudioBusLayout"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of AudioStream"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of AudioStreamWAV"
+        }
+      ]
+    },
+    {
+      "className": "ResourceFormatLoader",
+      "inherits": "RefCounted",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-boot",
+          "detail": "Scene/resource text & binary loaders (core/io/resource_loader.h)"
+        }
+      ]
+    },
+    {
+      "className": "ResourceFormatSaver",
+      "inherits": "RefCounted",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-boot",
+          "detail": "Core resource format saver registration (core/io/resource_saver.h)"
+        }
+      ]
+    },
+    {
+      "className": "ResourceLoader",
+      "inherits": "Object",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "api-subset",
+          "detail": "ResourceLoader.load (slot 31)"
+        },
+        {
+          "source": "runtime-boot",
+          "detail": "Loads res://editor_scene.tscn, subscenes & patches (MonoWasmHost.cpp)"
+        }
+      ]
+    },
+    {
+      "className": "ResourceSaver",
+      "inherits": "Object",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-boot",
+          "detail": "Core singleton registered at boot (core/register_core_types.cpp)"
+        }
+      ]
+    },
+    {
+      "className": "ResourceUID",
+      "inherits": "Object",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-boot",
+          "detail": "Resolves uid:// headers in Godot 4.6.2 .tscn files (core/io/resource_uid.h)"
+        }
+      ]
+    },
+    {
+      "className": "SceneState",
+      "inherits": "RefCounted",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-boot",
+          "detail": "Inspects serialized scene node properties in boot checks (MonoWasmHost.cpp)"
+        }
+      ]
+    },
+    {
+      "className": "SceneTree",
+      "inherits": "MainLoop",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-boot",
+          "detail": "Primary runtime scene tree loop (main/main.cpp)"
+        }
+      ]
+    },
+    {
+      "className": "SceneTreeTimer",
+      "inherits": "RefCounted",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-boot",
+          "detail": "SceneTree timer utility (scene/main/scene_tree.cpp)"
+        }
+      ]
+    },
+    {
+      "className": "Script",
+      "inherits": "Resource",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "scene-resource",
+          "detail": "project:editor_scene.tscn"
+        },
+        {
+          "source": "scene-resource",
+          "detail": "project:scenes/collectible_item.tscn"
+        },
+        {
+          "source": "runtime-scripting",
+          "detail": "Base class of GodotCSXScript (GodotCSXScript.h)"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of ScriptExtension"
+        }
+      ]
+    },
+    {
+      "className": "ScriptBacktrace",
+      "inherits": "RefCounted",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-scripting",
+          "detail": "Script backtrace type (core/register_core_types.cpp)"
+        }
+      ]
+    },
+    {
+      "className": "ScriptExtension",
+      "inherits": "Script",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-scripting",
+          "detail": "GDExtension script extension base (core/register_core_types.cpp)"
+        }
+      ]
+    },
+    {
+      "className": "ScriptLanguage",
+      "inherits": "Object",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-scripting",
+          "detail": "Script language base (core/register_core_types.cpp)"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of ScriptLanguageExtension"
+        }
+      ]
+    },
+    {
+      "className": "ScriptLanguageExtension",
+      "inherits": "ScriptLanguage",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-scripting",
+          "detail": "Script language extension base (core/register_core_types.cpp)"
+        }
+      ]
+    },
+    {
+      "className": "ScrollBar",
+      "inherits": "Range",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-ui-theme",
+          "detail": "Owned internally by ScrollContainer (scene/gui/scroll_container.h)"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of HScrollBar"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of VScrollBar"
+        }
+      ]
+    },
+    {
+      "className": "ScrollContainer",
+      "inherits": "Container",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-ui-theme",
+          "detail": "Scrollable UI layout container (scene/gui/scroll_container.h)"
+        }
+      ]
+    },
+    {
+      "className": "Semaphore",
+      "inherits": "RefCounted",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-boot",
+          "detail": "Core semaphore wrapper (core/register_core_types.cpp)"
+        }
+      ]
+    },
+    {
+      "className": "Shader",
+      "inherits": "Resource",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-rendering",
+          "detail": "2D custom GLSL shaders (scene/resources/shader.h)"
+        }
+      ]
+    },
+    {
+      "className": "ShaderInclude",
+      "inherits": "Resource",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-rendering",
+          "detail": "Shader #include support (scene/resources/shader_include.h)"
+        }
+      ]
+    },
+    {
+      "className": "ShaderIncludeDB",
+      "inherits": "Object",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-rendering",
+          "detail": "Used by GLSL shader preprocessor during WebGL2 startup (servers/rendering/shader_preprocessor.cpp)"
+        }
+      ]
+    },
+    {
+      "className": "ShaderMaterial",
+      "inherits": "Material",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-rendering",
+          "detail": "2D ShaderMaterial (scene/resources/material.h)"
+        }
+      ]
+    },
+    {
+      "className": "Shortcut",
+      "inherits": "Resource",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-input",
+          "detail": "Core shortcut resource (core/register_core_types.cpp)"
+        }
+      ]
+    },
+    {
+      "className": "Slider",
+      "inherits": "Range",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-ui-theme",
+          "detail": "Basic slider base control (scene/gui/slider.h)"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of HSlider"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of VSlider"
+        }
+      ]
+    },
+    {
+      "className": "SocketServer",
+      "inherits": "RefCounted",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-boot",
+          "detail": "Core socket server base (core/register_core_types.cpp)"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of TCPServer"
+        }
+      ]
+    },
+    {
+      "className": "Sprite2D",
+      "inherits": "Node2D",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-2d-core",
+          "detail": "Core 2D game sprite node (scene/2d/sprite_2d.h)"
+        }
+      ]
+    },
+    {
+      "className": "SpriteFrames",
+      "inherits": "Resource",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-2d-core",
+          "detail": "Animation frames for AnimatedSprite2D (scene/resources/sprite_frames.h)"
+        }
+      ]
+    },
+    {
+      "className": "StreamPeer",
+      "inherits": "RefCounted",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-boot",
+          "detail": "Referenced by HTTPClientWeb & core I/O (platform/web/http_client_web.cpp)"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of StreamPeerBuffer"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of StreamPeerGZIP"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of StreamPeerSocket"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of StreamPeerTCP"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of StreamPeerTLS"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of StreamPeerExtension"
+        }
+      ]
+    },
+    {
+      "className": "StreamPeerBuffer",
+      "inherits": "StreamPeer",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-boot",
+          "detail": "Core buffer stream peer (core/register_core_types.cpp)"
+        }
+      ]
+    },
+    {
+      "className": "StreamPeerExtension",
+      "inherits": "StreamPeer",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-boot",
+          "detail": "Core stream peer extension (core/register_core_types.cpp)"
+        }
+      ]
+    },
+    {
+      "className": "StreamPeerGZIP",
+      "inherits": "StreamPeer",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-boot",
+          "detail": "Core gzip stream peer (core/register_core_types.cpp)"
+        }
+      ]
+    },
+    {
+      "className": "StreamPeerSocket",
+      "inherits": "StreamPeer",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-boot",
+          "detail": "Core socket base (core/register_core_types.cpp)"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of StreamPeerTCP"
+        }
+      ]
+    },
+    {
+      "className": "StreamPeerTCP",
+      "inherits": "StreamPeerSocket",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-boot",
+          "detail": "Core TCP stream peer (core/register_core_types.cpp)"
+        }
+      ]
+    },
+    {
+      "className": "StreamPeerTLS",
+      "inherits": "StreamPeer",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-boot",
+          "detail": "Core TLS stream peer (core/register_core_types.cpp)"
+        }
+      ]
+    },
+    {
+      "className": "StyleBox",
+      "inherits": "Resource",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-ui-theme",
+          "detail": "Base UI StyleBox for default theme (scene/theme/default_theme.cpp)"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of StyleBoxEmpty"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of StyleBoxFlat"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of StyleBoxTexture"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of StyleBoxLine"
+        }
+      ]
+    },
+    {
+      "className": "StyleBoxEmpty",
+      "inherits": "StyleBox",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-ui-theme",
+          "detail": "Instantiated by make_empty_stylebox() in default_theme (scene/theme/default_theme.cpp:87)"
+        }
+      ]
+    },
+    {
+      "className": "StyleBoxFlat",
+      "inherits": "StyleBox",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-ui-theme",
+          "detail": "Instantiated by make_flat_stylebox() in default_theme (scene/theme/default_theme.cpp:58)"
+        }
+      ]
+    },
+    {
+      "className": "StyleBoxLine",
+      "inherits": "StyleBox",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-ui-theme",
+          "detail": "Basic separator stylebox (scene/resources/style_box_line.h)"
+        }
+      ]
+    },
+    {
+      "className": "StyleBoxTexture",
+      "inherits": "StyleBox",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-ui-theme",
+          "detail": "Core 2D UI 9-slice/texture stylebox (scene/resources/style_box_texture.h)"
+        }
+      ]
+    },
+    {
+      "className": "SubViewport",
+      "inherits": "Viewport",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-boot",
+          "detail": "Viewport subclass for 2D sub-rendering (scene/main/viewport.h)"
+        }
+      ]
+    },
+    {
+      "className": "SystemFont",
+      "inherits": "Font",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-text-font",
+          "detail": "System font fallback resource (scene/resources/font.h)"
+        }
+      ]
+    },
+    {
+      "className": "TCPServer",
+      "inherits": "SocketServer",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-boot",
+          "detail": "Core TCP server (core/register_core_types.cpp)"
+        }
+      ]
+    },
+    {
+      "className": "TextLine",
+      "inherits": "RefCounted",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-text-font",
+          "detail": "Single-line text shaping helper (scene/resources/text_line.h)"
+        }
+      ]
+    },
+    {
+      "className": "TextParagraph",
+      "inherits": "RefCounted",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-text-font",
+          "detail": "Multi-line text shaping helper used by Label (scene/resources/text_paragraph.h)"
+        }
+      ]
+    },
+    {
+      "className": "TextServer",
+      "inherits": "RefCounted",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-text-font",
+          "detail": "TextServer base class for TextServerFallback (servers/text_server.h)"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of TextServerDummy"
+        }
+      ]
+    },
+    {
+      "className": "TextServerDummy",
+      "inherits": "TextServerExtension",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-text-font",
+          "detail": "Fallback dummy text server (servers/register_server_types.cpp)"
+        }
+      ]
+    },
+    {
+      "className": "TextServerExtension",
+      "inherits": "TextServer",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of TextServerDummy"
+        }
+      ]
+    },
+    {
+      "className": "TextServerManager",
+      "inherits": "Object",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-text-font",
+          "detail": "TextServer singleton manager initialized at boot (servers/text_server.h)"
+        }
+      ]
+    },
+    {
+      "className": "Texture",
+      "inherits": "Resource",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-rendering",
+          "detail": "Base texture class (scene/resources/texture.h)"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Texture2D"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of ImageTexture"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of CanvasTexture"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of CompressedTexture2D"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of PortableCompressedTexture2D"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of AtlasTexture"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of ViewportTexture"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of PlaceholderTexture2D"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of DPITexture"
+        }
+      ]
+    },
+    {
+      "className": "Texture2D",
+      "inherits": "Texture",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-rendering",
+          "detail": "2D texture base used by UI/sprites/default_theme (scene/theme/default_theme.cpp)"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of ImageTexture"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of CanvasTexture"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of CompressedTexture2D"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of PortableCompressedTexture2D"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of AtlasTexture"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of ViewportTexture"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of PlaceholderTexture2D"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of DPITexture"
+        }
+      ]
+    },
+    {
+      "className": "TextureButton",
+      "inherits": "BaseButton",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-ui-theme",
+          "detail": "Image UI button control for 2D games (scene/gui/texture_button.h)"
+        }
+      ]
+    },
+    {
+      "className": "TextureProgressBar",
+      "inherits": "Range",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-ui-theme",
+          "detail": "Textured HUD progress bar (scene/gui/texture_progress_bar.h)"
+        }
+      ]
+    },
+    {
+      "className": "TextureRect",
+      "inherits": "Control",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-ui-theme",
+          "detail": "UI image display control (scene/gui/texture_rect.h)"
+        }
+      ]
+    },
+    {
+      "className": "Theme",
+      "inherits": "Resource",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-ui-theme",
+          "detail": "Default theme initialized at boot (scene/theme/default_theme.cpp)"
+        }
+      ]
+    },
+    {
+      "className": "ThemeDB",
+      "inherits": "Object",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-ui-theme",
+          "detail": "ThemeDB singleton initialized at boot (scene/theme/theme_db.h)"
+        }
+      ]
+    },
+    {
+      "className": "Thread",
+      "inherits": "RefCounted",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-boot",
+          "detail": "Core thread wrapper (core/register_core_types.cpp)"
+        }
+      ]
+    },
+    {
+      "className": "Time",
+      "inherits": "Object",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-boot",
+          "detail": "Core Time singleton (core/os/time.h)"
+        }
+      ]
+    },
+    {
+      "className": "Timer",
+      "inherits": "Node",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "scene-resource",
+          "detail": "pck:main.tscn"
+        },
+        {
+          "source": "scene-resource",
+          "detail": "project:main.tscn"
+        },
+        {
+          "source": "runtime-boot",
+          "detail": "BootTimer & Stage0Timer signal verification (main.tscn; MonoWasmHost.cpp)"
+        }
+      ]
+    },
+    {
+      "className": "TLSOptions",
+      "inherits": "RefCounted",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-boot",
+          "detail": "Referenced by HTTPClientWeb signature (platform/web/http_client_web.cpp)"
+        }
+      ]
+    },
+    {
+      "className": "TouchScreenButton",
+      "inherits": "Node2D",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-2d-core",
+          "detail": "2D touch button node for mini-games (scene/2d/touch_screen_button.h)"
+        }
+      ]
+    },
+    {
+      "className": "Translation",
+      "inherits": "Resource",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-boot",
+          "detail": "Translation resource base (core/register_core_types.cpp)"
+        }
+      ]
+    },
+    {
+      "className": "TranslationDomain",
+      "inherits": "RefCounted",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-boot",
+          "detail": "Translation domain used by TranslationServer (core/register_core_types.cpp)"
+        }
+      ]
+    },
+    {
+      "className": "TranslationServer",
+      "inherits": "Object",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-boot",
+          "detail": "Core translation singleton initialized at boot (core/string/translation_server.h)"
+        }
+      ]
+    },
+    {
+      "className": "UDPServer",
+      "inherits": "RefCounted",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-boot",
+          "detail": "Core UDP server (core/register_core_types.cpp)"
+        }
+      ]
+    },
+    {
+      "className": "VBoxContainer",
+      "inherits": "BoxContainer",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-ui-theme",
+          "detail": "Vertical UI layout container (scene/gui/box_container.h)"
+        }
+      ]
+    },
+    {
+      "className": "Viewport",
+      "inherits": "Node",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-boot",
+          "detail": "Root viewport rendering & input dispatch (scene/main/viewport.h)"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of SubViewport"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Window"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Popup"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of PopupPanel"
+        }
+      ]
+    },
+    {
+      "className": "ViewportTexture",
+      "inherits": "Texture2D",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-rendering",
+          "detail": "Viewport render target texture (scene/main/viewport.h)"
+        }
+      ]
+    },
+    {
+      "className": "VScrollBar",
+      "inherits": "ScrollBar",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-ui-theme",
+          "detail": "Vertical scrollbar for ScrollContainer (scene/gui/scroll_container.h)"
+        }
+      ]
+    },
+    {
+      "className": "VSlider",
+      "inherits": "Slider",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-ui-theme",
+          "detail": "Vertical slider control (scene/gui/slider.h)"
+        }
+      ]
+    },
+    {
+      "className": "WeakRef",
+      "inherits": "RefCounted",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-boot",
+          "detail": "Core weak reference helper (core/register_core_types.cpp)"
+        }
+      ]
+    },
+    {
+      "className": "Window",
+      "inherits": "Viewport",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-boot",
+          "detail": "Root window node owned by SceneTree (scene/main/window.h)"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of Popup"
+        },
+        {
+          "source": "ancestor-closure",
+          "detail": "Ancestor of PopupPanel"
+        }
+      ]
+    },
+    {
+      "className": "WorkerThreadPool",
+      "inherits": "Object",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-boot",
+          "detail": "Core singleton initialized at boot (main/main.cpp)"
+        }
+      ]
+    },
+    {
+      "className": "World2D",
+      "inherits": "Resource",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-boot",
+          "detail": "2D canvas world owned by Viewport (scene/resources/world_2d.h)"
+        }
+      ]
+    },
+    {
+      "className": "X509Certificate",
+      "inherits": "Resource",
+      "apiType": "core",
+      "sources": [
+        {
+          "source": "runtime-boot",
+          "detail": "Core X509 cert class (core/register_core_types.cpp)"
+        }
+      ]
+    }
+  ],
+  "disabledByFamily": {
+    "other_unused": [
+      "AESContext",
+      "AnimatedTexture",
+      "CameraFeed",
+      "CameraServer",
+      "CameraTexture",
+      "ColorPalette",
+      "CompressedCubemap",
+      "CompressedCubemapArray",
+      "CompressedTextureLayered",
+      "Cubemap",
+      "CubemapArray",
+      "Curve",
+      "CurveTexture",
+      "CurveXYZTexture",
+      "DTLSServer",
+      "ENetConnection",
+      "ENetMultiplayerPeer",
+      "ENetPacketPeer",
+      "ExternalTexture",
+      "FastNoiseLite",
+      "GDScript",
+      "Gradient",
+      "GradientTexture1D",
+      "HTTPRequest",
+      "ImageTextureLayered",
+      "JNISingleton",
+      "JSONRPC",
+      "JavaClass",
+      "JavaClassWrapper",
+      "JavaObject",
+      "MobileVRInterface",
+      "MovieWriter",
+      "MultiplayerSpawner",
+      "MultiplayerSynchronizer",
+      "NativeMenu",
+      "Noise",
+      "OfflineMultiplayerPeer",
+      "OggPacketSequence",
+      "OggPacketSequencePlayback",
+      "OptimizedTranslation",
+      "PCKPacker",
+      "PacketPeerDTLS",
+      "PlaceholderCubemap",
+      "PlaceholderCubemapArray",
+      "PlaceholderMaterial",
+      "PlaceholderTextureLayered",
+      "RegEx",
+      "RegExMatch",
+      "RenderDataExtension",
+      "RenderSceneBuffersExtension",
+      "RenderSceneDataExtension",
+      "ResourceImporter",
+      "ResourcePreloader",
+      "SceneMultiplayer",
+      "SceneReplicationConfig",
+      "ShaderGlobalsOverride",
+      "StatusIndicator",
+      "StreamPeerUDS",
+      "TextureLayered",
+      "UDSServer",
+      "UPNP",
+      "UPNPDevice",
+      "UndoRedo",
+      "VideoStreamTheora",
+      "WebRTCDataChannel",
+      "WebRTCDataChannelExtension",
+      "WebRTCMultiplayerPeer",
+      "WebRTCPeerConnection",
+      "WebRTCPeerConnectionExtension",
+      "WebSocketMultiplayerPeer",
+      "WebSocketPeer",
+      "WorldEnvironment",
+      "XMLParser",
+      "ZIPPacker",
+      "ZIPReader"
+    ],
+    "navigation": [
+      "AStar2D",
+      "AStarGrid2D",
+      "NavigationAgent2D",
+      "NavigationLink2D",
+      "NavigationObstacle2D",
+      "NavigationPathQueryParameters2D",
+      "NavigationPathQueryResult2D",
+      "NavigationPolygon",
+      "NavigationRegion2D",
+      "NavigationServer2D",
+      "NavigationServer2DManager",
+      "PolygonPathFinder"
+    ],
+    "3d_xr_mesh_environment": [
+      "AStar3D",
+      "AimModifier3D",
+      "AnimatableBody3D",
+      "AnimatedSprite3D",
+      "Area3D",
+      "ArrayMesh",
+      "ArrayOccluder3D",
+      "AudioListener3D",
+      "AudioStreamPlayer3D",
+      "BaseMaterial3D",
+      "BoneAttachment3D",
+      "BoneConstraint3D",
+      "BoneMap",
+      "BoneTwistDisperser3D",
+      "BoxMesh",
+      "BoxOccluder3D",
+      "BoxShape3D",
+      "CCDIK3D",
+      "CPUParticles3D",
+      "CSGBox3D",
+      "CSGCombiner3D",
+      "CSGCylinder3D",
+      "CSGMesh3D",
+      "CSGPolygon3D",
+      "CSGPrimitive3D",
+      "CSGShape3D",
+      "CSGSphere3D",
+      "CSGTorus3D",
+      "Camera3D",
+      "CameraAttributes",
+      "CameraAttributesPhysical",
+      "CameraAttributesPractical",
+      "CapsuleMesh",
+      "CapsuleShape3D",
+      "ChainIK3D",
+      "CharacterBody3D",
+      "CollisionObject3D",
+      "CollisionPolygon3D",
+      "CollisionShape3D",
+      "Compositor",
+      "CompositorEffect",
+      "CompressedTexture3D",
+      "ConcavePolygonShape3D",
+      "ConeTwistJoint3D",
+      "ConvertTransformModifier3D",
+      "ConvexPolygonShape3D",
+      "CopyTransformModifier3D",
+      "Curve3D",
+      "CylinderMesh",
+      "CylinderShape3D",
+      "Decal",
+      "DirectionalLight3D",
+      "Environment",
+      "FABRIK3D",
+      "FBXDocument",
+      "FBXState",
+      "FogMaterial",
+      "FogVolume",
+      "GLTFAccessor",
+      "GLTFAnimation",
+      "GLTFBufferView",
+      "GLTFCamera",
+      "GLTFDocument",
+      "GLTFDocumentExtension",
+      "GLTFDocumentExtensionConvertImporterMesh",
+      "GLTFLight",
+      "GLTFMesh",
+      "GLTFNode",
+      "GLTFObjectModelProperty",
+      "GLTFPhysicsBody",
+      "GLTFPhysicsShape",
+      "GLTFSkeleton",
+      "GLTFSkin",
+      "GLTFSpecGloss",
+      "GLTFState",
+      "GLTFTexture",
+      "GLTFTextureSampler",
+      "GPUParticles3D",
+      "GPUParticlesAttractor3D",
+      "GPUParticlesAttractorBox3D",
+      "GPUParticlesAttractorSphere3D",
+      "GPUParticlesAttractorVectorField3D",
+      "GPUParticlesCollision3D",
+      "GPUParticlesCollisionBox3D",
+      "GPUParticlesCollisionHeightField3D",
+      "GPUParticlesCollisionSDF3D",
+      "GPUParticlesCollisionSphere3D",
+      "Generic6DOFJoint3D",
+      "GeometryInstance3D",
+      "GridMap",
+      "HeightMapShape3D",
+      "HingeJoint3D",
+      "IKModifier3D",
+      "ImageTexture3D",
+      "ImmediateMesh",
+      "ImporterMesh",
+      "ImporterMeshInstance3D",
+      "IterateIK3D",
+      "JacobianIK3D",
+      "Joint3D",
+      "JointLimitation3D",
+      "JointLimitationCone3D",
+      "KinematicCollision3D",
+      "Label3D",
+      "Light3D",
+      "LightmapGI",
+      "LightmapGIData",
+      "LightmapProbe",
+      "Lightmapper",
+      "LimitAngularVelocityModifier3D",
+      "LookAtModifier3D",
+      "Marker3D",
+      "Mesh",
+      "MeshConvexDecompositionSettings",
+      "MeshDataTool",
+      "MeshInstance2D",
+      "MeshInstance3D",
+      "MeshLibrary",
+      "MeshTexture",
+      "ModifierBoneTarget3D",
+      "MultiMesh",
+      "MultiMeshInstance2D",
+      "MultiMeshInstance3D",
+      "NavigationAgent3D",
+      "NavigationLink3D",
+      "NavigationMesh",
+      "NavigationMeshGenerator",
+      "NavigationMeshSourceGeometryData2D",
+      "NavigationMeshSourceGeometryData3D",
+      "NavigationObstacle3D",
+      "NavigationPathQueryParameters3D",
+      "NavigationPathQueryResult3D",
+      "NavigationRegion3D",
+      "NavigationServer3D",
+      "NavigationServer3DManager",
+      "Node3D",
+      "Node3DGizmo",
+      "NoiseTexture3D",
+      "ORMMaterial3D",
+      "Occluder3D",
+      "OccluderInstance3D",
+      "OmniLight3D",
+      "OpenXRAPIExtension",
+      "OpenXRAction",
+      "OpenXRActionBindingModifier",
+      "OpenXRActionMap",
+      "OpenXRActionSet",
+      "OpenXRAnalogThresholdModifier",
+      "OpenXRAnchorTracker",
+      "OpenXRAndroidThreadSettingsExtension",
+      "OpenXRBindingModifier",
+      "OpenXRCompositionLayer",
+      "OpenXRCompositionLayerCylinder",
+      "OpenXRCompositionLayerEquirect",
+      "OpenXRCompositionLayerQuad",
+      "OpenXRDpadBindingModifier",
+      "OpenXRExtensionWrapper",
+      "OpenXRExtensionWrapperExtension",
+      "OpenXRFrameSynthesisExtension",
+      "OpenXRFutureExtension",
+      "OpenXRFutureResult",
+      "OpenXRHand",
+      "OpenXRHapticBase",
+      "OpenXRHapticVibration",
+      "OpenXRIPBinding",
+      "OpenXRIPBindingModifier",
+      "OpenXRInteractionProfile",
+      "OpenXRInteractionProfileMetadata",
+      "OpenXRInterface",
+      "OpenXRMarkerTracker",
+      "OpenXRPlaneTracker",
+      "OpenXRRenderModel",
+      "OpenXRRenderModelExtension",
+      "OpenXRRenderModelManager",
+      "OpenXRSpatialAnchorCapability",
+      "OpenXRSpatialCapabilityConfigurationAnchor",
+      "OpenXRSpatialCapabilityConfigurationAprilTag",
+      "OpenXRSpatialCapabilityConfigurationAruco",
+      "OpenXRSpatialCapabilityConfigurationBaseHeader",
+      "OpenXRSpatialCapabilityConfigurationMicroQrCode",
+      "OpenXRSpatialCapabilityConfigurationPlaneTracking",
+      "OpenXRSpatialCapabilityConfigurationQrCode",
+      "OpenXRSpatialComponentAnchorList",
+      "OpenXRSpatialComponentBounded2DList",
+      "OpenXRSpatialComponentBounded3DList",
+      "OpenXRSpatialComponentData",
+      "OpenXRSpatialComponentMarkerList",
+      "OpenXRSpatialComponentMesh2DList",
+      "OpenXRSpatialComponentMesh3DList",
+      "OpenXRSpatialComponentParentList",
+      "OpenXRSpatialComponentPersistenceList",
+      "OpenXRSpatialComponentPlaneAlignmentList",
+      "OpenXRSpatialComponentPlaneSemanticLabelList",
+      "OpenXRSpatialComponentPolygon2DList",
+      "OpenXRSpatialContextPersistenceConfig",
+      "OpenXRSpatialEntityExtension",
+      "OpenXRSpatialEntityTracker",
+      "OpenXRSpatialMarkerTrackingCapability",
+      "OpenXRSpatialPlaneTrackingCapability",
+      "OpenXRSpatialQueryResultData",
+      "OpenXRStructureBase",
+      "OpenXRVisibilityMask",
+      "PanoramaSkyMaterial",
+      "Path3D",
+      "PathFollow3D",
+      "PhysicalBone3D",
+      "PhysicalBoneSimulator3D",
+      "PhysicalSkyMaterial",
+      "PhysicsBody3D",
+      "PhysicsDirectBodyState3D",
+      "PhysicsDirectBodyState3DExtension",
+      "PhysicsDirectSpaceState3D",
+      "PhysicsDirectSpaceState3DExtension",
+      "PhysicsPointQueryParameters3D",
+      "PhysicsRayQueryParameters3D",
+      "PhysicsServer3D",
+      "PhysicsServer3DExtension",
+      "PhysicsServer3DManager",
+      "PhysicsServer3DRenderingServerHandler",
+      "PhysicsShapeQueryParameters3D",
+      "PhysicsTestMotionParameters3D",
+      "PhysicsTestMotionResult3D",
+      "PinJoint3D",
+      "PlaceholderMesh",
+      "PlaceholderTexture3D",
+      "PlaneMesh",
+      "PointMesh",
+      "PolygonOccluder3D",
+      "PrimitiveMesh",
+      "PrismMesh",
+      "ProceduralSkyMaterial",
+      "QuadMesh",
+      "QuadOccluder3D",
+      "RayCast3D",
+      "ReflectionProbe",
+      "RemoteTransform3D",
+      "RetargetModifier3D",
+      "RibbonTrailMesh",
+      "RigidBody3D",
+      "RootMotionView",
+      "SeparationRayShape3D",
+      "Shape3D",
+      "ShapeCast3D",
+      "Skeleton3D",
+      "SkeletonIK3D",
+      "SkeletonModifier3D",
+      "SkeletonProfile",
+      "SkeletonProfileHumanoid",
+      "Skin",
+      "SkinReference",
+      "Sky",
+      "SliderJoint3D",
+      "SoftBody3D",
+      "SphereMesh",
+      "SphereOccluder3D",
+      "SphereShape3D",
+      "SplineIK3D",
+      "SpotLight3D",
+      "SpringArm3D",
+      "SpringBoneCollision3D",
+      "SpringBoneCollisionCapsule3D",
+      "SpringBoneCollisionPlane3D",
+      "SpringBoneCollisionSphere3D",
+      "SpringBoneSimulator3D",
+      "Sprite3D",
+      "SpriteBase3D",
+      "StandardMaterial3D",
+      "StaticBody3D",
+      "SurfaceTool",
+      "TextMesh",
+      "Texture3D",
+      "TorusMesh",
+      "TriangleMesh",
+      "TubeTrailMesh",
+      "TwoBoneIK3D",
+      "VehicleBody3D",
+      "VehicleWheel3D",
+      "VisibleOnScreenEnabler3D",
+      "VisibleOnScreenNotifier3D",
+      "VisualInstance3D",
+      "VoxelGI",
+      "VoxelGIData",
+      "WebXRInterface",
+      "World3D",
+      "WorldBoundaryShape3D",
+      "XRAnchor3D",
+      "XRBodyModifier3D",
+      "XRBodyTracker",
+      "XRCamera3D",
+      "XRController3D",
+      "XRControllerTracker",
+      "XRFaceModifier3D",
+      "XRFaceTracker",
+      "XRHandModifier3D",
+      "XRHandTracker",
+      "XRInterface",
+      "XRInterfaceExtension",
+      "XRNode3D",
+      "XROrigin3D",
+      "XRPose",
+      "XRPositionalTracker",
+      "XRServer",
+      "XRTracker",
+      "XRVRS"
+    ],
+    "advanced_or_unused_gui": [
+      "AcceptDialog",
+      "AspectRatioContainer",
+      "CharFXTransform",
+      "CodeEdit",
+      "CodeHighlighter",
+      "ColorPicker",
+      "ColorPickerButton",
+      "ConfirmationDialog",
+      "FileDialog",
+      "FlowContainer",
+      "FoldableContainer",
+      "FoldableGroup",
+      "GraphEdit",
+      "GraphElement",
+      "GraphFrame",
+      "GraphNode",
+      "HFlowContainer",
+      "HSeparator",
+      "HSplitContainer",
+      "ItemList",
+      "LineEdit",
+      "LinkButton",
+      "MenuBar",
+      "MenuButton",
+      "OptionButton",
+      "PopupMenu",
+      "ReferenceRect",
+      "RichTextEffect",
+      "RichTextLabel",
+      "Separator",
+      "SpinBox",
+      "SplitContainer",
+      "SubViewportContainer",
+      "SyntaxHighlighter",
+      "TabBar",
+      "TabContainer",
+      "TextEdit",
+      "Tree",
+      "TreeItem",
+      "VFlowContainer",
+      "VSeparator",
+      "VSplitContainer",
+      "VideoStream",
+      "VideoStreamPlayback",
+      "VideoStreamPlayer"
+    ],
+    "physics_2d": [
+      "AnimatableBody2D",
+      "Area2D",
+      "CapsuleShape2D",
+      "CharacterBody2D",
+      "CircleShape2D",
+      "CollisionObject2D",
+      "CollisionPolygon2D",
+      "CollisionShape2D",
+      "ConcavePolygonShape2D",
+      "ConvexPolygonShape2D",
+      "DampedSpringJoint2D",
+      "GrooveJoint2D",
+      "Joint2D",
+      "KinematicCollision2D",
+      "PhysicalBone2D",
+      "PhysicsBody2D",
+      "PhysicsDirectBodyState2D",
+      "PhysicsDirectBodyState2DExtension",
+      "PhysicsDirectSpaceState2D",
+      "PhysicsDirectSpaceState2DExtension",
+      "PhysicsMaterial",
+      "PhysicsPointQueryParameters2D",
+      "PhysicsRayQueryParameters2D",
+      "PhysicsServer2D",
+      "PhysicsServer2DExtension",
+      "PhysicsServer2DManager",
+      "PhysicsShapeQueryParameters2D",
+      "PhysicsTestMotionParameters2D",
+      "PhysicsTestMotionResult2D",
+      "PinJoint2D",
+      "RayCast2D",
+      "RectangleShape2D",
+      "RigidBody2D",
+      "SegmentShape2D",
+      "SeparationRayShape2D",
+      "Shape2D",
+      "ShapeCast2D",
+      "StaticBody2D",
+      "WorldBoundaryShape2D"
+    ],
+    "animation": [
+      "Animation",
+      "AnimationLibrary",
+      "AnimationMixer",
+      "AnimationNode",
+      "AnimationNodeAdd2",
+      "AnimationNodeAdd3",
+      "AnimationNodeAnimation",
+      "AnimationNodeBlend2",
+      "AnimationNodeBlend3",
+      "AnimationNodeBlendSpace1D",
+      "AnimationNodeBlendSpace2D",
+      "AnimationNodeBlendTree",
+      "AnimationNodeExtension",
+      "AnimationNodeOneShot",
+      "AnimationNodeOutput",
+      "AnimationNodeStateMachine",
+      "AnimationNodeStateMachinePlayback",
+      "AnimationNodeStateMachineTransition",
+      "AnimationNodeSub2",
+      "AnimationNodeSync",
+      "AnimationNodeTimeScale",
+      "AnimationNodeTimeSeek",
+      "AnimationNodeTransition",
+      "AnimationPlayer",
+      "AnimationRootNode",
+      "AnimationTree",
+      "CallbackTweener",
+      "IntervalTweener",
+      "MethodTweener",
+      "PropertyTweener",
+      "SubtweenTweener",
+      "Tween",
+      "Tweener"
+    ],
+    "unused_audio_effects_and_streams": [
+      "AudioEffect",
+      "AudioEffectAmplify",
+      "AudioEffectBandLimitFilter",
+      "AudioEffectBandPassFilter",
+      "AudioEffectCapture",
+      "AudioEffectChorus",
+      "AudioEffectCompressor",
+      "AudioEffectDelay",
+      "AudioEffectDistortion",
+      "AudioEffectEQ",
+      "AudioEffectEQ10",
+      "AudioEffectEQ21",
+      "AudioEffectEQ6",
+      "AudioEffectFilter",
+      "AudioEffectHardLimiter",
+      "AudioEffectHighPassFilter",
+      "AudioEffectHighShelfFilter",
+      "AudioEffectInstance",
+      "AudioEffectLimiter",
+      "AudioEffectLowPassFilter",
+      "AudioEffectLowShelfFilter",
+      "AudioEffectNotchFilter",
+      "AudioEffectPanner",
+      "AudioEffectPhaser",
+      "AudioEffectPitchShift",
+      "AudioEffectRecord",
+      "AudioEffectReverb",
+      "AudioEffectSpectrumAnalyzer",
+      "AudioEffectSpectrumAnalyzerInstance",
+      "AudioEffectStereoEnhance",
+      "AudioListener2D",
+      "AudioStreamGenerator",
+      "AudioStreamGeneratorPlayback",
+      "AudioStreamInteractive",
+      "AudioStreamMP3",
+      "AudioStreamMicrophone",
+      "AudioStreamOggVorbis",
+      "AudioStreamPlaybackInteractive",
+      "AudioStreamPlaybackOggVorbis",
+      "AudioStreamPlaybackPlaylist",
+      "AudioStreamPlaybackPolyphonic",
+      "AudioStreamPlaybackSynchronized",
+      "AudioStreamPlayer2D",
+      "AudioStreamPlaylist",
+      "AudioStreamPolyphonic",
+      "AudioStreamRandomizer",
+      "AudioStreamSynchronized"
+    ],
+    "unused_2d_specialty": [
+      "BackBufferCopy",
+      "Bone2D",
+      "CPUParticles2D",
+      "CompressedTexture2DArray",
+      "Curve2D",
+      "DirectionalLight2D",
+      "GPUParticles2D",
+      "GradientTexture2D",
+      "Light2D",
+      "LightOccluder2D",
+      "Line2D",
+      "NoiseTexture2D",
+      "OccluderPolygon2D",
+      "Parallax2D",
+      "ParallaxBackground",
+      "ParallaxLayer",
+      "ParticleProcessMaterial",
+      "Path2D",
+      "PathFollow2D",
+      "PlaceholderTexture2DArray",
+      "PointLight2D",
+      "Polygon2D",
+      "RemoteTransform2D",
+      "Skeleton2D",
+      "SkeletonModification2D",
+      "SkeletonModification2DCCDIK",
+      "SkeletonModification2DFABRIK",
+      "SkeletonModification2DJiggle",
+      "SkeletonModification2DLookAt",
+      "SkeletonModification2DPhysicalBones",
+      "SkeletonModification2DStackHolder",
+      "SkeletonModification2DTwoBoneIK",
+      "SkeletonModificationStack2D",
+      "Texture2DArray",
+      "VisibleOnScreenEnabler2D",
+      "VisibleOnScreenNotifier2D"
+    ],
+    "rendering_device_rd": [
+      "FramebufferCacheRD",
+      "LightmapperRD",
+      "RDAttachmentFormat",
+      "RDFramebufferPass",
+      "RDPipelineColorBlendState",
+      "RDPipelineColorBlendStateAttachment",
+      "RDPipelineDepthStencilState",
+      "RDPipelineMultisampleState",
+      "RDPipelineRasterizationState",
+      "RDPipelineSpecializationConstant",
+      "RDSamplerState",
+      "RDShaderFile",
+      "RDShaderSPIRV",
+      "RDShaderSource",
+      "RDTextureFormat",
+      "RDTextureView",
+      "RDUniform",
+      "RDVertexAttribute",
+      "RenderDataRD",
+      "RenderSceneBuffersRD",
+      "RenderSceneDataRD",
+      "RenderingDevice",
+      "Texture2DArrayRD",
+      "Texture2DRD",
+      "Texture3DRD",
+      "TextureCubemapArrayRD",
+      "TextureCubemapRD",
+      "TextureLayeredRD",
+      "UniformSetCacheRD"
+    ],
+    "unused_text_server": [
+      "TextServerAdvanced"
+    ],
+    "tilemap": [
+      "TileData",
+      "TileMap",
+      "TileMapLayer",
+      "TileMapPattern",
+      "TileSet",
+      "TileSetAtlasSource",
+      "TileSetScenesCollectionSource",
+      "TileSetSource"
+    ],
+    "visual_shader": [
+      "VisualShader",
+      "VisualShaderNode",
+      "VisualShaderNodeBillboard",
+      "VisualShaderNodeBooleanConstant",
+      "VisualShaderNodeBooleanParameter",
+      "VisualShaderNodeClamp",
+      "VisualShaderNodeColorConstant",
+      "VisualShaderNodeColorFunc",
+      "VisualShaderNodeColorOp",
+      "VisualShaderNodeColorParameter",
+      "VisualShaderNodeComment",
+      "VisualShaderNodeCompare",
+      "VisualShaderNodeConstant",
+      "VisualShaderNodeCubemap",
+      "VisualShaderNodeCubemapParameter",
+      "VisualShaderNodeCurveTexture",
+      "VisualShaderNodeCurveXYZTexture",
+      "VisualShaderNodeCustom",
+      "VisualShaderNodeDerivativeFunc",
+      "VisualShaderNodeDeterminant",
+      "VisualShaderNodeDistanceFade",
+      "VisualShaderNodeDotProduct",
+      "VisualShaderNodeExpression",
+      "VisualShaderNodeFaceForward",
+      "VisualShaderNodeFloatConstant",
+      "VisualShaderNodeFloatFunc",
+      "VisualShaderNodeFloatOp",
+      "VisualShaderNodeFloatParameter",
+      "VisualShaderNodeFrame",
+      "VisualShaderNodeFresnel",
+      "VisualShaderNodeGlobalExpression",
+      "VisualShaderNodeGroupBase",
+      "VisualShaderNodeIf",
+      "VisualShaderNodeInput",
+      "VisualShaderNodeIntConstant",
+      "VisualShaderNodeIntFunc",
+      "VisualShaderNodeIntOp",
+      "VisualShaderNodeIntParameter",
+      "VisualShaderNodeIs",
+      "VisualShaderNodeLinearSceneDepth",
+      "VisualShaderNodeMix",
+      "VisualShaderNodeMultiplyAdd",
+      "VisualShaderNodeOuterProduct",
+      "VisualShaderNodeOutput",
+      "VisualShaderNodeParameter",
+      "VisualShaderNodeParameterRef",
+      "VisualShaderNodeParticleAccelerator",
+      "VisualShaderNodeParticleBoxEmitter",
+      "VisualShaderNodeParticleConeVelocity",
+      "VisualShaderNodeParticleEmit",
+      "VisualShaderNodeParticleEmitter",
+      "VisualShaderNodeParticleMeshEmitter",
+      "VisualShaderNodeParticleMultiplyByAxisAngle",
+      "VisualShaderNodeParticleOutput",
+      "VisualShaderNodeParticleRandomness",
+      "VisualShaderNodeParticleRingEmitter",
+      "VisualShaderNodeParticleSphereEmitter",
+      "VisualShaderNodeProximityFade",
+      "VisualShaderNodeRandomRange",
+      "VisualShaderNodeRemap",
+      "VisualShaderNodeReroute",
+      "VisualShaderNodeResizableBase",
+      "VisualShaderNodeRotationByAxis",
+      "VisualShaderNodeSDFRaymarch",
+      "VisualShaderNodeSDFToScreenUV",
+      "VisualShaderNodeSample3D",
+      "VisualShaderNodeScreenNormalWorldSpace",
+      "VisualShaderNodeScreenUVToSDF",
+      "VisualShaderNodeSmoothStep",
+      "VisualShaderNodeStep",
+      "VisualShaderNodeSwitch",
+      "VisualShaderNodeTexture",
+      "VisualShaderNodeTexture2DArray",
+      "VisualShaderNodeTexture2DArrayParameter",
+      "VisualShaderNodeTexture2DParameter",
+      "VisualShaderNodeTexture3D",
+      "VisualShaderNodeTexture3DParameter",
+      "VisualShaderNodeTextureParameter",
+      "VisualShaderNodeTextureParameterTriplanar",
+      "VisualShaderNodeTextureSDF",
+      "VisualShaderNodeTextureSDFNormal",
+      "VisualShaderNodeTransformCompose",
+      "VisualShaderNodeTransformConstant",
+      "VisualShaderNodeTransformDecompose",
+      "VisualShaderNodeTransformFunc",
+      "VisualShaderNodeTransformOp",
+      "VisualShaderNodeTransformParameter",
+      "VisualShaderNodeTransformVecMult",
+      "VisualShaderNodeUIntConstant",
+      "VisualShaderNodeUIntFunc",
+      "VisualShaderNodeUIntOp",
+      "VisualShaderNodeUIntParameter",
+      "VisualShaderNodeUVFunc",
+      "VisualShaderNodeUVPolarCoord",
+      "VisualShaderNodeVarying",
+      "VisualShaderNodeVaryingGetter",
+      "VisualShaderNodeVaryingSetter",
+      "VisualShaderNodeVec2Constant",
+      "VisualShaderNodeVec2Parameter",
+      "VisualShaderNodeVec3Constant",
+      "VisualShaderNodeVec3Parameter",
+      "VisualShaderNodeVec4Constant",
+      "VisualShaderNodeVec4Parameter",
+      "VisualShaderNodeVectorBase",
+      "VisualShaderNodeVectorCompose",
+      "VisualShaderNodeVectorDecompose",
+      "VisualShaderNodeVectorDistance",
+      "VisualShaderNodeVectorFunc",
+      "VisualShaderNodeVectorLen",
+      "VisualShaderNodeVectorOp",
+      "VisualShaderNodeVectorRefract",
+      "VisualShaderNodeWorldPositionFromDepth"
+    ]
+  }
+}

@@ -2,13 +2,19 @@
 
 ## 1. Build & Package
 
-Build a WebAssembly template and managed application with `-MiniGameHost` and `-ModuleProfile slim-2d`:
+Build a WebAssembly template and managed application with `-MiniGameHost` and `-ModuleProfile slim-2d-v2` (or legacy baseline `-ModuleProfile slim-2d`):
+
+`slim-2d-v2` targets the current 2D acceptance scenes. Managed local time uses UTC (`InvariantTimezone`). Keep `slim-2d` for local time zone conversions or features removed from the profile, such as 2D physics. Recheck the profile against new scenes and PCK resources before switching an existing game.
 
 ```powershell
+# Recommended STAGE1-014 low-footprint 2D profile (build_profile + unused module trim + official Mono rsp + minimal trimming + InvariantTimezone)
+pwsh -NoProfile -File stage0/web/build-stage0.ps1 -Route net10 -Variant aot-strip -ModuleProfile slim-2d-v2 -MiniGameHost -GodotEditor <official-Godot-4.6.2>
+
+# Legacy STAGE1-008..013 baseline profile (preserved untouched for A/B comparison)
 pwsh -NoProfile -File stage0/web/build-stage0.ps1 -Route net10 -Variant aot-strip -ModuleProfile slim-2d -MiniGameHost -GodotEditor <official-Godot-4.6.2>
 ```
 
-Package a build with strict budget enforcement (Main Package `≤ 4.00 MB`, `godot` subpackage `≤ 5.00 MB`, Total Package `≤ 30.00 MB`), `godot.wasm.br` decompression verification, PCK scene/source/hot-reload policy inspection, the bundled self-authored non-music PCM WAV test cue (`assets/stage1-test-cue.wav`, `0.018 MB`), the vendored Ed25519/SHA-256 verifiers (`0.037 MB`), and `project.config.json` with `setting.urlCheck = true` by default:
+Package a build with strict budget enforcement (Main Package `≤ 4.00 MB`, `godot` subpackage `≤ 5.00 MB` with remaining headroom printed in MB as `GODOTCSX_GODOT_SUBPACKAGE_HEADROOM`, Total Package `≤ 30.00 MB`), `godot.wasm.br` decompression verification, PCK scene/source/hot-reload policy inspection, the bundled self-authored non-music PCM WAV test cue (`assets/stage1-test-cue.wav`, `0.018 MB`), the vendored Ed25519/SHA-256 verifiers (`0.037 MB`), and `project.config.json` with `setting.urlCheck = true` by default:
 
 ```powershell
 # Default self-authored PCM WAV cue + optional Ed25519 PUBLIC key + embedded minimum patch version floor (never pass a private key)
@@ -73,7 +79,7 @@ At runtime (`code/data-patch-runtime.js` + `MonoWasmHost.cpp`):
 
 - Host adapter & audio lifecycle regression: `node stage0/tests/minigame-host-regression.cjs`
 - WeChat WASM static scanner regression: `node stage0/tests/wechat-wasm-scanner-regression.cjs`
-- Full Editor / Stage 1 / STAGE1-009 / STAGE1-010 / STAGE1-011 / STAGE1-012 / STAGE1-013 suite: `node --test stage0/web/editor/*.test.cjs`
+- Full Editor / Stage 1 / STAGE1-009 / STAGE1-010 / STAGE1-011 / STAGE1-012 / STAGE1-013 / STAGE1-014 suite: `node --test stage0/web/editor/*.test.cjs`
 - Chrome Dedicated Worker simulation (`chrome-host-smoke.html`): runs packaged `godot.wasm.br`, `godot.pck`, and `assets/stage1-test-cue.wav` with simulated WeChat APIs (`source=chrome-worker-simulation`), preserving backward regression compatibility for `legacy-009`, `stage1-010`, and `stage1-011` archives.
 
 ## 4. Reusable WeChat DevTools & Device Evidence Workflow
@@ -84,9 +90,21 @@ All commands keep archived builds (`stage1-007/` through `stage1-011/` including
 
 ### 4.1 Shortest Full Local Verification Commands
 
+STAGE1-014 checks desktop Web, the current Worker and archived Workers 009 through 013, five IDE sessions, host and scanner regressions, and the unit suite at real time and 30 days ahead. The clock shift applies only to the second Node test run.
+
 DevTools sessions wait for the closed project's `autoPort` to stop listening plus IDE quiescence before starting the next session, log `environment_timeout` vs `verification_failure` distinctly in `devtools-sessions.log`, retry **at most once** ONLY on `environment_timeout`, and NEVER retry on `verification_failure`.
 
 ```powershell
+# STAGE1-014 selects the next free rerun-NN after delivery. No preview QR.
+$delivery014 = Get-Content .generated-checks/work-orders/stage1/stage1-014/implementation-01/acceptance.json -Raw | ConvertFrom-Json
+pwsh -NoProfile -File stage0/web/editor/run-stage1-014.ps1 `
+  -ModuleProfile slim-2d-v2 `
+  -ExistingRunDir $delivery014.deliveredAcceptancePackage.buildRunDirectory `
+  -AppIdConfig "<authorized-public-project.config.json>"
+
+# STAGE1-014 shortest full verification rerun from Git Bash (UTF-8 / gb2312 safe):
+# pwsh -NoProfile -File stage0/web/editor/run-stage1-014.ps1 -ModuleProfile slim-2d-v2 -ExistingRunDir "<buildRunDirectory>" -AppIdConfig "<authorized-public-project.config.json>"
+
 # STAGE1-013 shortest full verification rerun (writes to rerun-19; note parameter name is -AppIdConfig)
 $delivery013 = Get-Content .generated-checks/work-orders/stage1/stage1-013/implementation-06/acceptance.json -Raw | ConvertFrom-Json
 pwsh -NoProfile -File stage0/web/editor/run-stage1-013.ps1 `
