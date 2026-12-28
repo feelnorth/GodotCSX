@@ -17,6 +17,9 @@ foreach ($file in @("main.gd", "main.tscn", "global_script_class_cache.cfg")) {
     Copy-Item -LiteralPath "$web/project/$file" -Destination "$project/$file"
 }
 Copy-Item -LiteralPath "$web/project/scenes/probe.tscn" -Destination "$project/scenes/probe.tscn"
+if (Test-Path -LiteralPath "$web/project/scenes/soak_arena.tscn" -PathType Leaf) {
+    Copy-Item -LiteralPath "$web/project/scenes/soak_arena.tscn" -Destination "$project/scenes/soak_arena.tscn" -Force
+}
 if (Test-Path -LiteralPath "$web/project/data/stage1-config.json" -PathType Leaf) {
     Copy-Item -LiteralPath "$web/project/data/stage1-config.json" -Destination "$project/data/stage1-config.json" -Force
 }

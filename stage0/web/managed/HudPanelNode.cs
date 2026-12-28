@@ -25,21 +25,61 @@ internal sealed class HudPanelNode : ControlScript
     private int _focusOutCount;
     private int _focusInCount;
     private int _postResumeFrames;
+    private int _soakGeneration;
+    private long _lastSoakGateId;
+    private long _lastSoakSuspendFrame;
+    private int _soakGateJoinCount;
+    private int _soakGateCleanupCount;
 
     public HudPanelNode(nint owner) : base(owner) { }
+
+    internal int SoakGeneration => _soakGeneration;
+    internal long LastSoakGateId => _lastSoakGateId;
+    internal long LastSoakSuspendFrame => _lastSoakSuspendFrame;
+    internal int SoakGateJoinCount => _soakGateJoinCount;
+    internal int SoakGateCleanupCount => _soakGateCleanupCount;
+
+    internal System.Threading.Tasks.Task<int> JoinSharedSoakGate(MainLoopGate gate, System.Threading.CancellationToken cancellationToken)
+    {
+        _lastSoakGateId = gate.GateId;
+        _lastSoakSuspendFrame = MainLoopScheduler.CurrentFrame;
+        _soakGateJoinCount++;
+        return gate.WaitAsync(cancellationToken);
+    }
+
+    internal void MarkSharedSoakGateCleanup()
+    {
+        _soakGateCleanupCount++;
+    }
 
     public override void _Init()
     {
         if (_initialized || ScoreLimit != 1000 || ShowBanner || Title != "hud")
             throw new InvalidOperationException($"HudPanelNode init state invalid. scoreLimit={ScoreLimit}, showBanner={ShowBanner}, title={Title}");
         _instanceId = ++_nextInstanceId;
+        _soakGeneration = Stage0Exports.CurrentSoakGeneration;
         _initialized = true;
-        Console.WriteLine("GODOTCSX_CHECK_HUD_INIT=PASS");
+        if (!Stage0Exports.SceneSoakEnabled)
+            Console.WriteLine("GODOTCSX_CHECK_HUD_INIT=PASS");
     }
 
     public override void _Ready()
     {
         Node? parent = GetParent();
+        string nodeName = GetName();
+        if (Stage0Exports.SceneSoakEnabled && nodeName == "ArenaHud")
+        {
+            if (!_initialized || _ready || !IsInsideTree() || parent == null || parent.GetName() != "SoakArenaRoot" ||
+                ScoreLimit != 4096 || ShowBanner || Title != "Arena-B-HUD")
+                throw new InvalidOperationException($"ArenaHud ready state invalid. scoreLimit={ScoreLimit}, showBanner={ShowBanner}, title={Title}");
+            SetSize(new Vector2 { X = 280f, Y = 80f });
+            Vector2 arenaSize = GetSize();
+            if (arenaSize.X != 280f || arenaSize.Y != 80f)
+                throw new InvalidOperationException($"ArenaHud Control API check failed: {arenaSize.X}x{arenaSize.Y}");
+            Stage0Exports.ActiveHudScript = this;
+            _ready = true;
+            return;
+        }
         bool dataPatchMounted = Environment.GetEnvironmentVariable("GODOTCSX_DATA_PATCH_MOUNTED") == "1";
         string cfgVersion = Environment.GetEnvironmentVariable("GODOTCSX_CONFIG_VERSION") ?? "1";
         string cfgBanner = Environment.GetEnvironmentVariable("GODOTCSX_CONFIG_BANNER_LABEL") ?? "base-v1";
@@ -47,9 +87,9 @@ internal sealed class HudPanelNode : ControlScript
         bool exportValid = dataPatchMounted
             ? (ScoreLimit > 0 && !string.IsNullOrEmpty(Title))
             : (ScoreLimit == 2048 && ShowBanner && Title == "HUD-计分板-🏆");
-        if (!_initialized || _ready || !IsInsideTree() || GetName() != "HudPanel" ||
+        if (!_initialized || _ready || !IsInsideTree() || nodeName != "HudPanel" ||
             parent == null || parent.GetName() != "CSharpScriptPlayer" || !exportValid)
-            throw new InvalidOperationException($"HudPanelNode ready state invalid. initialized={_initialized}, ready={_ready}, insideTree={IsInsideTree()}, name={GetName()}, childCount={GetChildCount()}, parent={parent?.GetName()}, scoreLimit={ScoreLimit}, showBanner={ShowBanner}, title={Title}, patchMounted={dataPatchMounted}");
+            throw new InvalidOperationException($"HudPanelNode ready state invalid. initialized={_initialized}, ready={_ready}, insideTree={IsInsideTree()}, name={nodeName}, childCount={GetChildCount()}, parent={parent?.GetName()}, scoreLimit={ScoreLimit}, showBanner={ShowBanner}, title={Title}, patchMounted={dataPatchMounted}");
 
         SetSize(new Vector2 { X = 320f, Y = 96f });
         Vector2 size = GetSize();
@@ -63,9 +103,12 @@ internal sealed class HudPanelNode : ControlScript
 
         Stage0Exports.ActiveHudScript = this;
         _ready = true;
-        Console.WriteLine($"GODOTCSX_CHECK_CONTROL_API=PASS size={size.X}x{size.Y} visible={visibleRestored}");
-        Console.WriteLine($"GODOTCSX_SCENE_DATA_STATE script=HudPanelNode patch_mounted={(dataPatchMounted ? 1 : 0)} score_limit={ScoreLimit} show_banner={ShowBanner} title={Title} config_version={cfgVersion} banner_label={cfgBanner} bonus_multiplier={cfgMultiplier}");
-        Console.WriteLine("GODOTCSX_CHECK_HUD_READY=PASS");
+        if (!Stage0Exports.SceneSoakEnabled)
+        {
+            Console.WriteLine($"GODOTCSX_CHECK_CONTROL_API=PASS size={size.X}x{size.Y} visible={visibleRestored}");
+            Console.WriteLine($"GODOTCSX_SCENE_DATA_STATE script=HudPanelNode patch_mounted={(dataPatchMounted ? 1 : 0)} score_limit={ScoreLimit} show_banner={ShowBanner} title={Title} config_version={cfgVersion} banner_label={cfgBanner} bonus_multiplier={cfgMultiplier}");
+            Console.WriteLine("GODOTCSX_CHECK_HUD_READY=PASS");
+        }
     }
 
     internal void OnTouchInput(int phase, int index, int cancelReason, double x, double y)
@@ -165,7 +208,8 @@ internal sealed class HudPanelNode : ControlScript
             if (!_ready || _reportedNotification)
                 throw new InvalidOperationException("HudPanelNode expected one READY notification after _Ready.");
             _reportedNotification = true;
-            Console.WriteLine("GODOTCSX_CHECK_HUD_NOTIFICATION=PASS");
+            if (!Stage0Exports.SceneSoakEnabled)
+                Console.WriteLine("GODOTCSX_CHECK_HUD_NOTIFICATION=PASS");
         }
         else if (what == NotificationProcess)
         {
@@ -173,7 +217,8 @@ internal sealed class HudPanelNode : ControlScript
             _processPending = false;
             if (_reportedProcess) return;
             _reportedProcess = true;
-            Console.WriteLine("GODOTCSX_CHECK_HUD_PROCESS=PASS");
+            if (!Stage0Exports.SceneSoakEnabled)
+                Console.WriteLine("GODOTCSX_CHECK_HUD_PROCESS=PASS");
         }
         else if (what == NotificationWmWindowFocusOut && _ready)
         {

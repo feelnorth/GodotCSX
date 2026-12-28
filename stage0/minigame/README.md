@@ -90,6 +90,24 @@ All commands keep archived builds (`stage1-007/` through `stage1-011/` including
 
 ### 4.1 Shortest Full Local Verification Commands
 
+STAGE1-016 adds explicit independent scene-switching & memory soak verification (`--stage1-scene-soak`, never run during normal player boot): repeated real multi-node `PackedScene` switching (`res://editor_scene.tscn` -> `res://scenes/soak_arena.tscn` -> new `res://editor_scene.tscn` via `queue_free()` in the same `MonoWasmHost` and WASM instance), alternating 4 two-script shared `MainLoopGate` async scenarios (`MyCSharpNode` and `HudPanelNode` each independently invoking `WaitAsync` on the same gate with per-participant identity, suspend/resume frames, thread, cleanup, and stale-token rejection), exact round/tail frame attribution separating frame delta from operation duration, per-round NDJSON streaming with strict real `BASELINE`/`FINAL` CDP `Runtime.getHeapUsage` sampling (no fallback to round samples), stream-order `cdpTimestamp` (Chrome) and `tMono`/`t` (WeChat DevTools) monotonicity & `elapsed_sec` alignment, strictly-rising 3-window memory trend flagging requiring reproducible isolated non-formal `--memory-diagnostic` proof (`stage0/web/diagnose-desktop-js-heap.mjs`, sharing checkpoint convergence recomputation via `stage0/web/memory-diagnostic-lib.cjs`, mandatory build/package fingerprint binding, and verifier-owned explained growth caps — never running forced GC during formal soak), bounded append-NDJSON DevTools capture, Desktop Web (`>= 10 min` and `>= 300 rounds`), Chrome Dedicated Worker (`>= 2 min` and `>= 60 rounds`, strictly propagating `null` for unavailable Worker JS heap and rejecting main-page heap substitution), WeChat DevTools (`>= 10 rounds` + post-switch touch), fixed-cadence paired A/B (`>= 4` cadence-matched alternating pairs vs STAGE1-015 recomputed from raw benchmark files), archived Workers 009–015, all 6 DevTools sessions, 1,000-node zero-alloc steady-state benchmark, 3-endpoint log diff vs STAGE1-015, and 100% self-contained dual-clock unit regressions (including all 87+ soak negatives, 18+ diagnostic contract negatives, 3+ DevTools clock negatives, 15 paired-A/B negatives, and 4 unaltered controls on strict CLI flags).
+
+```powershell
+# STAGE1-016 selects the next free rerun-NN after delivery (e.g. rerun-07). No preview QR.
+$delivery016 = Get-Content .generated-checks/work-orders/stage1/stage1-016/implementation-04/acceptance.json -Raw | ConvertFrom-Json
+pwsh -NoProfile -File stage0/web/editor/run-stage1-016.ps1 `
+  -ModuleProfile slim-2d-v2 `
+  -ExistingRunDir $delivery016.deliveredAcceptancePackage.buildRunDirectory `
+  -AppIdConfig "<authorized-public-project.config.json>"
+
+# Reproducible isolated V8 heap & Emscripten allocator diagnostics (non-formal; separate Chrome session):
+node stage0/web/diagnose-desktop-js-heap.mjs --mode desktop-web --web-dir "<buildRunDirectory>/web" --output "<dir>/desktop-js-heap-diagnostic.json"
+node stage0/web/diagnose-desktop-js-heap.mjs --mode worker-main-page --package-dir "<acceptance-package>" --web-dir "<buildRunDirectory>/web" --rounds 60 --min-seconds 120 --output "<dir>/worker-mainpage-js-heap-diagnostic.json"
+
+# STAGE1-016 shortest full verification rerun from Git Bash (UTF-8 / gb2312 safe; use forward slashes for -AppIdConfig):
+# pwsh -NoProfile -File stage0/web/editor/run-stage1-016.ps1 -ModuleProfile slim-2d-v2 -ExistingRunDir "<buildRunDirectory>" -AppIdConfig "<authorized-public-project.config.json>"
+```
+
 STAGE1-015 checks desktop Web (including Stage 1-015 cross-frame async, multi-waiter shared `MainLoopGate` safe-point dispatch — each awaiting script must call `WaitAsync(...)` independently rather than sharing one returned `Task<int>` — lifetime safety, and exception semantics), isolated desktop Web & Chrome Worker fault-injection boundary runs, 1,000-node managed allocation calibration & steady-state measurement, 4-pair alternating A/B performance comparison vs STAGE1-014, the current Worker and archived Workers 009 through 014, five IDE sessions (including Stage 1-015 DevTools evidence), 3-endpoint startup log diff vs STAGE1-014, host and scanner regressions, and the unit suite at real time and 30 days ahead. The clock shift applies only to the second Node test run.
 
 DevTools sessions wait for the closed project's `autoPort` to stop listening plus IDE quiescence before starting the next session, log `environment_timeout` vs `verification_failure` distinctly in `devtools-sessions.log`, retry **at most once** ONLY on `environment_timeout`, and NEVER retry on `verification_failure`.

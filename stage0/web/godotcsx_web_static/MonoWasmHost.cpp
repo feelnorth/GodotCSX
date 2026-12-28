@@ -11,6 +11,7 @@
 #include "core/object/class_db.h"
 #include "core/os/os.h"
 #include "core/config/project_settings.h"
+#include "scene/main/scene_tree.h"
 #include "servers/audio/audio_server.h"
 #include "servers/rendering/rendering_server.h"
 #include "emscripten/heap.h"
@@ -489,7 +490,7 @@ bool MonoWasmHost::boot() {
         print_line("GODOTCSX_MONO_BOOT=FAIL_ENTRY_FACTORY");
         return false;
     }
-    void *entry_points[19] = {};
+    void *entry_points[22] = {};
     entry_points[13] = reinterpret_cast<void *>(&godotcsx_native_host_audio_command);
     entry_points[18] = reinterpret_cast<void *>(&godotcsx_native_stage15_verify);
     void *table_pointer = entry_points;
@@ -500,8 +501,8 @@ bool MonoWasmHost::boot() {
         print_line("GODOTCSX_MONO_BOOT=FAIL_ENTRY_FACTORY_EXCEPTION");
         return false;
     }
-    for (int i = 0; i < 18; i++) {
-        if (i == 13) continue;
+    for (int i = 0; i < 22; i++) {
+        if (i == 13 || i == 18) continue;
         if (!entry_points[i]) {
             print_line("GODOTCSX_MONO_BOOT=FAIL_UNMANAGED_ENTRY");
             return false;
@@ -517,6 +518,9 @@ bool MonoWasmHost::boot() {
     managed_get_allocated_bytes = reinterpret_cast<GetAllocatedBytesCallback>(entry_points[15]);
     managed_run_allocation_calibration = reinterpret_cast<TimerTimeoutCallback>(entry_points[16]);
     managed_fault_control = reinterpret_cast<FaultControlCallback>(entry_points[17]);
+    managed_soak_control = reinterpret_cast<SoakControlCallback>(entry_points[19]);
+    managed_soak_snapshot = reinterpret_cast<SoakSnapshotCallback>(entry_points[20]);
+    managed_soak_async_snapshot = reinterpret_cast<SoakSnapshotCallback>(entry_points[21]);
     g_stage15_host_verify = {};
     GodotCSXScript::configure(
             reinterpret_cast<GodotCSXScript::ManagedCreate>(entry_points[6]),
@@ -583,19 +587,34 @@ bool MonoWasmHost::boot() {
     const bool benchmark_exceptions = arguments.find("--stage0-eh-benchmark") != nullptr;
     script_benchmark_enabled = arguments.find("--stage1-script-benchmark") != nullptr;
     fault_injection_enabled = arguments.find("--stage1-fault-injection") != nullptr;
+    scene_soak_enabled = arguments.find("--stage1-scene-soak") != nullptr;
+    soak_target_rounds = 300;
+    soak_min_seconds = 600;
+    soak_warmup_rounds = 2;
+    soak_post_gc_enabled = true;
+    soak_post_touch_enabled = false;
+    for (const String &arg : arguments) {
+        if (arg.begins_with("--soak-rounds=")) soak_target_rounds = MAX(1, arg.substr(strlen("--soak-rounds=")).to_int());
+        else if (arg.begins_with("--soak-min-seconds=")) soak_min_seconds = MAX(0, arg.substr(strlen("--soak-min-seconds=")).to_int());
+        else if (arg.begins_with("--soak-warmup-rounds=")) soak_warmup_rounds = MAX(1, arg.substr(strlen("--soak-warmup-rounds=")).to_int());
+        else if (arg.begins_with("--soak-post-gc=")) soak_post_gc_enabled = arg.substr(strlen("--soak-post-gc=")).to_int() != 0;
+        else if (arg.begins_with("--soak-post-touch=")) soak_post_touch_enabled = arg.substr(strlen("--soak-post-touch=")).to_int() != 0;
+    }
     if (benchmark_exceptions && !managed_eh_benchmark) {
         print_line("GODOTCSX_EH_BENCHMARK=FAIL_NO_ENTRY");
         return false;
     }
-    benchmark_enabled = benchmark_enabled && !first_frame_only && !script_benchmark_enabled && !fault_injection_enabled;
-    script_benchmark_enabled = script_benchmark_enabled && !fault_injection_enabled;
+    benchmark_enabled = benchmark_enabled && !first_frame_only && !script_benchmark_enabled && !fault_injection_enabled && !scene_soak_enabled;
+    script_benchmark_enabled = script_benchmark_enabled && !fault_injection_enabled && !scene_soak_enabled;
+    fault_injection_enabled = fault_injection_enabled && !scene_soak_enabled;
     mono_wasm_setenv("GODOTCSX_STAGE0_BENCHMARK", benchmark_enabled ? "1" : "0");
     mono_wasm_setenv("GODOTCSX_STAGE1_SCRIPT_BENCHMARK", script_benchmark_enabled ? "1" : "0");
     mono_wasm_setenv("GODOTCSX_STAGE1_FAULT_INJECTION", fault_injection_enabled ? "1" : "0");
+    mono_wasm_setenv("GODOTCSX_STAGE1_SCENE_SOAK", scene_soak_enabled ? "1" : "0");
     peak_heap_bytes = emscripten_get_heap_size();
     print_line(String("GODOTCSX_MEMORY_BENCHMARK=") + itos(emscripten_get_heap_size()));
     managed_initialize(&native_api);
-    if (!script_benchmark_enabled && !fault_injection_enabled) {
+    if (!script_benchmark_enabled && !fault_injection_enabled && !scene_soak_enabled) {
 #ifndef GODOTCSX_AOT_STRIP
         PackedByteArray patch_bytes = FileAccess::get_file_as_bytes("res://hot-reload/patch.dll");
         if (patch_bytes.is_empty()) {
@@ -608,7 +627,7 @@ bool MonoWasmHost::boot() {
 #endif
     }
     exception_benchmark_enabled = benchmark_exceptions;
-    const int player_count = benchmark_enabled ? 1000 : ((first_frame_only || script_benchmark_enabled || fault_injection_enabled) ? 0 : 1);
+    const int player_count = benchmark_enabled ? 1000 : ((first_frame_only || script_benchmark_enabled || fault_injection_enabled || scene_soak_enabled) ? 0 : 1);
     for (int index = 0; index < player_count; index++) {
         Node2D *player = memnew(Node2D);
         player->set_name(String("Player") + itos(index));
@@ -730,7 +749,58 @@ bool MonoWasmHost::boot() {
         fault_injection_container->add_child(fault_healthy_node);
     }
 
-    if (!benchmark_enabled && !first_frame_only && !benchmark_exceptions && !script_benchmark_enabled && !fault_injection_enabled) {
+    if (scene_soak_enabled) {
+        const uint64_t boot_nonce = OS::get_singleton()->get_ticks_usec() ^ (reinterpret_cast<uintptr_t>(this) * 2654435761ULL);
+        soak_host_boot_id = String("host-") + String::num_uint64(boot_nonce, 16);
+        soak_scene_slot = memnew(Node);
+        soak_scene_slot->set_name("Stage16SoakSceneSlot");
+        add_child(soak_scene_slot);
+        soak_phase = SOAK_LOAD_INITIAL_A;
+        soak_in_warmup = true;
+        soak_warmup_done = 0;
+        soak_formal_round = 0;
+        soak_generation = 0;
+        soak_active_scene = nullptr;
+        soak_active_obj_id = ObjectID();
+        soak_post_touch_prompted = false;
+        soak_post_touch_verified = false;
+        soak_total_normal_frames = 0;
+        soak_total_switch_frames = 0;
+        soak_total_reclaim_frames = 0;
+        soak_slowest_normal_ms = 0.0;
+        soak_slowest_normal_round = 0;
+        soak_slowest_switch_ms = 0.0;
+        soak_slowest_switch_round = 0;
+        soak_slowest_reclaim_ms = 0.0;
+        soak_slowest_reclaim_round = 0;
+        soak_slowest_switch_op_ms = 0.0;
+        soak_slowest_switch_op_round = 0;
+        soak_slowest_reclaim_op_ms = 0.0;
+        soak_slowest_reclaim_op_round = 0;
+        soak_tail_normal_frames = 0;
+        soak_tail_normal_max_ms = 0.0;
+        soak_tail_switch_frames = 0;
+        soak_tail_switch_max_ms = 0.0;
+        soak_tail_switch_op_max_ms = 0.0;
+        soak_tail_reclaim_frames = 0;
+        soak_tail_reclaim_max_ms = 0.0;
+        soak_tail_reclaim_op_max_ms = 0.0;
+        if (soak_post_touch_enabled) {
+            set_process_input(true);
+        }
+        Dictionary cfg;
+        cfg["host_boot_id"] = soak_host_boot_id;
+        cfg["target_rounds"] = soak_target_rounds;
+        cfg["min_seconds"] = soak_min_seconds;
+        cfg["warmup_rounds"] = soak_warmup_rounds;
+        cfg["post_gc_enabled"] = soak_post_gc_enabled;
+        cfg["post_touch_enabled"] = soak_post_touch_enabled;
+        cfg["scene_a_path"] = "res://editor_scene.tscn";
+        cfg["scene_b_path"] = "res://scenes/soak_arena.tscn";
+        print_line(String("GODOTCSX_SOAK_CONFIG=") + JSON::stringify(cfg));
+    }
+
+    if (!benchmark_enabled && !first_frame_only && !benchmark_exceptions && !script_benchmark_enabled && !fault_injection_enabled && !scene_soak_enabled) {
         Ref<PackedScene> scene = ResourceLoader::load("res://editor_scene.tscn", "PackedScene");
         Node *scripted_player = scene.is_valid() ? scene->instantiate() : nullptr;
         if (!scripted_player || !scripted_player->is_class("Node2D")) {
@@ -1074,7 +1144,7 @@ bool MonoWasmHost::boot() {
     main_invoked = true;
     set_process(true);
 
-    if (!script_benchmark_enabled && !fault_injection_enabled) {
+    if (!script_benchmark_enabled && !fault_injection_enabled && !scene_soak_enabled) {
         timer = memnew(Timer);
         timer->set_name("Stage0Timer");
         timer->set_one_shot(true);
@@ -1110,6 +1180,10 @@ void MonoWasmHost::pump() {
     }
     if (managed_pump_main_loop) {
         managed_pump_main_loop(main_loop_frame);
+    }
+    if (scene_soak_enabled) {
+        step_scene_soak(get_process_delta_time() * 1000.0);
+        if (!scene_soak_enabled) return;
     }
     if (fault_injection_enabled) {
         fault_injection_frame++;
@@ -1348,4 +1422,759 @@ void MonoWasmHost::on_first_frame() {
 
 void MonoWasmHost::on_timer_timeout() {
     if (managed_timer_timeout) managed_timer_timeout();
+}
+
+Dictionary MonoWasmHost::build_soak_snapshot_dict() {
+    int64_t snap[24] = {};
+    if (managed_soak_snapshot) {
+        managed_soak_snapshot(snap, 24);
+    }
+    const uint64_t wasm_heap = emscripten_get_heap_size();
+    peak_heap_bytes = MAX(peak_heap_bytes, wasm_heap);
+    uintptr_t *sbrk_ptr = emscripten_get_sbrk_ptr();
+    const uint64_t wasm_sbrk = sbrk_ptr ? static_cast<uint64_t>(*sbrk_ptr) : 0ULL;
+    const int obj_count = ObjectDB::get_object_count();
+    const int res_cache_count = ResourceCache::get_cached_resource_count();
+    const int node_count = get_tree() ? get_tree()->get_node_count() : 0;
+    const int native_creates = GodotCSXScript::create_call_count;
+    const int native_frees = GodotCSXScript::free_call_count;
+
+    Dictionary d;
+    d["wasm_heap_bytes"] = (double)wasm_heap;
+    d["wasm_heap_mb"] = double(wasm_heap) / 1048576.0;
+    d["wasm_sbrk_bytes"] = (double)wasm_sbrk;
+    d["wasm_sbrk_mb"] = double(wasm_sbrk) / 1048576.0;
+    d["managed_allocated_bytes"] = (double)snap[0];
+    d["managed_allocated_mb"] = double(snap[0]) / 1048576.0;
+    d["managed_heap_bytes"] = (double)snap[1];
+    d["managed_heap_mb"] = double(snap[1]) / 1048576.0;
+    d["gc_gen0"] = (int64_t)snap[2];
+    d["gc_gen1"] = (int64_t)snap[3];
+    d["gc_gen2"] = (int64_t)snap[4];
+    d["godot_object_count"] = obj_count;
+    d["godot_resource_cache_count"] = res_cache_count;
+    d["godot_node_count"] = node_count;
+    d["native_script_creates"] = native_creates;
+    d["native_script_frees"] = native_frees;
+    d["native_live_scripts"] = native_creates - native_frees;
+    d["active_script_instances"] = (int64_t)snap[5];
+    d["active_gchandles"] = (int64_t)snap[6];
+    d["pending_gates"] = (int64_t)snap[7];
+    d["pending_gate_waiters"] = (int64_t)snap[8];
+    d["pending_frame_waiters"] = (int64_t)snap[9];
+    d["active_cts_registrations"] = (int64_t)snap[10];
+    d["pending_tracked_tasks"] = (int64_t)snap[11];
+    d["pending_callbacks"] = (int64_t)snap[12];
+    d["pending_cancellations"] = (int64_t)snap[13];
+    d["active_signal_connections"] = (int64_t)snap[14];
+    d["unobserved_task_exceptions"] = (int64_t)snap[15];
+    d["stale_signal_hits"] = (int64_t)snap[16];
+    d["duplicate_signal_hits"] = (int64_t)snap[17];
+    d["stale_token_accepts"] = (int64_t)snap[18];
+    d["off_pump_resumes"] = (int64_t)snap[19];
+    d["during_free_resumes"] = (int64_t)snap[20];
+    d["current_gen_signal_hits"] = (int64_t)snap[21];
+    return d;
+}
+
+Dictionary MonoWasmHost::build_soak_async_dict() {
+    int64_t raw[36] = {};
+    if (managed_soak_async_snapshot) {
+        managed_soak_async_snapshot(raw, 36);
+    }
+    static const char *scenario_names[4] = {
+        "normal_complete",
+        "active_cancel",
+        "queue_free_while_waiting",
+        "release_stale_after_new_ready"
+    };
+    auto script_name = [](int64_t code) -> const char * {
+        if (code == 1) return "MyCSharpNode";
+        if (code == 2) return "HudPanelNode";
+        return "UnknownScript";
+    };
+    auto outcome_name = [](int64_t code) -> const char * {
+        if (code == 1) return "completed";
+        if (code == 2) return "canceled";
+        if (code == 3) return "stale_rejected";
+        if (code == 4) return "faulted";
+        return "pending";
+    };
+    Array participants;
+    const int count = (raw[5] >= 0 && raw[5] <= 2) ? (int)raw[5] : 0;
+    for (int i = 0; i < count; i++) {
+        const int base = 6 + i * 15;
+        Dictionary p;
+        p["script"] = script_name(raw[base + 0]);
+        p["instance_id"] = raw[base + 1];
+        p["generation"] = raw[base + 2];
+        p["scene_generation"] = raw[base + 3];
+        p["gate_id"] = raw[base + 4];
+        p["suspended"] = (raw[base + 5] != 0);
+        p["suspend_frame"] = raw[base + 6];
+        p["resume_frame"] = raw[base + 7];
+        p["resume_thread_id"] = raw[base + 8];
+        p["resumed_on_main_loop"] = (raw[base + 9] != 0);
+        p["resumed_during_free"] = (raw[base + 10] != 0);
+        p["outcome"] = outcome_name(raw[base + 11]);
+        p["cleanup_count"] = raw[base + 12];
+        p["value"] = raw[base + 13];
+        p["stale_token_rejected"] = (raw[base + 14] != 0);
+        participants.push_back(p);
+    }
+    Dictionary aw;
+    aw["gate_id"] = raw[0];
+    aw["suspended_waiter_count"] = raw[1];
+    aw["distinct_gate_count"] = raw[2];
+    aw["driver_thread_id"] = raw[3];
+    aw["scenario"] = (raw[4] >= 0 && raw[4] < 4) ? scenario_names[raw[4]] : "unknown";
+    aw["participants"] = participants;
+    return aw;
+}
+
+void MonoWasmHost::fail_scene_soak(const String &p_reason) {
+    print_line(String("GODOTCSX_CHECK_SCENE_SOAK=FAIL reason=") + p_reason +
+            " round=" + itos(soak_formal_round) +
+            " phase=" + itos((int)soak_phase) +
+            " frame=" + itos(main_loop_frame));
+    scene_soak_enabled = false;
+    soak_phase = SOAK_DONE;
+    set_process(false);
+}
+
+void MonoWasmHost::step_scene_soak(double p_delta_ms) {
+    if (!scene_soak_enabled || !soak_scene_slot || !managed_soak_control || !managed_soak_snapshot) return;
+    const uint64_t now_usec = OS::get_singleton()->get_ticks_usec();
+    const double elapsed_sec = soak_formal_start_usec > 0
+            ? double(now_usec - soak_formal_start_usec) / 1000000.0
+            : 0.0;
+
+    // Emit periodic heartbeat every 5s across ALL formal phases so external collector verifies live frame progression.
+    if (!soak_in_warmup && soak_formal_start_usec > 0 && now_usec - soak_last_heartbeat_usec >= 5000000ULL) {
+        soak_last_heartbeat_usec = now_usec;
+        Dictionary hb;
+        hb["host_boot_id"] = soak_host_boot_id;
+        hb["elapsed_sec"] = elapsed_sec;
+        hb["main_loop_frame"] = main_loop_frame;
+        hb["completed_rounds"] = soak_formal_round;
+        hb["wasm_heap_bytes"] = (double)emscripten_get_heap_size();
+        print_line(String("GODOTCSX_SOAK_HEARTBEAT=") + JSON::stringify(hb));
+    }
+
+    auto is_tail_frame = [&]() -> bool {
+        return !soak_in_warmup && (soak_formal_round >= soak_target_rounds) &&
+                (soak_phase == SOAK_PACING_WAIT || soak_phase == SOAK_POST_TOUCH_WAIT ||
+                 soak_phase == SOAK_FINAL_UNLOAD || soak_phase == SOAK_FINAL_RECLAIM);
+    };
+
+    auto record_frame_class = [&](int p_kind, double p_op_ms = -1.0) {
+        // 0 = normal, 1 = switch, 2 = reclaim.
+        // Round attribution rule:
+        // - During SOAK_PACING_WAIT before round N+1 starts (soak_formal_round < soak_target_rounds),
+        //   frames belong to upcoming round (soak_formal_round + 1) so per-round stats & slowest_normal_round agree 100%.
+        // - Once all target rounds have emitted (soak_formal_round >= soak_target_rounds), frames belong to "tail" (round = 0)
+        //   and are emitted in GODOTCSX_SOAK_FINAL.tail_frames so sums and slowest frames reconcile 100% exactly!
+        if (soak_in_warmup) return;
+        const bool tail = is_tail_frame();
+        const int attr_round = tail ? 0 : ((soak_phase == SOAK_PACING_WAIT) ? (soak_formal_round + 1) : soak_formal_round);
+        if (p_kind == 0) {
+            soak_total_normal_frames++;
+            if (tail) {
+                soak_tail_normal_frames++;
+                if (p_delta_ms > soak_tail_normal_max_ms) soak_tail_normal_max_ms = p_delta_ms;
+            } else {
+                soak_round_normal_ms.push_back(p_delta_ms);
+            }
+            if (p_delta_ms > soak_slowest_normal_ms) {
+                soak_slowest_normal_ms = p_delta_ms;
+                soak_slowest_normal_round = attr_round;
+            }
+        } else if (p_kind == 1) {
+            soak_total_switch_frames++;
+            if (tail) {
+                soak_tail_switch_frames++;
+                if (p_delta_ms > soak_tail_switch_max_ms) soak_tail_switch_max_ms = p_delta_ms;
+                if (p_op_ms >= 0.0 && p_op_ms > soak_tail_switch_op_max_ms) soak_tail_switch_op_max_ms = p_op_ms;
+            } else {
+                soak_round_switch_frames++;
+                if (p_delta_ms > soak_round_switch_max_ms) soak_round_switch_max_ms = p_delta_ms;
+                if (p_op_ms >= 0.0) {
+                    soak_round_switch_op_total_ms += p_op_ms;
+                    if (p_op_ms > soak_round_switch_op_max_ms) soak_round_switch_op_max_ms = p_op_ms;
+                }
+            }
+            if (p_delta_ms > soak_slowest_switch_ms) {
+                soak_slowest_switch_ms = p_delta_ms;
+                soak_slowest_switch_round = attr_round;
+            }
+            if (p_op_ms >= 0.0 && p_op_ms > soak_slowest_switch_op_ms) {
+                soak_slowest_switch_op_ms = p_op_ms;
+                soak_slowest_switch_op_round = attr_round;
+            }
+        } else if (p_kind == 2) {
+            soak_total_reclaim_frames++;
+            if (tail) {
+                soak_tail_reclaim_frames++;
+                if (p_delta_ms > soak_tail_reclaim_max_ms) soak_tail_reclaim_max_ms = p_delta_ms;
+                if (p_op_ms >= 0.0 && p_op_ms > soak_tail_reclaim_op_max_ms) soak_tail_reclaim_op_max_ms = p_op_ms;
+            } else {
+                soak_round_reclaim_frames++;
+                if (p_delta_ms > soak_round_reclaim_max_ms) soak_round_reclaim_max_ms = p_delta_ms;
+                if (p_op_ms >= 0.0) {
+                    soak_round_reclaim_op_total_ms += p_op_ms;
+                    if (p_op_ms > soak_round_reclaim_op_max_ms) soak_round_reclaim_op_max_ms = p_op_ms;
+                }
+            }
+            if (p_delta_ms > soak_slowest_reclaim_ms) {
+                soak_slowest_reclaim_ms = p_delta_ms;
+                soak_slowest_reclaim_round = attr_round;
+            }
+            if (p_op_ms >= 0.0 && p_op_ms > soak_slowest_reclaim_op_ms) {
+                soak_slowest_reclaim_op_ms = p_op_ms;
+                soak_slowest_reclaim_op_round = attr_round;
+            }
+        }
+    };
+
+    auto mount_scene = [&](const char *p_res_path, int &r_gen, uint64_t &r_obj_raw, int64_t &r_created_frame) -> bool {
+        soak_generation++;
+        managed_soak_control(1, soak_generation, 0);
+        Ref<PackedScene> packed = ResourceLoader::load(p_res_path, "PackedScene");
+        if (packed.is_null()) {
+            fail_scene_soak(String("load_failed_") + p_res_path);
+            return false;
+        }
+        Node *inst = packed->instantiate();
+        if (!inst) {
+            fail_scene_soak(String("instantiate_failed_") + p_res_path);
+            return false;
+        }
+        soak_scene_slot->add_child(inst);
+        soak_active_scene = inst;
+        soak_active_obj_id = inst->get_instance_id();
+        r_gen = soak_generation;
+        r_obj_raw = static_cast<uint64_t>(soak_active_obj_id);
+        r_created_frame = main_loop_frame;
+        return true;
+    };
+
+    switch (soak_phase) {
+        case SOAK_LOAD_INITIAL_A: {
+            if (!mount_scene("res://editor_scene.tscn", soak_a_gen, soak_a_obj_raw, soak_a_created_frame)) return;
+            soak_phase_frames = 0;
+            soak_phase = SOAK_WAIT_INITIAL_A;
+            return;
+        }
+        case SOAK_WAIT_INITIAL_A: {
+            soak_phase_frames++;
+            if (soak_phase_frames > 60) {
+                fail_scene_soak("initial_a_settle_timeout");
+                return;
+            }
+            const int live_scripts = GodotCSXScript::create_call_count - GodotCSXScript::free_call_count;
+            if (managed_soak_control(9, 0, 0) == 1 && soak_phase_frames >= 2 && live_scripts == 3) {
+                if (managed_soak_control(5, 1, 0) != 1) {
+                    fail_scene_soak("initial_a_verify_failed");
+                    return;
+                }
+                if (soak_warmup_done < soak_warmup_rounds) {
+                    soak_phase = SOAK_A_ASYNC_START;
+                } else {
+                    soak_in_warmup = false;
+                    soak_formal_start_usec = now_usec;
+                    soak_last_heartbeat_usec = now_usec;
+                    Dictionary baseline = build_soak_snapshot_dict();
+                    baseline["host_boot_id"] = soak_host_boot_id;
+                    baseline["main_loop_frame"] = main_loop_frame;
+                    baseline["warmup_rounds_completed"] = soak_warmup_done;
+                    baseline["scene_a_generation"] = soak_a_gen;
+                    baseline["scene_a_object_id"] = (double)soak_a_obj_raw;
+                    soak_prev_alloc_bytes = static_cast<int64_t>(double(baseline["managed_allocated_bytes"]));
+                    print_line(String("GODOTCSX_SOAK_BASELINE=") + JSON::stringify(baseline));
+                    soak_phase = SOAK_PACING_WAIT;
+                }
+            }
+            return;
+        }
+        case SOAK_PACING_WAIT: {
+            record_frame_class(0);
+            if (soak_formal_round >= soak_target_rounds && elapsed_sec >= double(soak_min_seconds)) {
+                if (soak_post_touch_enabled && !soak_post_touch_verified) {
+                    soak_post_touch_prompted = true;
+                    soak_post_touch_start_usec = now_usec;
+                    print_line(String("GODOTCSX_SOAK_READY_FOR_POST_TOUCH=PASS host_boot_id=") + soak_host_boot_id +
+                            " generation=" + itos(soak_a_gen) + " round=" + itos(soak_formal_round));
+                    soak_phase = SOAK_POST_TOUCH_WAIT;
+                    return;
+                }
+                soak_phase = SOAK_FINAL_UNLOAD;
+                return;
+            }
+            const double slot_sec = soak_min_seconds > 0
+                    ? (double(soak_formal_round) * double(soak_min_seconds) / double(MAX(1, soak_target_rounds)))
+                    : 0.0;
+            if (soak_formal_round < soak_target_rounds && (soak_min_seconds <= 0 || elapsed_sec >= slot_sec)) {
+                soak_formal_round++;
+                soak_round_switch_frames = 0;
+                soak_round_switch_max_ms = 0.0;
+                soak_round_switch_op_max_ms = 0.0;
+                soak_round_switch_op_total_ms = 0.0;
+                soak_round_reclaim_frames = 0;
+                soak_round_reclaim_max_ms = 0.0;
+                soak_round_reclaim_op_max_ms = 0.0;
+                soak_round_reclaim_op_total_ms = 0.0;
+                soak_phase = SOAK_A_ASYNC_START;
+            }
+            return;
+        }
+        case SOAK_A_ASYNC_START: {
+            record_frame_class(0);
+            const int round_id = soak_in_warmup ? (soak_warmup_done + 1) : soak_formal_round;
+            soak_current_scenario = (round_id - 1) % 4;
+            if (managed_soak_control(2, soak_current_scenario, round_id) != 1) {
+                fail_scene_soak("start_async_scenario_failed");
+                return;
+            }
+            soak_phase_frames = 0;
+            soak_phase = SOAK_A_ASYNC_WAIT;
+            return;
+        }
+        case SOAK_A_ASYNC_WAIT: {
+            record_frame_class(0);
+            soak_phase_frames++;
+            const int st = managed_soak_control(4, 0, 0);
+            if (st == -1) {
+                fail_scene_soak("async_scenario_error");
+                return;
+            }
+            if (soak_current_scenario == 0 || soak_current_scenario == 1) {
+                if (st == 1) {
+                    soak_phase = SOAK_UNLOAD_A;
+                    return;
+                }
+                if (soak_phase_frames > 60) {
+                    fail_scene_soak("async_scenario_timeout");
+                    return;
+                }
+            } else {
+                // Scenarios 2 (queue_free_while_waiting) & 3 (release_stale_after_new_ready) must remain suspended across frames!
+                if (st == 1) {
+                    fail_scene_soak("async_scenario_completed_before_switch");
+                    return;
+                }
+                if (soak_phase_frames >= 2) {
+                    soak_phase = SOAK_UNLOAD_A;
+                    return;
+                }
+            }
+            return;
+        }
+        case SOAK_UNLOAD_A: {
+            const uint64_t op_t0 = OS::get_singleton()->get_ticks_usec();
+            // On scenario 2, leave signal connected so OnDisposing() path is exercised too; otherwise disconnect explicitly.
+            managed_soak_control(6, soak_current_scenario == 2 ? 0 : 1, 0);
+            soak_prev_a_obj_id = soak_active_obj_id;
+            soak_a_queue_free_frame = main_loop_frame;
+            if (soak_active_scene) {
+                soak_active_scene->queue_free();
+                soak_active_scene = nullptr;
+            }
+            soak_active_obj_id = ObjectID();
+            soak_reclaim_frames = 0;
+            const double op_ms = double(OS::get_singleton()->get_ticks_usec() - op_t0) / 1000.0;
+            record_frame_class(1, op_ms);
+            soak_phase = SOAK_RECLAIM_A;
+            return;
+        }
+        case SOAK_RECLAIM_A: {
+            const uint64_t op_t0 = OS::get_singleton()->get_ticks_usec();
+            soak_reclaim_frames++;
+            int64_t snap[24] = {};
+            managed_soak_snapshot(snap, 24);
+            const bool obj_gone = ObjectDB::get_instance(soak_prev_a_obj_id) == nullptr;
+            const bool scripts_gone = (GodotCSXScript::create_call_count == GodotCSXScript::free_call_count) &&
+                    snap[5] == 0 && snap[6] == 0 && snap[14] == 0;
+            const bool scenario2_ok = (soak_current_scenario != 2) || (managed_soak_control(4, 0, 0) == 1);
+            const double op_ms = double(OS::get_singleton()->get_ticks_usec() - op_t0) / 1000.0;
+            record_frame_class(2, op_ms);
+            if (obj_gone && scripts_gone && scenario2_ok) {
+                soak_round_reclaim_a = soak_reclaim_frames;
+                soak_a_freed_frame = main_loop_frame;
+                soak_phase = SOAK_LOAD_B;
+                return;
+            }
+            if (soak_reclaim_frames > 60) {
+                fail_scene_soak(String("reclaim_a_timeout obj_gone=") + (obj_gone ? "1" : "0") +
+                        " live=" + itos(GodotCSXScript::create_call_count - GodotCSXScript::free_call_count) +
+                        " active=" + itos(snap[5]) + " gch=" + itos(snap[6]) + " sigs=" + itos(snap[14]));
+                return;
+            }
+            return;
+        }
+        case SOAK_LOAD_B: {
+            const uint64_t op_t0 = OS::get_singleton()->get_ticks_usec();
+            if (!mount_scene("res://scenes/soak_arena.tscn", soak_b_gen, soak_b_obj_raw, soak_b_created_frame)) return;
+            if (soak_current_scenario == 3) {
+                const int round_id = soak_in_warmup ? (soak_warmup_done + 1) : soak_formal_round;
+                managed_soak_control(3, round_id, 0);
+            }
+            const double op_ms = double(OS::get_singleton()->get_ticks_usec() - op_t0) / 1000.0;
+            record_frame_class(1, op_ms);
+            soak_phase_frames = 0;
+            soak_phase = SOAK_RUN_B;
+            return;
+        }
+        case SOAK_RUN_B: {
+            record_frame_class(0);
+            soak_phase_frames++;
+            if (soak_phase_frames > 60) {
+                fail_scene_soak("run_b_timeout");
+                return;
+            }
+            const bool scenario3_ok = (soak_current_scenario != 3) || (managed_soak_control(4, 0, 0) == 1);
+            if (soak_current_scenario == 3 && managed_soak_control(4, 0, 0) == -1) {
+                fail_scene_soak("scenario3_stale_release_failed");
+                return;
+            }
+            if (soak_phase_frames >= 2 && scenario3_ok) {
+                if (managed_soak_control(5, 2, 0) != 1) {
+                    fail_scene_soak("verify_b_failed");
+                    return;
+                }
+                soak_phase = SOAK_UNLOAD_B;
+            }
+            return;
+        }
+        case SOAK_UNLOAD_B: {
+            const uint64_t op_t0 = OS::get_singleton()->get_ticks_usec();
+            managed_soak_control(6, 1, 0);
+            soak_prev_b_obj_id = soak_active_obj_id;
+            soak_b_queue_free_frame = main_loop_frame;
+            if (soak_active_scene) {
+                soak_active_scene->queue_free();
+                soak_active_scene = nullptr;
+            }
+            soak_active_obj_id = ObjectID();
+            soak_reclaim_frames = 0;
+            const double op_ms = double(OS::get_singleton()->get_ticks_usec() - op_t0) / 1000.0;
+            record_frame_class(1, op_ms);
+            soak_phase = SOAK_RECLAIM_B;
+            return;
+        }
+        case SOAK_RECLAIM_B: {
+            const uint64_t op_t0 = OS::get_singleton()->get_ticks_usec();
+            soak_reclaim_frames++;
+            int64_t snap[24] = {};
+            managed_soak_snapshot(snap, 24);
+            const bool obj_gone = ObjectDB::get_instance(soak_prev_b_obj_id) == nullptr;
+            const bool all_clear = (GodotCSXScript::create_call_count == GodotCSXScript::free_call_count) &&
+                    snap[5] == 0 && snap[6] == 0 && snap[7] == 0 && snap[8] == 0 &&
+                    snap[9] == 0 && snap[10] == 0 && snap[11] == 0 && snap[12] == 0 &&
+                    snap[13] == 0 && snap[14] == 0 && snap[15] == 0;
+            const double op_ms = double(OS::get_singleton()->get_ticks_usec() - op_t0) / 1000.0;
+            record_frame_class(2, op_ms);
+            if (obj_gone && all_clear) {
+                soak_round_reclaim_b = soak_reclaim_frames;
+                soak_b_freed_frame = main_loop_frame;
+                soak_phase = SOAK_LOAD_NEW_A;
+                return;
+            }
+            if (soak_reclaim_frames > 60) {
+                fail_scene_soak(String("reclaim_b_timeout obj_gone=") + (obj_gone ? "1" : "0") +
+                        " live=" + itos(GodotCSXScript::create_call_count - GodotCSXScript::free_call_count) +
+                        " gates=" + itos(snap[7]) + " waiters=" + itos(snap[8]) + " tasks=" + itos(snap[11]));
+                return;
+            }
+            return;
+        }
+        case SOAK_LOAD_NEW_A: {
+            const uint64_t op_t0 = OS::get_singleton()->get_ticks_usec();
+            if (!mount_scene("res://editor_scene.tscn", soak_new_a_gen, soak_new_a_obj_raw, soak_new_a_created_frame)) return;
+            const double op_ms = double(OS::get_singleton()->get_ticks_usec() - op_t0) / 1000.0;
+            record_frame_class(1, op_ms);
+            soak_phase_frames = 0;
+            soak_phase = SOAK_SETTLE_NEW_A;
+            return;
+        }
+        case SOAK_SETTLE_NEW_A: {
+            record_frame_class(0);
+            soak_phase_frames++;
+            if (soak_phase_frames > 60) {
+                fail_scene_soak("settle_new_a_timeout");
+                return;
+            }
+            const int live_scripts = GodotCSXScript::create_call_count - GodotCSXScript::free_call_count;
+            if (managed_soak_control(9, 0, 0) == 1 && soak_phase_frames >= 2 && live_scripts == 3) {
+                if (managed_soak_control(5, 1, 0) != 1) {
+                    fail_scene_soak("verify_new_a_failed");
+                    return;
+                }
+                Dictionary snap = build_soak_snapshot_dict();
+                const bool clean = int64_t(snap["native_live_scripts"]) == 3 &&
+                        int64_t(snap["active_script_instances"]) == 3 &&
+                        int64_t(snap["active_gchandles"]) == 3 &&
+                        int64_t(snap["pending_gates"]) == 0 &&
+                        int64_t(snap["pending_gate_waiters"]) == 0 &&
+                        int64_t(snap["pending_frame_waiters"]) == 0 &&
+                        int64_t(snap["active_cts_registrations"]) == 0 &&
+                        int64_t(snap["pending_tracked_tasks"]) == 0 &&
+                        int64_t(snap["pending_callbacks"]) == 0 &&
+                        int64_t(snap["pending_cancellations"]) == 0 &&
+                        int64_t(snap["active_signal_connections"]) == 1 &&
+                        int64_t(snap["unobserved_task_exceptions"]) == 0 &&
+                        int64_t(snap["stale_signal_hits"]) == 0 &&
+                        int64_t(snap["duplicate_signal_hits"]) == 0 &&
+                        int64_t(snap["stale_token_accepts"]) == 0 &&
+                        int64_t(snap["off_pump_resumes"]) == 0 &&
+                        int64_t(snap["during_free_resumes"]) == 0 &&
+                        ObjectDB::get_instance(soak_prev_a_obj_id) == nullptr &&
+                        ObjectDB::get_instance(soak_prev_b_obj_id) == nullptr;
+                if (!clean) {
+                    fail_scene_soak(String("round_reconcile_failed snap=") + JSON::stringify(snap));
+                    return;
+                }
+
+                const int prev_a_gen = soak_a_gen;
+                const uint64_t prev_a_obj_raw = soak_a_obj_raw;
+                const int64_t prev_a_created = soak_a_created_frame;
+                soak_a_gen = soak_new_a_gen;
+                soak_a_obj_raw = soak_new_a_obj_raw;
+                soak_a_created_frame = soak_new_a_created_frame;
+
+                if (soak_in_warmup) {
+                    soak_warmup_done++;
+                    if (soak_warmup_done < soak_warmup_rounds) {
+                        soak_phase = SOAK_A_ASYNC_START;
+                    } else {
+                        soak_in_warmup = false;
+                        soak_formal_start_usec = now_usec;
+                        soak_last_heartbeat_usec = now_usec;
+                        soak_round_normal_ms.clear();
+                        Dictionary baseline = snap;
+                        baseline["host_boot_id"] = soak_host_boot_id;
+                        baseline["main_loop_frame"] = main_loop_frame;
+                        baseline["warmup_rounds_completed"] = soak_warmup_done;
+                        baseline["scene_a_generation"] = soak_a_gen;
+                        baseline["scene_a_object_id"] = (double)soak_a_obj_raw;
+                        soak_prev_alloc_bytes = static_cast<int64_t>(double(baseline["managed_allocated_bytes"]));
+                        print_line(String("GODOTCSX_SOAK_BASELINE=") + JSON::stringify(baseline));
+                        soak_phase = SOAK_PACING_WAIT;
+                    }
+                    return;
+                }
+
+                const int64_t cur_alloc_bytes = static_cast<int64_t>(double(snap["managed_allocated_bytes"]));
+                const int64_t alloc_delta_bytes = cur_alloc_bytes - soak_prev_alloc_bytes;
+                soak_prev_alloc_bytes = cur_alloc_bytes;
+
+                static const char *scenario_names[4] = {
+                    "normal_complete",
+                    "active_cancel",
+                    "queue_free_while_waiting",
+                    "release_stale_after_new_ready"
+                };
+
+                Dictionary normal_summary = summarize_benchmark_series(soak_round_normal_ms);
+                const int normal_count = soak_round_normal_ms.size();
+                soak_round_normal_ms.clear();
+
+                Dictionary rec;
+                rec["host_boot_id"] = soak_host_boot_id;
+                rec["round"] = soak_formal_round;
+                rec["scenario"] = scenario_names[soak_current_scenario];
+                rec["elapsed_sec"] = elapsed_sec;
+                rec["main_loop_frame"] = main_loop_frame;
+                rec["scene_a_prev"] = Dictionary();
+                {
+                    Dictionary sa;
+                    sa["resource_path"] = "res://editor_scene.tscn";
+                    sa["generation"] = prev_a_gen;
+                    sa["object_id"] = (double)prev_a_obj_raw;
+                    sa["created_frame"] = prev_a_created;
+                    sa["queue_free_frame"] = soak_a_queue_free_frame;
+                    sa["freed_frame"] = soak_a_freed_frame;
+                    sa["reclaim_frames"] = soak_round_reclaim_a;
+                    sa["alive_after_reclaim"] = (ObjectDB::get_instance(soak_prev_a_obj_id) != nullptr);
+                    rec["scene_a_prev"] = sa;
+                }
+                {
+                    Dictionary sb;
+                    sb["resource_path"] = "res://scenes/soak_arena.tscn";
+                    sb["generation"] = soak_b_gen;
+                    sb["object_id"] = (double)soak_b_obj_raw;
+                    sb["created_frame"] = soak_b_created_frame;
+                    sb["queue_free_frame"] = soak_b_queue_free_frame;
+                    sb["freed_frame"] = soak_b_freed_frame;
+                    sb["reclaim_frames"] = soak_round_reclaim_b;
+                    sb["alive_after_reclaim"] = (ObjectDB::get_instance(soak_prev_b_obj_id) != nullptr);
+                    rec["scene_b"] = sb;
+                }
+                {
+                    Dictionary sna;
+                    sna["resource_path"] = "res://editor_scene.tscn";
+                    sna["generation"] = soak_a_gen;
+                    sna["object_id"] = (double)soak_a_obj_raw;
+                    sna["created_frame"] = soak_a_created_frame;
+                    rec["scene_a_new"] = sna;
+                }
+                rec["alloc_delta_bytes"] = (double)alloc_delta_bytes;
+                rec["alloc_delta_mb"] = double(alloc_delta_bytes) / 1048576.0;
+                rec["normal_frame_count"] = normal_count;
+                rec["normal_frame_ms"] = normal_summary;
+                rec["switch_frame_count"] = soak_round_switch_frames;
+                rec["switch_frame_max_ms"] = soak_round_switch_max_ms;
+                rec["switch_op_max_ms"] = soak_round_switch_op_max_ms;
+                rec["switch_op_total_ms"] = soak_round_switch_op_total_ms;
+                rec["reclaim_frame_count"] = soak_round_reclaim_frames;
+                rec["reclaim_frame_max_ms"] = soak_round_reclaim_max_ms;
+                rec["reclaim_op_max_ms"] = soak_round_reclaim_op_max_ms;
+                rec["reclaim_op_total_ms"] = soak_round_reclaim_op_total_ms;
+                rec["async_waiters"] = build_soak_async_dict();
+                rec["metrics"] = snap;
+                print_line(String("GODOTCSX_SOAK_ROUND=") + JSON::stringify(rec));
+
+                soak_phase = SOAK_PACING_WAIT;
+            }
+            return;
+        }
+        case SOAK_POST_TOUCH_WAIT: {
+            record_frame_class(0);
+            if (managed_soak_control(8, 0, 0) >= 1) {
+                soak_post_touch_verified = true;
+                print_line(String("GODOTCSX_SOAK_POST_TOUCH=PASS host_boot_id=") + soak_host_boot_id +
+                        " generation=" + itos(soak_a_gen) + " round=" + itos(soak_formal_round));
+                soak_phase = SOAK_FINAL_UNLOAD;
+                return;
+            }
+            if (now_usec - soak_post_touch_start_usec > 20000000ULL) {
+                fail_scene_soak("post_touch_timeout");
+                return;
+            }
+            return;
+        }
+        case SOAK_FINAL_UNLOAD: {
+            const uint64_t op_t0 = OS::get_singleton()->get_ticks_usec();
+            managed_soak_control(6, 1, 0);
+            soak_final_a_obj_id = soak_active_obj_id;
+            if (soak_active_scene) {
+                soak_active_scene->queue_free();
+                soak_active_scene = nullptr;
+            }
+            soak_active_obj_id = ObjectID();
+            soak_reclaim_frames = 0;
+            const double op_ms = double(OS::get_singleton()->get_ticks_usec() - op_t0) / 1000.0;
+            record_frame_class(1, op_ms);
+            soak_phase = SOAK_FINAL_RECLAIM;
+            return;
+        }
+        case SOAK_FINAL_RECLAIM: {
+            const uint64_t op_t0 = OS::get_singleton()->get_ticks_usec();
+            soak_reclaim_frames++;
+            Dictionary snap = build_soak_snapshot_dict();
+            const bool obj_gone = ObjectDB::get_instance(soak_final_a_obj_id) == nullptr;
+            const bool host_only = obj_gone &&
+                    int64_t(snap["native_live_scripts"]) == 0 &&
+                    int64_t(snap["active_script_instances"]) == 0 &&
+                    int64_t(snap["active_gchandles"]) == 0 &&
+                    int64_t(snap["pending_gates"]) == 0 &&
+                    int64_t(snap["pending_gate_waiters"]) == 0 &&
+                    int64_t(snap["pending_frame_waiters"]) == 0 &&
+                    int64_t(snap["active_cts_registrations"]) == 0 &&
+                    int64_t(snap["pending_tracked_tasks"]) == 0 &&
+                    int64_t(snap["pending_callbacks"]) == 0 &&
+                    int64_t(snap["pending_cancellations"]) == 0 &&
+                    int64_t(snap["active_signal_connections"]) == 0 &&
+                    int64_t(snap["unobserved_task_exceptions"]) == 0 &&
+                    int64_t(snap["stale_signal_hits"]) == 0 &&
+                    int64_t(snap["duplicate_signal_hits"]) == 0 &&
+                    int64_t(snap["stale_token_accepts"]) == 0 &&
+                    int64_t(snap["off_pump_resumes"]) == 0 &&
+                    int64_t(snap["during_free_resumes"]) == 0;
+            const double op_ms = double(OS::get_singleton()->get_ticks_usec() - op_t0) / 1000.0;
+            record_frame_class(2, op_ms);
+            if (host_only) {
+                Dictionary tail_frames;
+                tail_frames["phase"] = "tail";
+                tail_frames["normal_frame_count"] = soak_tail_normal_frames;
+                tail_frames["normal_frame_max_ms"] = soak_tail_normal_max_ms;
+                tail_frames["switch_frame_count"] = soak_tail_switch_frames;
+                tail_frames["switch_frame_max_ms"] = soak_tail_switch_max_ms;
+                tail_frames["switch_op_max_ms"] = soak_tail_switch_op_max_ms;
+                tail_frames["reclaim_frame_count"] = soak_tail_reclaim_frames;
+                tail_frames["reclaim_frame_max_ms"] = soak_tail_reclaim_max_ms;
+                tail_frames["reclaim_op_max_ms"] = soak_tail_reclaim_op_max_ms;
+
+                snap["host_boot_id"] = soak_host_boot_id;
+                snap["main_loop_frame"] = main_loop_frame;
+                snap["final_reclaim_frames"] = soak_reclaim_frames;
+                snap["final_scene_alive"] = false;
+                snap["tail_frames"] = tail_frames;
+                print_line(String("GODOTCSX_SOAK_FINAL=") + JSON::stringify(snap));
+
+                // Official soak timing stops HERE (before any optional post-timing WeakReference GC diagnostic!).
+                Dictionary summary;
+                summary["host_boot_id"] = soak_host_boot_id;
+                summary["completed_rounds"] = soak_formal_round;
+                summary["target_rounds"] = soak_target_rounds;
+                summary["min_seconds"] = soak_min_seconds;
+                summary["elapsed_sec"] = elapsed_sec;
+                summary["main_loop_frame"] = main_loop_frame;
+                summary["total_normal_frames"] = soak_total_normal_frames;
+                summary["total_switch_frames"] = soak_total_switch_frames;
+                summary["total_reclaim_frames"] = soak_total_reclaim_frames;
+                summary["slowest_normal_ms"] = soak_slowest_normal_ms;
+                summary["slowest_normal_round"] = soak_slowest_normal_round;
+                summary["slowest_normal_phase"] = soak_slowest_normal_round == 0 ? "tail" : "round";
+                summary["slowest_switch_ms"] = soak_slowest_switch_ms;
+                summary["slowest_switch_round"] = soak_slowest_switch_round;
+                summary["slowest_switch_phase"] = soak_slowest_switch_round == 0 ? "tail" : "round";
+                summary["slowest_reclaim_ms"] = soak_slowest_reclaim_ms;
+                summary["slowest_reclaim_round"] = soak_slowest_reclaim_round;
+                summary["slowest_reclaim_phase"] = soak_slowest_reclaim_round == 0 ? "tail" : "round";
+                summary["slowest_switch_op_ms"] = soak_slowest_switch_op_ms;
+                summary["slowest_switch_op_round"] = soak_slowest_switch_op_round;
+                summary["slowest_switch_op_phase"] = soak_slowest_switch_op_round == 0 ? "tail" : "round";
+                summary["slowest_reclaim_op_ms"] = soak_slowest_reclaim_op_ms;
+                summary["slowest_reclaim_op_round"] = soak_slowest_reclaim_op_round;
+                summary["slowest_reclaim_op_phase"] = soak_slowest_reclaim_op_round == 0 ? "tail" : "round";
+                summary["peak_wasm_heap_bytes"] = (double)peak_heap_bytes;
+                summary["peak_wasm_heap_mb"] = double(peak_heap_bytes) / 1048576.0;
+                summary["post_touch_enabled"] = soak_post_touch_enabled;
+                summary["post_touch_verified"] = soak_post_touch_verified;
+                print_line(String("GODOTCSX_SCENE_SOAK_SUMMARY=") + JSON::stringify(summary));
+
+                if (soak_post_gc_enabled) {
+                    const double heap_before_bytes = double(snap["managed_heap_bytes"]);
+                    const int alive_weak = managed_soak_control(7, 0, 0);
+                    int64_t post_snap[24] = {};
+                    managed_soak_snapshot(post_snap, 24);
+                    Dictionary post_gc;
+                    post_gc["host_boot_id"] = soak_host_boot_id;
+                    post_gc["note"] = "Executed strictly AFTER official soak timing ended; zero forced GC ran during soak rounds.";
+                    post_gc["weak_refs_tracked"] = (int64_t)post_snap[23];
+                    post_gc["weak_refs_alive_after_gc"] = alive_weak;
+                    post_gc["managed_heap_before_gc_bytes"] = heap_before_bytes;
+                    post_gc["managed_heap_before_gc_mb"] = heap_before_bytes / 1048576.0;
+                    post_gc["managed_heap_after_gc_bytes"] = (double)post_snap[1];
+                    post_gc["managed_heap_after_gc_mb"] = double(post_snap[1]) / 1048576.0;
+                    post_gc["godot_object_count"] = ObjectDB::get_object_count();
+                    post_gc["godot_resource_cache_count"] = ResourceCache::get_cached_resource_count();
+                    print_line(String("GODOTCSX_SOAK_POST_GC=") + JSON::stringify(post_gc));
+                }
+
+                print_line("GODOTCSX_CHECK_SCENE_SOAK=PASS");
+                scene_soak_enabled = false;
+                soak_phase = SOAK_DONE;
+                set_process(false);
+                return;
+            }
+            if (soak_reclaim_frames > 60) {
+                fail_scene_soak(String("final_reclaim_timeout snap=") + JSON::stringify(snap));
+                return;
+            }
+            return;
+        }
+        default:
+            return;
+    }
 }

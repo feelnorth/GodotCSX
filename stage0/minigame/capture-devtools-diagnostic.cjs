@@ -60,6 +60,12 @@ function parseArgs(argv) {
     disableUrlCheck: false,
     acceptancePanelWalkthrough: false,
     requireStage1015: false,
+    sceneSoak: false,
+    soakRounds: 10,
+    soakMinSeconds: 0,
+    soakWarmupRounds: 1,
+    soakPostTouch: true,
+    soakPostGc: true,
     label: null,
   };
   for (let i = 0; i < argv.length; i++) {
@@ -87,6 +93,12 @@ function parseArgs(argv) {
     else if (a === '--disable-url-check') opts.disableUrlCheck = true;
     else if (a === '--acceptance-panel-walkthrough') opts.acceptancePanelWalkthrough = true;
     else if (a === '--require-stage1-015') opts.requireStage1015 = true;
+    else if (a === '--scene-soak') opts.sceneSoak = true;
+    else if (a === '--soak-rounds') opts.soakRounds = Number(argv[++i]);
+    else if (a === '--soak-min-seconds') opts.soakMinSeconds = Number(argv[++i]);
+    else if (a === '--soak-warmup-rounds') opts.soakWarmupRounds = Number(argv[++i]);
+    else if (a === '--no-soak-post-touch') opts.soakPostTouch = false;
+    else if (a === '--no-soak-post-gc') opts.soakPostGc = false;
     else if (a === '--label') opts.label = argv[++i];
     else throw new Error(`Unknown option: ${a}`);
   }
@@ -266,8 +278,8 @@ async function main() {
       disableUrlCheck: needTempDisableUrlCheck,
     });
 
-    uniqueFileName = `godotcsx-stage1-012-${runId}.json`;
-    const effectiveWrapperVersion = opts.dataPatchUrl ? Math.max(6, opts.wrapperVersion) : opts.wrapperVersion;
+    uniqueFileName = opts.sceneSoak ? `godotcsx-stage1-016-soak-${runId}.json` : `godotcsx-stage1-012-${runId}.json`;
+    const effectiveWrapperVersion = opts.sceneSoak ? 7 : (opts.dataPatchUrl ? Math.max(6, opts.wrapperVersion) : opts.wrapperVersion);
     diagnosticWrapperOptions = {
       wrapperVersion: effectiveWrapperVersion,
       flushMode: opts.flushMode,
@@ -275,6 +287,12 @@ async function main() {
       interactiveProbe: opts.interactiveProbe,
       audioProbe: opts.audioProbe,
       probeCycles: opts.probeCycles,
+      sceneSoak: opts.sceneSoak,
+      soakRounds: opts.soakRounds,
+      soakMinSeconds: opts.soakMinSeconds,
+      soakWarmupRounds: opts.soakWarmupRounds,
+      soakPostTouch: opts.soakPostTouch,
+      soakPostGc: opts.soakPostGc,
       dataPatchConfig: opts.dataPatchUrl ? {
         manifestUrl: opts.dataPatchUrl,
         publicKeyBase64: opts.dataPatchPubkey || null,
@@ -363,6 +381,19 @@ async function main() {
             }
           } else {
             parsed = JSON.parse(rawText);
+            if (parsed && parsed.format === 'append-ndjson' && parsed.ndjsonFileName) {
+              const ndjsonFilePath = path.join(path.dirname(foundPath), parsed.ndjsonFileName);
+              const parsedRecords = [];
+              if (fs.existsSync(ndjsonFilePath)) {
+                const ndRaw = fs.readFileSync(ndjsonFilePath, 'utf8');
+                for (const line of ndRaw.split(/\r?\n/)) {
+                  const trimmed = line.trim();
+                  if (!trimmed) continue;
+                  try { parsedRecords.push(JSON.parse(trimmed)); } catch {}
+                }
+              }
+              parsed.records = parsedRecords;
+            }
             sessionMatches = Boolean(parsed && parsed.session === runId);
           }
           if (sessionMatches) {
@@ -399,7 +430,15 @@ async function main() {
               if (!firstFatalAt) firstFatalAt = Date.now();
             }
             if (hasMemSample) periodicSampleObservedAtPoll = true;
-            if (hasQueueFree && hasFirstFrame && hasTimeline && hasProbeDone && hasAudioProbeDone && hasStage1015Done && hasPanelExportDone) {
+            const soakCoreReady = opts.sceneSoak
+              && hasFirstFrame
+              && texts.some(t => t.includes('GODOTCSX_SOAK_BASELINE='))
+              && texts.some(t => t.includes('GODOTCSX_SOAK_FINAL='))
+              && texts.some(t => t.includes('GODOTCSX_SCENE_SOAK_SUMMARY='))
+              && texts.some(t => t.includes('GODOTCSX_CHECK_SCENE_SOAK=PASS'))
+              && (!opts.soakPostTouch || texts.some(t => t.includes('GODOTCSX_SOAK_POST_TOUCH=PASS')))
+              && (!opts.soakPostGc || texts.some(t => t.includes('GODOTCSX_SOAK_POST_GC=')));
+            if (soakCoreReady || (!opts.sceneSoak && hasQueueFree && hasFirstFrame && hasTimeline && hasProbeDone && hasAudioProbeDone && hasStage1015Done && hasPanelExportDone)) {
               coreMilestonesComplete = true;
               if (!allCoreSeenAt) allCoreSeenAt = Date.now();
               if (opts.acceptancePanelWalkthrough && !vconsoleExport && Array.isArray(panelConsoleLines)) {
@@ -504,7 +543,7 @@ async function main() {
             }
             if (firstFatalAt && Date.now() - firstFatalAt >= 3000) break;
             // Wait up to 4.5s after core milestones for at least one periodic GODOTCSX_MEMORY_SAMPLE, or finish promptly once seen.
-            if (allCoreSeenAt && ((hasMemSample && Date.now() - allCoreSeenAt >= 1000) || (opts.acceptancePanelWalkthrough && clipboardRoundTrip && Date.now() - allCoreSeenAt >= 800) || Date.now() - allCoreSeenAt >= 4500)) break;
+            if (allCoreSeenAt && (opts.sceneSoak || (hasMemSample && Date.now() - allCoreSeenAt >= 1000) || (opts.acceptancePanelWalkthrough && clipboardRoundTrip && Date.now() - allCoreSeenAt >= 800) || Date.now() - allCoreSeenAt >= 4500)) break;
           }
         } catch {}
       }
@@ -589,23 +628,50 @@ async function main() {
   });
 
   const periodicMemorySampleCount = redactedRecords.filter(r => r.text.includes('GODOTCSX_MEMORY_SAMPLE=')).length;
-  const hasAllRequiredLines = redactedRecords.some(r => r.text.includes('GODOTCSX_FIRST_FRAME=PASS'))
-    && redactedRecords.some(r => r.text.includes('GODOTCSX_CHECK_SUBSCENE_QUEUE_FREE=PASS'))
-    && Boolean(parsedStartupTimeline)
-    && (!opts.interactiveProbe || redactedRecords.some(r => r.text.includes('GODOTCSX_EVENT_INJECTION_PROBE=PASS')))
-    && (!opts.audioProbe || redactedRecords.some(r => r.text.includes('GODOTCSX_AUDIO_PROBE=PASS')))
-    && (!opts.acceptancePanelWalkthrough || Boolean(
-      panelStatusObj
-      && panelTransferInfo
-      && vconsoleExport
-      && vconsoleExport.status === 'passed'
-      && clipboardRoundTrip
-      && (clipboardRoundTrip.vconsolePrimaryVerified || clipboardRoundTrip.verified || clipboardRoundTrip.keyboardFallbackVerified)
-    ));
+  const hasAllRequiredLines = opts.sceneSoak
+    ? (
+        redactedRecords.some(r => r.text.includes('GODOTCSX_FIRST_FRAME=PASS'))
+        && redactedRecords.some(r => r.text.includes('GODOTCSX_SOAK_BASELINE='))
+        && redactedRecords.some(r => r.text.includes('GODOTCSX_SOAK_FINAL='))
+        && redactedRecords.some(r => r.text.includes('GODOTCSX_SCENE_SOAK_SUMMARY='))
+        && redactedRecords.some(r => r.text.includes('GODOTCSX_CHECK_SCENE_SOAK=PASS'))
+        && (!opts.soakPostTouch || redactedRecords.some(r => r.text.includes('GODOTCSX_SOAK_POST_TOUCH=PASS')))
+        && (!opts.soakPostGc || redactedRecords.some(r => r.text.includes('GODOTCSX_SOAK_POST_GC=')))
+      )
+    : (
+        redactedRecords.some(r => r.text.includes('GODOTCSX_FIRST_FRAME=PASS'))
+        && redactedRecords.some(r => r.text.includes('GODOTCSX_CHECK_SUBSCENE_QUEUE_FREE=PASS'))
+        && Boolean(parsedStartupTimeline)
+        && (!opts.interactiveProbe || redactedRecords.some(r => r.text.includes('GODOTCSX_EVENT_INJECTION_PROBE=PASS')))
+        && (!opts.audioProbe || redactedRecords.some(r => r.text.includes('GODOTCSX_AUDIO_PROBE=PASS')))
+        && (!opts.acceptancePanelWalkthrough || Boolean(
+          panelStatusObj
+          && panelTransferInfo
+          && vconsoleExport
+          && vconsoleExport.status === 'passed'
+          && clipboardRoundTrip
+          && (clipboardRoundTrip.vconsolePrimaryVerified || clipboardRoundTrip.verified || clipboardRoundTrip.keyboardFallbackVerified)
+        ))
+      );
+  const boundedCaptureInfo = (diagData && diagData.format === 'append-ndjson') ? {
+    format: diagData.format,
+    appendMethod: diagData.appendMethod || null,
+    writtenCount: Number(diagData.writtenCount || 0),
+    parsedCount: redactedRecords.length,
+    pendingCount: Number(diagData.pendingCount || 0),
+    flushCount: Number(diagData.flushCount || 0),
+    flushErrorCount: Number(diagData.flushErrorCount || 0),
+    droppedCount: Number(diagData.droppedCount || 0),
+    maxPendingBatchSize: Number(diagData.maxPendingBatchSize || 0),
+    lastFlushError: diagData.lastFlushError || null,
+    integrityOk: Number(diagData.flushErrorCount || 0) === 0
+      && Number(diagData.droppedCount || 0) === 0
+      && Number(diagData.writtenCount || 0) === redactedRecords.length,
+  } : null;
   const hasFatalRecord = redactedRecords.some(r =>
     r.level === 'wx.onError' || r.level === 'wx.onUnhandledRejection' || r.level === 'error'
     || /GODOTCSX_\S*=FAIL|GODOTCSX_MINIGAME=FAIL|TypeError:|ReferenceError:|RuntimeError:|CompileError|LinkError|Uncaught/i.test(r.text)
-  );
+  ) || Boolean(boundedCaptureInfo && !boundedCaptureInfo.integrityOk);
   const completionStatus = hasFatalRecord
     ? 'failed_fatal'
     : (hasAllRequiredLines
@@ -641,6 +707,7 @@ async function main() {
     stagedDir,
     uniqueFileName,
     diagnosticWrapperOptions,
+    boundedCapture: boundedCaptureInfo,
     captureOverhead: (diagData && diagData.captureOverhead) || null,
     startupTimeline: parsedStartupTimeline,
     postCloseAppIdScrubbed,
@@ -747,10 +814,56 @@ async function main() {
   }
 
   const outPath = path.join(outputDir, `${runId}-capture.redacted.json`);
+  let soakNdjsonPath = null;
+  if (opts.sceneSoak) {
+    soakNdjsonPath = path.join(outputDir, `${runId}-soak-rounds.ndjson`);
+    const ndjsonLines = [];
+    for (const rec of redactedRecords) {
+      const text = String(rec.text || '');
+      if (
+        text.startsWith('GODOTCSX_SOAK_CONFIG=')
+        || text.startsWith('GODOTCSX_SOAK_BASELINE=')
+        || text.startsWith('GODOTCSX_SOAK_HEARTBEAT=')
+        || text.startsWith('GODOTCSX_SOAK_ROUND=')
+        || text.startsWith('GODOTCSX_SOAK_FINAL=')
+        || text.startsWith('GODOTCSX_SCENE_SOAK_SUMMARY=')
+        || text.startsWith('GODOTCSX_SOAK_POST_GC=')
+        || text.startsWith('GODOTCSX_SOAK_READY_FOR_POST_TOUCH=')
+        || text.startsWith('GODOTCSX_SOAK_POST_TOUCH=')
+        || text.startsWith('GODOTCSX_CSHARP_TOUCH ')
+        || text.startsWith('GODOTCSX_HUD_TOUCH_FEEDBACK ')
+        || text.startsWith('GODOTCSX_CHECK_SCENE_SOAK=')
+      ) {
+        const sp = text.indexOf(' ');
+        const eq = text.indexOf('=');
+        const type = (eq > 0 && (sp < 0 || eq < sp)) ? text.slice(0, eq) : (sp > 0 ? text.slice(0, sp) : text);
+        let payload = null;
+        if (eq > 0 && (sp < 0 || eq < sp) && text[eq + 1] === '{') {
+          try { payload = JSON.parse(text.slice(eq + 1)); } catch {}
+        }
+        ndjsonLines.push(JSON.stringify({
+          type,
+          t: rec.t,
+          tMono: rec.tMono,
+          raw: text,
+          payload,
+          jsHeap: {
+            available: false,
+            usedBytes: null,
+            usedMB: null,
+            reason: 'WeChat DevTools MiniGame runtime does not expose V8 performance.memory in game.js',
+          },
+        }));
+      }
+    }
+    fs.writeFileSync(soakNdjsonPath, ndjsonLines.length ? `${ndjsonLines.join('\n')}\n` : '', 'utf8');
+    result.soakNdjsonPath = soakNdjsonPath;
+  }
   fs.writeFileSync(outPath, `${JSON.stringify(result, null, 2)}\n`, 'utf8');
   console.log(JSON.stringify({
     runId,
     outPath,
+    soakNdjsonPath,
     vconsoleExportPath,
     vconsoleExport: result.vconsoleExport || null,
     panelExportPath: vconsoleExportPath || clipboardRoundTripPath || panelExportPath,

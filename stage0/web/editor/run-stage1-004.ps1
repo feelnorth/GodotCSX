@@ -36,6 +36,7 @@ $editorInputs = @(
         "$PSScriptRoot/../project/project.godot",
         "$PSScriptRoot/../project/main.tscn","$PSScriptRoot/../project/main.gd",
         "$PSScriptRoot/../project/global_script_class_cache.cfg","$PSScriptRoot/../project/scenes/probe.tscn",
+        "$PSScriptRoot/../project/scenes/soak_arena.tscn",
         "$PSScriptRoot/../project/data/stage1-config.json"
     Get-ChildItem -LiteralPath "$PSScriptRoot/addons/godotcsx","$PSScriptRoot/addons/godotcsx/export-generator" -File
 )

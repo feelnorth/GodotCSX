@@ -30,7 +30,8 @@ internal sealed class GameStateNode : NodeScript
             throw new InvalidOperationException($"GameStateNode init state invalid. maxLives={MaxLives}, hardMode={HardMode}, timeScale={TimeScale}");
         _instanceId = ++_nextInstanceId;
         _initialized = true;
-        Console.WriteLine("GODOTCSX_CHECK_GAMESTATE_INIT=PASS");
+        if (!Stage0Exports.SceneSoakEnabled)
+            Console.WriteLine("GODOTCSX_CHECK_GAMESTATE_INIT=PASS");
     }
 
     public override void _Ready()
@@ -40,8 +41,10 @@ internal sealed class GameStateNode : NodeScript
             parent == null || parent.GetName() != "CSharpScriptPlayer" ||
             MaxLives != -7 || HardMode || TimeScale != 1.75f)
             throw new InvalidOperationException($"GameStateNode ready state invalid. initialized={_initialized}, ready={_ready}, insideTree={IsInsideTree()}, name={GetName()}, childCount={GetChildCount()}, parent={parent?.GetName()}, maxLives={MaxLives}, hardMode={HardMode}, timeScale={TimeScale}");
+        Stage0Exports.ActiveGameStateScript = this;
         _ready = true;
-        Console.WriteLine("GODOTCSX_CHECK_GAMESTATE_READY=PASS");
+        if (!Stage0Exports.SceneSoakEnabled)
+            Console.WriteLine("GODOTCSX_CHECK_GAMESTATE_READY=PASS");
     }
 
     public override void _Process(double delta)
@@ -71,7 +74,8 @@ internal sealed class GameStateNode : NodeScript
             if (!_ready || _reportedNotification)
                 throw new InvalidOperationException("GameStateNode expected one READY notification after _Ready.");
             _reportedNotification = true;
-            Console.WriteLine("GODOTCSX_CHECK_GAMESTATE_NOTIFICATION=PASS");
+            if (!Stage0Exports.SceneSoakEnabled)
+                Console.WriteLine("GODOTCSX_CHECK_GAMESTATE_NOTIFICATION=PASS");
         }
         else if (what == NotificationProcess)
         {
@@ -79,7 +83,8 @@ internal sealed class GameStateNode : NodeScript
             _processPending = false;
             if (_reportedProcess) return;
             _reportedProcess = true;
-            Console.WriteLine($"GODOTCSX_CHECK_GAMESTATE_PROCESS=PASS elapsed={_elapsed}");
+            if (!Stage0Exports.SceneSoakEnabled)
+                Console.WriteLine($"GODOTCSX_CHECK_GAMESTATE_PROCESS=PASS elapsed={_elapsed}");
         }
         else if (what == NotificationWmWindowFocusOut && _ready)
         {

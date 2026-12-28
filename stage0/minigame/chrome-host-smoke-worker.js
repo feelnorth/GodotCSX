@@ -33,13 +33,79 @@ const wxListeners = {
 };
 const mockAudioContexts = [];
 let cueAssetVerified = false;
+let boundedSoakMode = false;
+const MAX_SOAK_EVENTS = 64;
+const seenSoakMarkers = new Set();
+const SOAK_TRACKED_PREFIXES = [
+  'GODOTCSX_SUBPACKAGE_GODOT=PASS',
+  'GODOTCSX_SUBPACKAGE_ASSETS=PASS',
+  'GODOTCSX_WX_WASM_PATH=PASS',
+  'GODOTCSX_MINIGAME_WASM=PASS',
+  'GODOTCSX_MINIGAME_PCK=PASS',
+  'GODOTCSX_ENGINE=PASS',
+  'GODOTCSX_GODOT_BINDINGS=PASS',
+  'GODOTCSX_FIRST_FRAME=PASS',
+  'GODOTCSX_GODOT_HOST_BOOT=PASS',
+  'GODOTCSX_AOT_REGISTERED_COUNT=',
+  'GODOTCSX_SOAK_CONFIG=',
+  'GODOTCSX_SOAK_BASELINE=',
+  'GODOTCSX_SOAK_FINAL=',
+  'GODOTCSX_SCENE_SOAK_SUMMARY=',
+  'GODOTCSX_SOAK_POST_GC=',
+  'GODOTCSX_CHECK_SCENE_SOAK=PASS',
+  'GODOTCSX_CHECK_SCENE_SOAK=FAIL',
+];
 const FATAL_PATTERN = /GODOTCSX_\S*=FAIL|Unsupported Mono import|RuntimeError:|out of sync/;
+
+function readWorkerJsHeapSnapshot() {
+  if (typeof performance !== 'undefined' && performance.memory && typeof performance.memory.usedJSHeapSize === 'number') {
+    return {
+      available: true,
+      usedBytes: performance.memory.usedJSHeapSize,
+      usedMB: toMB(performance.memory.usedJSHeapSize),
+      totalBytes: performance.memory.totalJSHeapSize ?? null,
+      totalMB: typeof performance.memory.totalJSHeapSize === 'number' ? toMB(performance.memory.totalJSHeapSize) : null,
+      reason: null,
+    };
+  }
+  return {
+    available: false,
+    usedBytes: null,
+    usedMB: null,
+    totalBytes: null,
+    totalMB: null,
+    reason: 'performance.memory is unavailable in DedicatedWorkerGlobalScope in this Chromium build',
+  };
+}
 
 for (const level of ['log', 'warn', 'error']) {
   console[level] = (...values) => {
     const textValues = values.map(String);
     const entry = { type: 'console', level, values: textValues, elapsedMs: performance.now() };
-    report.events.push(entry);
+    if (!boundedSoakMode) {
+      report.events.push(entry);
+    }
+    if (boundedSoakMode) {
+      for (const text of textValues) {
+        for (const prefix of SOAK_TRACKED_PREFIXES) {
+          if (text.includes(prefix)) seenSoakMarkers.add(prefix);
+        }
+        if (text.startsWith('GODOTCSX_SOAK_ROUND=') || text.startsWith('GODOTCSX_SOAK_BASELINE=') || text.startsWith('GODOTCSX_SOAK_FINAL=')) {
+          const heap = readWorkerJsHeapSnapshot();
+          let tag = 'unknown';
+          let round = null;
+          if (text.startsWith('GODOTCSX_SOAK_BASELINE=')) tag = 'baseline';
+          else if (text.startsWith('GODOTCSX_SOAK_FINAL=')) tag = 'final';
+          else {
+            tag = 'round';
+            const m = text.match(/"round":(\d+)/);
+            if (m) round = Number(m[1]);
+          }
+          const heapLine = `GODOTCSX_WORKER_HEAP_SAMPLE=${JSON.stringify({ tag, round, elapsedMs: Number(entry.elapsedMs.toFixed(3)), workerJsHeap: heap })}`;
+          postMessage({ level: 'log', values: [heapLine], time: entry.elapsedMs });
+        }
+      }
+    }
     if (textValues.some(value => FATAL_PATTERN.test(value))) {
       report.fatalEvents.push(entry);
     }
@@ -60,15 +126,23 @@ addEventListener('unhandledrejection', event => {
 onmessage = async ({ data }) => {
   const aotStrip = Boolean(data.aotStrip);
   const faultInjection = Boolean(data.faultInjection);
-  const requireStage1015 = Boolean(data.requireStage1015) && !faultInjection;
+  const sceneSoak = Boolean(data.sceneSoak) && !faultInjection;
+  boundedSoakMode = sceneSoak;
+  const soakRounds = Math.max(1, Number(data.soakRounds || 60));
+  const soakMinSeconds = Math.max(0, Number(data.soakMinSeconds ?? 120));
+  const soakWarmupRounds = Math.max(1, Number(data.soakWarmupRounds || 2));
+  const soakPostGc = data.soakPostGc !== false;
+  const soakPostTouch = Boolean(data.soakPostTouch);
+  const requireStage1015 = Boolean(data.requireStage1015) && !faultInjection && !sceneSoak;
   const route = String(data.route || (aotStrip ? 'net10-aot-strip-eh-js' : 'net10-aot-eh-js'));
-  const timeoutMs = Math.max(5000, Number(data.timeoutMs || 60000));
+  const timeoutMs = Math.max(5000, Number(data.timeoutMs || (sceneSoak ? 300000 : 60000)));
   const requestedHostProfile = ['auto', 'legacy-009', 'stage1-010', 'stage1-011'].includes(data.hostProfile) ? data.hostProfile : 'auto';
   const runtimeVariant = /(?:^|-)aot(?:-|$)/.test(route) ? 'AOT' : 'INTERPRETER';
 
   report.route = route;
   report.aotStrip = aotStrip;
   report.faultInjection = faultInjection;
+  report.sceneSoak = sceneSoak;
   report.requireStage1015 = requireStage1015;
   report.runtimeVariant = runtimeVariant;
   report.timeoutMs = timeoutMs;
@@ -348,7 +422,7 @@ onmessage = async ({ data }) => {
     : [...requiredStage1Markers, ...supplementalStage1Markers, ...stage1015WaitMarkers];
 
   const getMessages = () => report.events.flatMap(event => event.values || []).map(String);
-  const hasMarker = marker => getMessages().some(value => value.includes(marker));
+  const hasMarker = marker => (boundedSoakMode && seenSoakMarkers.has(marker)) || getMessages().some(value => value.includes(marker));
 
   try {
     if (requestedHostProfile === 'stage1-010' && !hostSupportsStage1010) {
@@ -378,6 +452,15 @@ onmessage = async ({ data }) => {
     }
     if (faultInjection) {
       host.arguments = ['--stage1-fault-injection'];
+    } else if (sceneSoak) {
+      host.arguments = [
+        '--stage1-scene-soak',
+        `--soak-rounds=${soakRounds}`,
+        `--soak-min-seconds=${soakMinSeconds}`,
+        `--soak-warmup-rounds=${soakWarmupRounds}`,
+        `--soak-post-gc=${soakPostGc ? 1 : 0}`,
+        `--soak-post-touch=${soakPostTouch ? 1 : 0}`,
+      ];
     }
     await host.boot();
     report.checks.engineStarted = Boolean(host.module);
@@ -390,6 +473,42 @@ onmessage = async ({ data }) => {
     const random = new Uint8Array(256);
     globalThis.crypto.getRandomValues(random);
     report.checks.randomValuesFromPlatform = random.some(value => value !== 0);
+
+    if (sceneSoak) {
+      const soakWaitMarkers = [
+        'GODOTCSX_SUBPACKAGE_GODOT=PASS',
+        'GODOTCSX_SUBPACKAGE_ASSETS=PASS',
+        'GODOTCSX_WX_WASM_PATH=PASS',
+        'GODOTCSX_MINIGAME_WASM=PASS',
+        'GODOTCSX_MINIGAME_PCK=PASS',
+        'GODOTCSX_ENGINE=PASS',
+        'GODOTCSX_GODOT_BINDINGS=PASS',
+        'GODOTCSX_FIRST_FRAME=PASS',
+        'GODOTCSX_GODOT_HOST_BOOT=PASS',
+        'GODOTCSX_SOAK_CONFIG=',
+        'GODOTCSX_SOAK_BASELINE=',
+        'GODOTCSX_SOAK_FINAL=',
+        'GODOTCSX_SCENE_SOAK_SUMMARY=',
+        'GODOTCSX_CHECK_SCENE_SOAK=PASS',
+      ];
+      const deadline = performance.now() + timeoutMs;
+      while (performance.now() < deadline) {
+        if (soakWaitMarkers.every(marker => hasMarker(marker)) || hasMarker('GODOTCSX_CHECK_SCENE_SOAK=FAIL') || report.fatalEvents.length > 0) {
+          break;
+        }
+        await new Promise(resolve => setTimeout(resolve, 100));
+      }
+      const workerHeapEnd = readWorkerJsHeapSnapshot();
+      report.workerJsHeap = workerHeapEnd;
+      report.workerPeakJsHeapUsedBytes = (workerHeapEnd.available && typeof workerHeapEnd.usedBytes === 'number') ? workerHeapEnd.usedBytes : null;
+      report.workerPeakJsHeapUsedMB = (workerHeapEnd.available && typeof workerHeapEnd.usedMB === 'number') ? workerHeapEnd.usedMB : null;
+      report.workerJsHeapUnavailableReason = workerHeapEnd.available ? null : workerHeapEnd.reason;
+      report.checks.sceneSoakMarkers = soakWaitMarkers.every(marker => hasMarker(marker));
+      report.checks.noFatalEvents = report.fatalEvents.length === 0;
+      report.recordedAt = new Date().toISOString();
+      postMessage({ type: 'stage0-record', record: report });
+      return;
+    }
 
     if (faultInjection) {
       const waitStarted = performance.now();

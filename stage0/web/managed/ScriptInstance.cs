@@ -34,14 +34,18 @@ public sealed class MainLoopGate
         public int Settled; // 0 = pending, 1 = settled
     }
 
+    private static long _nextGateId;
     private readonly List<GateWaiter> _waiters = new();
     private int _state; // 0 = pending, 1 = release-scheduled, 2 = cancel-requested, 3 = settled-result, 4 = settled-canceled
     private int _releaseValue;
     private CancellationToken _cancelToken;
     private bool _tracked;
 
+    public long GateId { get; }
+
     internal MainLoopGate()
     {
+        GateId = Interlocked.Increment(ref _nextGateId);
         _tracked = true;
         MainLoopScheduler.RegisterGate();
     }
@@ -66,6 +70,7 @@ public sealed class MainLoopGate
             {
                 GateWaiter lateWaiter = new();
                 _waiters.Add(lateWaiter);
+                MainLoopScheduler.RegisterGateWaiter();
                 ScheduleCancel(cancellationToken);
                 return lateWaiter.Tcs.Task;
             }
@@ -85,6 +90,7 @@ public sealed class MainLoopGate
 
         GateWaiter waiter = new();
         _waiters.Add(waiter);
+        MainLoopScheduler.RegisterGateWaiter();
         if (cancellationToken.CanBeCanceled)
         {
             MainLoopScheduler.RegisterGateWaiterCancellation(this, waiter, cancellationToken);
@@ -159,6 +165,7 @@ public sealed class MainLoopGate
         {
             GateWaiter w = snapshot[i];
             if (Interlocked.CompareExchange(ref w.Settled, 1, 0) != 0) continue;
+            MainLoopScheduler.UnregisterGateWaiter();
             if (canceled)
             {
                 w.Tcs.TrySetCanceled(_cancelToken);
@@ -239,12 +246,14 @@ public static class MainLoopScheduler
     private static readonly CancellationTokenSource _alreadyCanceledCts;
 
     private static int _activeGateCount;
+    private static int _activeGateWaiterCount;
     private static int _activeCtsRegistrations;
     private static int _pendingTrackedTasks;
     private static int _unobservedTaskExceptions;
     private static int _peakPendingTasks;
     private static int _peakFrameWaiters;
     private static int _peakGateWaiters;
+    private static int _peakGateWaiterCount;
     private static int _peakCtsRegistrations;
     private static bool _unobservedHookInstalled;
 
@@ -260,6 +269,8 @@ public static class MainLoopScheduler
     public static bool IsInMainLoopPump { get; private set; }
     public static string CurrentDispatchContext => IsInMainLoopPump ? "godot_main_loop_pump" : "outside_main_loop";
     public static int PendingFrameWaiters => _frameWaiters.Count;
+    public static int PendingGateCount => _activeGateCount;
+    public static int PendingGateWaiterCount => _activeGateWaiterCount;
     public static int PendingGateWaiters => _activeGateCount;
     public static int PendingMainLoopCallbacks => _queuedCallbacks.Count + _delayedCallbacks.Count;
     public static int PendingCancellations => _pendingCancellations.Count;
@@ -269,6 +280,7 @@ public static class MainLoopScheduler
     public static int PeakPendingTasks => _peakPendingTasks;
     public static int PeakFrameWaiters => _peakFrameWaiters;
     public static int PeakGateWaiters => _peakGateWaiters;
+    public static int PeakGateWaiterCount => _peakGateWaiterCount;
     public static int PeakCtsRegistrations => _peakCtsRegistrations;
 
     public static void EnsureUnobservedExceptionHook()
@@ -288,6 +300,7 @@ public static class MainLoopScheduler
         _peakPendingTasks = _pendingTrackedTasks;
         _peakFrameWaiters = _frameWaiters.Count;
         _peakGateWaiters = _activeGateCount;
+        _peakGateWaiterCount = _activeGateWaiterCount;
         _peakCtsRegistrations = _activeCtsRegistrations;
     }
 
@@ -300,6 +313,17 @@ public static class MainLoopScheduler
     internal static void UnregisterGate()
     {
         Interlocked.Decrement(ref _activeGateCount);
+    }
+
+    internal static void RegisterGateWaiter()
+    {
+        int count = Interlocked.Increment(ref _activeGateWaiterCount);
+        if (count > _peakGateWaiterCount) _peakGateWaiterCount = count;
+    }
+
+    internal static void UnregisterGateWaiter()
+    {
+        Interlocked.Decrement(ref _activeGateWaiterCount);
     }
 
     internal static void RegisterGateWaiterCancellation(MainLoopGate gate, MainLoopGate.GateWaiter waiter, CancellationToken cancellationToken)

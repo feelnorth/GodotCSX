@@ -43,16 +43,40 @@ internal sealed class MyCSharpNode : ScriptInstance
     private int _audioTriggerSeq;
     private int _pendingAudioAction;
     private int _pendingAudioSource;
+    private int _soakGeneration;
+    private Callable? _soakPingCallable;
+    private bool _soakPingConnected;
+    private bool _soakPingReceived;
+    private long _lastSoakGateId;
+    private long _lastSoakSuspendFrame;
+    private int _soakGateJoinCount;
+    private int _soakGateCleanupCount;
 
     public MyCSharpNode(nint owner) : base(owner) { }
+
+    protected override void OnDisposing()
+    {
+        if (_soakPingCallable != null)
+        {
+            if (_soakPingConnected)
+            {
+                _soakPingConnected = false;
+                Stage0Exports.DecrementSoakSignalConnections();
+            }
+            _soakPingCallable.Dispose();
+            _soakPingCallable = null;
+        }
+    }
 
     public override void _Init()
     {
         if (_initialized || TravelRate != 100f || Tag != "player")
             throw new InvalidOperationException("Script initialization order or field defaults are invalid.");
         _instanceId = ++_nextInstanceId;
+        _soakGeneration = Stage0Exports.CurrentSoakGeneration;
         _initialized = true;
-        Console.WriteLine("GODOTCSX_CHECK_SCRIPT_INIT=PASS");
+        if (!Stage0Exports.SceneSoakEnabled)
+            Console.WriteLine("GODOTCSX_CHECK_SCRIPT_INIT=PASS");
     }
 
     public override void _Ready()
@@ -84,10 +108,71 @@ internal sealed class MyCSharpNode : ScriptInstance
             throw new InvalidOperationException("Failed to disconnect collectible_picked C# signal callback.");
         callback.Dispose();
 
+        if (Stage0Exports.SceneSoakEnabled)
+        {
+            AddUserSignal("soak_gen_ping");
+            Callable pingCb = Callable.Create(OnSoakGenPing);
+            if (ConnectSignal("soak_gen_ping", pingCb) != Error.OK || !IsSignalConnected("soak_gen_ping", pingCb))
+                throw new InvalidOperationException("Failed to connect soak_gen_ping on MyCSharpNode.");
+            _soakPingCallable = pingCb;
+            _soakPingConnected = true;
+            Stage0Exports.IncrementSoakSignalConnections();
+        }
+
         Stage0Exports.ActivePlayerScript = this;
         _waitingForSubsceneFree = true;
         _ready = true;
-        Console.WriteLine("GODOTCSX_CHECK_CSHARP_NODE_INSTANTIATE=PASS");
+        if (!Stage0Exports.SceneSoakEnabled)
+            Console.WriteLine("GODOTCSX_CHECK_CSHARP_NODE_INSTANTIATE=PASS");
+    }
+
+    private void OnSoakGenPing()
+    {
+        Stage0Exports.RecordSoakSignalHit(_soakGeneration, IsDisposed, _soakPingReceived);
+        _soakPingReceived = true;
+    }
+
+    internal int SoakGeneration => _soakGeneration;
+    internal bool SubsceneFreeCompleted => _reportedSubsceneFree;
+    internal int TouchStartCount => _touchStartCount;
+    internal long LastSoakGateId => _lastSoakGateId;
+    internal long LastSoakSuspendFrame => _lastSoakSuspendFrame;
+    internal int SoakGateJoinCount => _soakGateJoinCount;
+    internal int SoakGateCleanupCount => _soakGateCleanupCount;
+    internal bool HasExpectedSoakExports() => MathF.Abs(TravelRate - 333.25f) <= 0.001f && Tag == "plugin-中文-🎮";
+
+    internal System.Threading.Tasks.Task<int> JoinSharedSoakGate(MainLoopGate gate, System.Threading.CancellationToken cancellationToken)
+    {
+        _lastSoakGateId = gate.GateId;
+        _lastSoakSuspendFrame = MainLoopScheduler.CurrentFrame;
+        _soakGateJoinCount++;
+        return gate.WaitAsync(cancellationToken);
+    }
+
+    internal void MarkSharedSoakGateCleanup()
+    {
+        _soakGateCleanupCount++;
+    }
+
+    internal void TriggerSoakPing()
+    {
+        if (EmitSignal("soak_gen_ping") != Error.OK)
+            throw new InvalidOperationException("Failed to emit soak_gen_ping on MyCSharpNode.");
+    }
+
+    internal void DisconnectSoakSignalBeforeUnload()
+    {
+        if (_soakPingCallable != null)
+        {
+            if (_soakPingConnected && !IsDisposed)
+            {
+                DisconnectSignal("soak_gen_ping", _soakPingCallable);
+                _soakPingConnected = false;
+                Stage0Exports.DecrementSoakSignalConnections();
+            }
+            _soakPingCallable.Dispose();
+            _soakPingCallable = null;
+        }
     }
 
     private void OnCollectiblePicked()
@@ -95,7 +180,8 @@ internal sealed class MyCSharpNode : ScriptInstance
         _collectibleSignalCount++;
         if (CollectibleNode.LastPickedBonus != 150 || CollectibleNode.LastPickedItem != "gem-💎")
             throw new InvalidOperationException($"Unexpected collectible signal payload: bonus={CollectibleNode.LastPickedBonus}, item={CollectibleNode.LastPickedItem}");
-        Console.WriteLine($"GODOTCSX_CHECK_SUBSCENE_SIGNAL=PASS bonus={CollectibleNode.LastPickedBonus} item={CollectibleNode.LastPickedItem}");
+        if (!Stage0Exports.SceneSoakEnabled)
+            Console.WriteLine($"GODOTCSX_CHECK_SUBSCENE_SIGNAL=PASS bonus={CollectibleNode.LastPickedBonus} item={CollectibleNode.LastPickedItem}");
     }
 
     internal void OnTouchInput(int phase, int index, int cancelReason, double x, double y, double relX, double relY)
@@ -242,10 +328,11 @@ internal sealed class MyCSharpNode : ScriptInstance
             GetChildCount() == 2 && Stage0Exports.ActiveScriptInstanceCount == 3)
         {
             _reportedSubsceneFree = true;
-            Console.WriteLine("GODOTCSX_CHECK_SUBSCENE_QUEUE_FREE=PASS");
+            if (!Stage0Exports.SceneSoakEnabled)
+                Console.WriteLine("GODOTCSX_CHECK_SUBSCENE_QUEUE_FREE=PASS");
         }
 
-        if (_reportedSubsceneFree && !_startedStage15Suite && !Stage0Exports.FaultInjectionEnabled)
+        if (_reportedSubsceneFree && !_startedStage15Suite && !Stage0Exports.FaultInjectionEnabled && !Stage0Exports.SceneSoakEnabled)
         {
             _startedStage15Suite = true;
             Stage0Exports.StartNormalStage15Suite(this);
@@ -320,7 +407,8 @@ internal sealed class MyCSharpNode : ScriptInstance
             if (!_ready || _reportedNotification)
                 throw new InvalidOperationException("Expected one READY notification after _Ready.");
             _reportedNotification = true;
-            Console.WriteLine("GODOTCSX_CHECK_SCRIPT_NOTIFICATION=PASS");
+            if (!Stage0Exports.SceneSoakEnabled)
+                Console.WriteLine("GODOTCSX_CHECK_SCRIPT_NOTIFICATION=PASS");
         }
         else if (what == NotificationProcess)
         {
@@ -328,7 +416,8 @@ internal sealed class MyCSharpNode : ScriptInstance
             _processPending = false;
             if (_reportedProcess) return;
             _reportedProcess = true;
-            Console.WriteLine("GODOTCSX_CHECK_SCRIPT_PROCESS=PASS");
+            if (!Stage0Exports.SceneSoakEnabled)
+                Console.WriteLine("GODOTCSX_CHECK_SCRIPT_PROCESS=PASS");
         }
         else if (what == NotificationWmWindowFocusOut && _ready)
         {

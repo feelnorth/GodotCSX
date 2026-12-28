@@ -1425,6 +1425,452 @@ namespace GodotCSX.Stage0
             }
         }
     }
+
+    // STAGE1-016: Bounded O(1)-memory managed soak harness driving two DISTINCT mounted business scripts
+    // (MyCSharpNode + HudPanelNode) independently calling WaitAsync on one shared MainLoopGate,
+    // generation-scoped signals, stale lifetime token rejection, and post-timing WeakReference GC verification.
+    internal static class Stage16SoakHarness
+    {
+        private struct ParticipantTelemetry
+        {
+            public long ScriptCode;          // 1 = MyCSharpNode, 2 = HudPanelNode
+            public long InstanceId;
+            public long Generation;
+            public long SceneGeneration;
+            public long GateId;
+            public long Suspended;           // 1 = genuinely suspended before settle
+            public long SuspendFrame;
+            public long ResumeFrame;
+            public long ResumeThreadId;
+            public long ResumedOnMainLoop;   // 1 = strictly inside native Pump + MainLoopScheduler.Pump on driver thread
+            public long ResumedDuringFree;   // 1 = resumed inside FreeScriptInstance stack (must be 0)
+            public long OutcomeCode;         // 1 = completed, 2 = canceled, 3 = stale_rejected, 4 = faulted
+            public long CleanupCount;
+            public long Value;
+            public long StaleTokenRejected;
+        }
+
+        private static int _scenarioState; // 0 = running, 1 = completed_ok, -1 = failed
+        private static Godot.MainLoopGate? _pendingStaleGate;
+        private static Godot.NodeLifetimeToken _lastUnloadedToken;
+        private static Godot.NodeLifetimeToken _lastUnloadedHudToken;
+        private static readonly WeakReference?[] _unloadedWeakRefs = new WeakReference?[8];
+        private static int _weakRefCursor;
+        private static int _weakRefTrackedCount;
+
+        private static long _lastGateId;
+        private static long _lastSuspendedWaiterCount;
+        private static long _lastDistinctGateCount;
+        private static long _lastDriverThreadId;
+        private static long _lastScenarioId;
+        private static ParticipantTelemetry _p0;
+        private static ParticipantTelemetry _p1;
+
+        internal static int PostGcAliveWeakRefs { get; private set; } = -1;
+        internal static int PostGcTotalWeakRefs { get; private set; }
+
+        internal static void RecordUnloadedRoot(Godot.NodeScript? root, Godot.NodeScript? secondary = null)
+        {
+            if (root != null)
+            {
+                _lastUnloadedToken = root.CaptureLifetime();
+                _unloadedWeakRefs[_weakRefCursor % _unloadedWeakRefs.Length] = new WeakReference(root);
+                _weakRefCursor++;
+                if (_weakRefTrackedCount < _unloadedWeakRefs.Length) _weakRefTrackedCount++;
+            }
+            if (secondary != null)
+            {
+                _lastUnloadedHudToken = secondary.CaptureLifetime();
+                _unloadedWeakRefs[_weakRefCursor % _unloadedWeakRefs.Length] = new WeakReference(secondary);
+                _weakRefCursor++;
+                if (_weakRefTrackedCount < _unloadedWeakRefs.Length) _weakRefTrackedCount++;
+            }
+        }
+
+        internal static int QueryScenarioState() => _scenarioState;
+
+        internal static unsafe void FillAsyncSnapshot(long* buf, int count)
+        {
+            if (buf == null || count < 36) return;
+            buf[0] = _lastGateId;
+            buf[1] = _lastSuspendedWaiterCount;
+            buf[2] = _lastDistinctGateCount;
+            buf[3] = _lastDriverThreadId;
+            buf[4] = _lastScenarioId;
+            buf[5] = 2;
+            WriteParticipant(buf + 6, in _p0);
+            WriteParticipant(buf + 21, in _p1);
+        }
+
+        private static unsafe void WriteParticipant(long* dst, in ParticipantTelemetry p)
+        {
+            dst[0] = p.ScriptCode;
+            dst[1] = p.InstanceId;
+            dst[2] = p.Generation;
+            dst[3] = p.SceneGeneration;
+            dst[4] = p.GateId;
+            dst[5] = p.Suspended;
+            dst[6] = p.SuspendFrame;
+            dst[7] = p.ResumeFrame;
+            dst[8] = p.ResumeThreadId;
+            dst[9] = p.ResumedOnMainLoop;
+            dst[10] = p.ResumedDuringFree;
+            dst[11] = p.OutcomeCode;
+            dst[12] = p.CleanupCount;
+            dst[13] = p.Value;
+            dst[14] = p.StaleTokenRejected;
+        }
+
+        internal static int StartScenario(int scenarioId, int roundNumber)
+        {
+            _scenarioState = 0;
+            MyCSharpNode? player = Stage0Exports.ActivePlayerScript;
+            HudPanelNode? hud = Stage0Exports.ActiveHudScript;
+            if (player == null || hud == null || player.IsDisposed || hud.IsDisposed ||
+                ReferenceEquals(player, hud) || player.LifetimeInstanceId == hud.LifetimeInstanceId)
+            {
+                _scenarioState = -1;
+                Console.Error.WriteLine($"GODOTCSX_SOAK_SCENARIO=FAIL round={roundNumber} scenario={scenarioId} reason=missing_two_distinct_scripts");
+                return -1;
+            }
+            Godot.MainLoopScheduler.TrackTask(RunScenarioAsync(scenarioId, roundNumber, player, hud), err =>
+            {
+                _scenarioState = -1;
+                Console.Error.WriteLine($"GODOTCSX_SOAK_SCENARIO=FAIL round={roundNumber} scenario={scenarioId} error={err}");
+            });
+            return 1;
+        }
+
+        internal static int ReleasePendingStaleGate(int roundNumber)
+        {
+            Godot.MainLoopGate? gate = _pendingStaleGate;
+            _pendingStaleGate = null;
+            if (gate == null) return 0;
+            gate.ReleaseNextFrame(roundNumber);
+            return 1;
+        }
+
+        private static ParticipantTelemetry InitParticipant(long scriptCode, Godot.NodeScript script, int sceneGen, long gateId, long suspendFrame, bool suspended)
+        {
+            return new ParticipantTelemetry
+            {
+                ScriptCode = scriptCode,
+                InstanceId = (long)script.LifetimeInstanceId,
+                Generation = script.LifetimeGeneration,
+                SceneGeneration = sceneGen,
+                GateId = gateId,
+                Suspended = suspended ? 1 : 0,
+                SuspendFrame = suspendFrame,
+                ResumeFrame = 0,
+                ResumeThreadId = 0,
+                ResumedOnMainLoop = 0,
+                ResumedDuringFree = 0,
+                OutcomeCode = 0,
+                CleanupCount = 0,
+                Value = 0,
+                StaleTokenRejected = 0,
+            };
+        }
+
+        private static void RecordResumeTelemetry(ref ParticipantTelemetry p, int driverThread, int outcomeCode, int value, bool staleRejected)
+        {
+            bool duringFree = Stage0Exports.IsFreeingScriptInstance;
+            int tid = Environment.CurrentManagedThreadId;
+            bool onMainLoop = Stage0Exports.IsInNativePumpCall && Godot.MainLoopScheduler.IsInMainLoopPump && !duringFree && tid == driverThread;
+            p.ResumeFrame = Godot.MainLoopScheduler.CurrentFrame;
+            p.ResumeThreadId = tid;
+            p.ResumedOnMainLoop = onMainLoop ? 1 : 0;
+            p.ResumedDuringFree = duringFree ? 1 : 0;
+            p.OutcomeCode = outcomeCode;
+            p.Value = value;
+            p.StaleTokenRejected = staleRejected ? 1 : 0;
+            p.CleanupCount++;
+            if (duringFree) Stage0Exports.SoakDuringFreeResumes++;
+            if (!onMainLoop) Stage0Exports.SoakOffPumpResumes++;
+        }
+
+        private static async Task ObservePlayerWaitAsync(
+            MyCSharpNode player,
+            Task<int> waitTask,
+            Godot.NodeLifetimeToken token,
+            int driverThread,
+            bool expectStaleRejection)
+        {
+            int outcomeCode = 0;
+            int val = 0;
+            bool staleRejected = false;
+            try
+            {
+                val = await waitTask;
+                if (expectStaleRejection)
+                {
+                    if (Stage0Exports.TryGetLiveInstance(token, out _) || player.IsAliveFor(token))
+                    {
+                        Stage0Exports.SoakStaleTokenAccepts++;
+                        outcomeCode = 4;
+                    }
+                    else
+                    {
+                        staleRejected = true;
+                        outcomeCode = 3;
+                    }
+                }
+                else
+                {
+                    outcomeCode = 1;
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                outcomeCode = 2;
+            }
+            finally
+            {
+                player.MarkSharedSoakGateCleanup();
+                RecordResumeTelemetry(ref _p0, driverThread, outcomeCode, val, staleRejected);
+            }
+        }
+
+        private static async Task ObserveHudWaitAsync(
+            HudPanelNode hud,
+            Task<int> waitTask,
+            Godot.NodeLifetimeToken token,
+            int driverThread,
+            bool expectStaleRejection)
+        {
+            int outcomeCode = 0;
+            int val = 0;
+            bool staleRejected = false;
+            try
+            {
+                val = await waitTask;
+                if (expectStaleRejection)
+                {
+                    if (Stage0Exports.TryGetLiveInstance(token, out _) || hud.IsAliveFor(token))
+                    {
+                        Stage0Exports.SoakStaleTokenAccepts++;
+                        outcomeCode = 4;
+                    }
+                    else
+                    {
+                        staleRejected = true;
+                        outcomeCode = 3;
+                    }
+                }
+                else
+                {
+                    outcomeCode = 1;
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                outcomeCode = 2;
+            }
+            finally
+            {
+                hud.MarkSharedSoakGateCleanup();
+                RecordResumeTelemetry(ref _p1, driverThread, outcomeCode, val, staleRejected);
+            }
+        }
+
+        private static async Task RunScenarioAsync(int scenarioId, int roundNumber, MyCSharpNode player, HudPanelNode hud)
+        {
+            int driverThread = Stage0Exports.MainLoopDriverThreadId;
+            Godot.NodeLifetimeToken playerToken = player.CaptureLifetime();
+            Godot.NodeLifetimeToken hudToken = hud.CaptureLifetime();
+            Godot.MainLoopGate gate = Godot.MainLoopScheduler.CreateGate();
+            _lastGateId = gate.GateId;
+            _lastDriverThreadId = driverThread;
+            _lastScenarioId = scenarioId;
+
+            if (scenarioId == 0)
+            {
+                // 0: normal_complete — MyCSharpNode and HudPanelNode each call WaitAsync on the SAME gate.
+                using CancellationTokenSource cts = new();
+                Task<int> raw0 = player.JoinSharedSoakGate(gate, cts.Token);
+                Task<int> raw1 = hud.JoinSharedSoakGate(gate, cts.Token);
+                bool susp0 = !raw0.IsCompleted;
+                bool susp1 = !raw1.IsCompleted;
+                _lastSuspendedWaiterCount = Godot.MainLoopScheduler.PendingGateWaiterCount;
+                _lastDistinctGateCount = Godot.MainLoopScheduler.PendingGateCount;
+                _p0 = InitParticipant(1, player, player.SoakGeneration, player.LastSoakGateId, player.LastSoakSuspendFrame, susp0);
+                _p1 = InitParticipant(2, hud, hud.SoakGeneration, hud.LastSoakGateId, hud.LastSoakSuspendFrame, susp1);
+                if (!susp0 || !susp1 || _lastSuspendedWaiterCount < 2 || _lastDistinctGateCount != 1)
+                    throw new InvalidOperationException($"Soak normal_complete did not suspend both scripts: s0={susp0} s1={susp1} waiters={_lastSuspendedWaiterCount} gates={_lastDistinctGateCount}");
+                Task obs0 = ObservePlayerWaitAsync(player, raw0, playerToken, driverThread, expectStaleRejection: false);
+                Task obs1 = ObserveHudWaitAsync(hud, raw1, hudToken, driverThread, expectStaleRejection: false);
+                gate.ReleaseNextFrame(roundNumber);
+                await obs0;
+                await obs1;
+                cts.Cancel(); // late cancel after normal release must remain a no-op
+                if (_p0.OutcomeCode != 1 || _p1.OutcomeCode != 1 || _p0.CleanupCount != 1 || _p1.CleanupCount != 1 ||
+                    _p0.Value != roundNumber || _p1.Value != roundNumber)
+                    throw new InvalidOperationException($"Soak normal_complete mismatch: o0={_p0.OutcomeCode} o1={_p1.OutcomeCode} c0={_p0.CleanupCount} c1={_p1.CleanupCount}");
+                _scenarioState = 1;
+                return;
+            }
+
+            if (scenarioId == 1)
+            {
+                // 1: active_cancel — MyCSharpNode and HudPanelNode each suspend across a frame on the SAME gate, then cancel.
+                using CancellationTokenSource cts = new();
+                Task<int> raw0 = player.JoinSharedSoakGate(gate, cts.Token);
+                Task<int> raw1 = hud.JoinSharedSoakGate(gate, cts.Token);
+                bool susp0 = !raw0.IsCompleted;
+                bool susp1 = !raw1.IsCompleted;
+                _lastSuspendedWaiterCount = Godot.MainLoopScheduler.PendingGateWaiterCount;
+                _lastDistinctGateCount = Godot.MainLoopScheduler.PendingGateCount;
+                _p0 = InitParticipant(1, player, player.SoakGeneration, player.LastSoakGateId, player.LastSoakSuspendFrame, susp0);
+                _p1 = InitParticipant(2, hud, hud.SoakGeneration, hud.LastSoakGateId, hud.LastSoakSuspendFrame, susp1);
+                Task obs0 = ObservePlayerWaitAsync(player, raw0, playerToken, driverThread, expectStaleRejection: false);
+                Task obs1 = ObserveHudWaitAsync(hud, raw1, hudToken, driverThread, expectStaleRejection: false);
+                await Godot.MainLoopScheduler.WaitFramesAsync(1);
+                if (!susp0 || !susp1 || raw0.IsCompleted || raw1.IsCompleted || _p0.CleanupCount != 0 || _p1.CleanupCount != 0)
+                    throw new InvalidOperationException("Soak active_cancel did not stay suspended across frame.");
+                cts.Cancel();
+                if (_p0.CleanupCount != 0 || _p1.CleanupCount != 0)
+                    throw new InvalidOperationException("Soak active_cancel resumed inline before Pump.");
+                await obs0;
+                await obs1;
+                if (_p0.OutcomeCode != 2 || _p1.OutcomeCode != 2 || _p0.CleanupCount != 1 || _p1.CleanupCount != 1)
+                    throw new InvalidOperationException($"Soak active_cancel mismatch: o0={_p0.OutcomeCode} o1={_p1.OutcomeCode}");
+                _scenarioState = 1;
+                return;
+            }
+
+            if (scenarioId == 2)
+            {
+                // 2: queue_free_while_waiting — MyCSharpNode (DestroyCancellationToken) & HudPanelNode (DestroyCancellationToken)
+                //    suspend on the SAME gate, plus pre-canceled join during FreeScriptInstance; queue_free cancels both strictly on Pump!
+                Task<int> raw0 = player.JoinSharedSoakGate(gate, player.DestroyCancellationToken);
+                Task<int> raw1 = hud.JoinSharedSoakGate(gate, hud.DestroyCancellationToken);
+                bool susp0 = !raw0.IsCompleted;
+                bool susp1 = !raw1.IsCompleted;
+                _lastSuspendedWaiterCount = Godot.MainLoopScheduler.PendingGateWaiterCount;
+                _lastDistinctGateCount = Godot.MainLoopScheduler.PendingGateCount;
+                _p0 = InitParticipant(1, player, player.SoakGeneration, player.LastSoakGateId, player.LastSoakSuspendFrame, susp0);
+                _p1 = InitParticipant(2, hud, hud.SoakGeneration, hud.LastSoakGateId, hud.LastSoakSuspendFrame, susp1);
+                player.DestroyCancellationToken.Register(() =>
+                {
+                    _ = gate.WaitAsync(player.DestroyCancellationToken);
+                });
+                if (!susp0 || !susp1 || _lastSuspendedWaiterCount < 2 || _lastDistinctGateCount != 1)
+                    throw new InvalidOperationException("Soak queue_free_while_waiting did not suspend both scripts.");
+                Task obs0 = ObservePlayerWaitAsync(player, raw0, playerToken, driverThread, expectStaleRejection: false);
+                Task obs1 = ObserveHudWaitAsync(hud, raw1, hudToken, driverThread, expectStaleRejection: false);
+                await obs0;
+                await obs1;
+                if (_p0.OutcomeCode != 2 || _p1.OutcomeCode != 2 || _p0.CleanupCount != 1 || _p1.CleanupCount != 1 ||
+                    !player.IsDisposed || !hud.IsDisposed)
+                    throw new InvalidOperationException($"Soak queue_free_while_waiting mismatch: o0={_p0.OutcomeCode} o1={_p1.OutcomeCode} d0={player.IsDisposed} d1={hud.IsDisposed}");
+                _scenarioState = 1;
+                return;
+            }
+
+            if (scenarioId == 3)
+            {
+                // 3: release_stale_after_new_ready — MyCSharpNode and HudPanelNode suspend on the SAME gate while Scene A is live,
+                //    Scene A unloads (disposing both), Scene B mounts & finishes _Ready, THEN gate releases; both stale tokens MUST reject!
+                _pendingStaleGate = gate;
+                Task<int> raw0 = player.JoinSharedSoakGate(gate, CancellationToken.None);
+                Task<int> raw1 = hud.JoinSharedSoakGate(gate, CancellationToken.None);
+                bool susp0 = !raw0.IsCompleted;
+                bool susp1 = !raw1.IsCompleted;
+                _lastSuspendedWaiterCount = Godot.MainLoopScheduler.PendingGateWaiterCount;
+                _lastDistinctGateCount = Godot.MainLoopScheduler.PendingGateCount;
+                _p0 = InitParticipant(1, player, player.SoakGeneration, player.LastSoakGateId, player.LastSoakSuspendFrame, susp0);
+                _p1 = InitParticipant(2, hud, hud.SoakGeneration, hud.LastSoakGateId, hud.LastSoakSuspendFrame, susp1);
+                if (!susp0 || !susp1 || _lastSuspendedWaiterCount < 2 || _lastDistinctGateCount != 1)
+                    throw new InvalidOperationException("Soak release_stale_after_new_ready did not suspend both scripts.");
+                Task obs0 = ObservePlayerWaitAsync(player, raw0, playerToken, driverThread, expectStaleRejection: true);
+                Task obs1 = ObserveHudWaitAsync(hud, raw1, hudToken, driverThread, expectStaleRejection: true);
+                await obs0;
+                await obs1;
+                if (_p0.OutcomeCode != 3 || _p1.OutcomeCode != 3 || _p0.StaleTokenRejected != 1 || _p1.StaleTokenRejected != 1 ||
+                    _p0.CleanupCount != 1 || _p1.CleanupCount != 1 || !player.IsDisposed || !hud.IsDisposed)
+                    throw new InvalidOperationException($"Soak release_stale_after_new_ready mismatch: o0={_p0.OutcomeCode} o1={_p1.OutcomeCode}");
+                _scenarioState = 1;
+                return;
+            }
+
+            throw new InvalidOperationException($"Unknown soak scenario id: {scenarioId}");
+        }
+
+        internal static int VerifyCurrentScene(int expectedKind)
+        {
+            // Verify previous unloaded generation tokens (both primary and secondary scripts) are rejected without touching freed pointers.
+            if (!_lastUnloadedToken.IsEmpty && Stage0Exports.TryGetLiveInstance(_lastUnloadedToken, out _))
+            {
+                Stage0Exports.SoakStaleTokenAccepts++;
+                return 0;
+            }
+            if (!_lastUnloadedHudToken.IsEmpty && Stage0Exports.TryGetLiveInstance(_lastUnloadedHudToken, out _))
+            {
+                Stage0Exports.SoakStaleTokenAccepts++;
+                return 0;
+            }
+
+            if (expectedKind == 1)
+            {
+                MyCSharpNode? p = Stage0Exports.ActivePlayerScript;
+                if (p == null || p.IsDisposed || Stage0Exports.ActiveHudScript == null || Stage0Exports.ActiveGameStateScript == null)
+                    return 0;
+                if (p.SoakGeneration != Stage0Exports.CurrentSoakGeneration || !p.SubsceneFreeCompleted || p.NodeFrameCount < 1)
+                    return 0;
+                if (!p.HasExpectedSoakExports())
+                    return 0;
+                p.TriggerSoakPing();
+                return (Stage0Exports.SoakCurrentGenSignalHits == 1 && Stage0Exports.SoakStaleSignalHits == 0 && Stage0Exports.SoakDuplicateSignalHits == 0) ? 1 : 0;
+            }
+            if (expectedKind == 2)
+            {
+                CollectibleNode? b = Stage0Exports.ActiveSoakSceneBRoot;
+                if (b == null || b.IsDisposed || Stage0Exports.ActiveHudScript == null)
+                    return 0;
+                if (b.SoakGeneration != Stage0Exports.CurrentSoakGeneration || b.SoakFrameCount < 1)
+                    return 0;
+                if (b.BonusPoints != 320 || b.ItemCode != "arena-b-🔷")
+                    return 0;
+                b.TriggerSoakPing();
+                return (Stage0Exports.SoakCurrentGenSignalHits == 1 && Stage0Exports.SoakStaleSignalHits == 0 && Stage0Exports.SoakDuplicateSignalHits == 0) ? 1 : 0;
+            }
+            return 0;
+        }
+
+        internal static int PrepareUnload(int disconnectSignal)
+        {
+            if (Stage0Exports.ActivePlayerScript != null)
+            {
+                RecordUnloadedRoot(Stage0Exports.ActivePlayerScript, Stage0Exports.ActiveHudScript);
+                if (disconnectSignal != 0) Stage0Exports.ActivePlayerScript.DisconnectSoakSignalBeforeUnload();
+                return 1;
+            }
+            if (Stage0Exports.ActiveSoakSceneBRoot != null)
+            {
+                RecordUnloadedRoot(Stage0Exports.ActiveSoakSceneBRoot, Stage0Exports.ActiveHudScript);
+                if (disconnectSignal != 0) Stage0Exports.ActiveSoakSceneBRoot.DisconnectSoakSignalBeforeUnload();
+                return 1;
+            }
+            return 0;
+        }
+
+        // Invoked strictly AFTER official soak timing and summary complete (never during soak rounds!).
+        internal static int RunPostSoakGcCheck()
+        {
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+            int alive = 0;
+            for (int i = 0; i < _weakRefTrackedCount; i++)
+            {
+                WeakReference? wr = _unloadedWeakRefs[i];
+                if (wr != null && wr.IsAlive) alive++;
+            }
+            PostGcAliveWeakRefs = alive;
+            PostGcTotalWeakRefs = _weakRefTrackedCount;
+            return alive;
+        }
+    }
 }
 
 public static class Stage0Exports
@@ -1445,6 +1891,7 @@ public static class Stage0Exports
     public static bool BenchmarkEnabled { get; private set; }
     public static bool ScriptBenchmarkEnabled { get; private set; }
     public static bool FaultInjectionEnabled { get; private set; }
+    public static bool SceneSoakEnabled { get; private set; }
     public static int ActiveScriptInstanceCount => ScriptInstances.Count;
     public static int ActiveGcHandleCount => _activeGcHandleCount;
     public static int TotalScriptFreeCount => _totalScriptFreeCount;
@@ -1456,6 +1903,33 @@ public static class Stage0Exports
     internal static Action<Godot.NodeScript, Exception>? DisposeBoundaryObserver { get; set; }
     internal static GodotCSX.Stage0.MyCSharpNode? ActivePlayerScript { get; set; }
     internal static GodotCSX.Stage0.HudPanelNode? ActiveHudScript { get; set; }
+    internal static GodotCSX.Stage0.GameStateNode? ActiveGameStateScript { get; set; }
+    internal static GodotCSX.Stage0.CollectibleNode? ActiveSoakSceneBRoot { get; set; }
+    internal static int CurrentSoakGeneration { get; set; }
+    internal static int ActiveSoakSignalConnections { get; private set; }
+    internal static int SoakCurrentGenSignalHits { get; set; }
+    internal static int SoakStaleSignalHits { get; set; }
+    internal static int SoakDuplicateSignalHits { get; set; }
+    internal static int SoakStaleTokenAccepts { get; set; }
+    internal static int SoakOffPumpResumes { get; set; }
+    internal static int SoakDuringFreeResumes { get; set; }
+
+    internal static void IncrementSoakSignalConnections() => ActiveSoakSignalConnections++;
+    internal static void DecrementSoakSignalConnections() => ActiveSoakSignalConnections--;
+    internal static void RecordSoakSignalHit(int nodeGeneration, bool nodeDisposed, bool alreadyReceived)
+    {
+        if (nodeDisposed || nodeGeneration != CurrentSoakGeneration)
+        {
+            SoakStaleSignalHits++;
+            return;
+        }
+        if (alreadyReceived)
+        {
+            SoakDuplicateSignalHits++;
+            return;
+        }
+        SoakCurrentGenSignalHits++;
+    }
 
     private readonly struct ManagedScriptEntry
     {
@@ -1507,6 +1981,9 @@ public static class Stage0Exports
         entries[15] = (nint)(delegate* unmanaged[Cdecl]<long>)&GetManagedAllocatedBytes;
         entries[16] = (nint)(delegate* unmanaged[Cdecl]<void>)&RunAllocationCalibration;
         entries[17] = (nint)(delegate* unmanaged[Cdecl]<int, int>)&ControlStage15FaultProbe;
+        entries[19] = (nint)(delegate* unmanaged[Cdecl]<int, int, int, int>)&ControlStage16Soak;
+        entries[20] = (nint)(delegate* unmanaged[Cdecl]<long*, int, void>)&GetStage16SoakSnapshot;
+        entries[21] = (nint)(delegate* unmanaged[Cdecl]<long*, int, void>)&GetStage16SoakAsyncSnapshot;
     }
 
     internal static int InvokeHostAudio(int action, int sourceCode, int triggerSeq)
@@ -1570,6 +2047,7 @@ public static class Stage0Exports
             BenchmarkEnabled = Environment.GetEnvironmentVariable("GODOTCSX_STAGE0_BENCHMARK") == "1";
             ScriptBenchmarkEnabled = Environment.GetEnvironmentVariable("GODOTCSX_STAGE1_SCRIPT_BENCHMARK") == "1";
             FaultInjectionEnabled = Environment.GetEnvironmentVariable("GODOTCSX_STAGE1_FAULT_INJECTION") == "1";
+            SceneSoakEnabled = Environment.GetEnvironmentVariable("GODOTCSX_STAGE1_SCENE_SOAK") == "1";
             Godot.MainLoopScheduler.EnsureUnobservedExceptionHook();
             if (FaultInjectionEnabled)
             {
@@ -1591,7 +2069,7 @@ public static class Stage0Exports
                 Console.WriteLine("GODOTCSX_CHECK_EXCEPTION=PASS");
             }
 
-            if (!ScriptBenchmarkEnabled && !FaultInjectionEnabled)
+            if (!ScriptBenchmarkEnabled && !FaultInjectionEnabled && !SceneSoakEnabled)
             {
                 _ = VerifyDelayAsync();
             }
@@ -1685,6 +2163,70 @@ public static class Stage0Exports
             Console.Error.WriteLine($"GODOTCSX_FAULT_CONTROL=FAIL {error}");
             return -99;
         }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static int ControlStage16Soak(int command, int arg1, int arg2)
+    {
+        try
+        {
+            if (command == 1)
+            {
+                CurrentSoakGeneration = arg1;
+                SoakCurrentGenSignalHits = 0;
+                return CurrentSoakGeneration;
+            }
+            if (command == 2) return GodotCSX.Stage0.Stage16SoakHarness.StartScenario(arg1, arg2);
+            if (command == 3) return GodotCSX.Stage0.Stage16SoakHarness.ReleasePendingStaleGate(arg1);
+            if (command == 4) return GodotCSX.Stage0.Stage16SoakHarness.QueryScenarioState();
+            if (command == 5) return GodotCSX.Stage0.Stage16SoakHarness.VerifyCurrentScene(arg1);
+            if (command == 6) return GodotCSX.Stage0.Stage16SoakHarness.PrepareUnload(arg1);
+            if (command == 7) return GodotCSX.Stage0.Stage16SoakHarness.RunPostSoakGcCheck();
+            if (command == 8) return ActivePlayerScript != null ? ActivePlayerScript.TouchStartCount : -1;
+            if (command == 9) return (ActivePlayerScript != null && ActivePlayerScript.SubsceneFreeCompleted) ? 1 : 0;
+            return -2;
+        }
+        catch (Exception error)
+        {
+            Console.Error.WriteLine($"GODOTCSX_SOAK_CONTROL=FAIL cmd={command} {error}");
+            return -99;
+        }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static unsafe void GetStage16SoakSnapshot(long* outBuffer, int count)
+    {
+        if (outBuffer == null || count < 24) return;
+        outBuffer[0] = GC.GetAllocatedBytesForCurrentThread();
+        outBuffer[1] = GC.GetTotalMemory(false);
+        outBuffer[2] = GC.CollectionCount(0);
+        outBuffer[3] = GC.CollectionCount(1);
+        outBuffer[4] = GC.CollectionCount(2);
+        outBuffer[5] = ActiveScriptInstanceCount;
+        outBuffer[6] = ActiveGcHandleCount;
+        outBuffer[7] = Godot.MainLoopScheduler.PendingGateCount;
+        outBuffer[8] = Godot.MainLoopScheduler.PendingGateWaiterCount;
+        outBuffer[9] = Godot.MainLoopScheduler.PendingFrameWaiters;
+        outBuffer[10] = Godot.MainLoopScheduler.ActiveCtsRegistrations;
+        outBuffer[11] = Godot.MainLoopScheduler.PendingTrackedTasks;
+        outBuffer[12] = Godot.MainLoopScheduler.PendingMainLoopCallbacks;
+        outBuffer[13] = Godot.MainLoopScheduler.PendingCancellations;
+        outBuffer[14] = ActiveSoakSignalConnections;
+        outBuffer[15] = Godot.MainLoopScheduler.UnobservedTaskExceptionCount;
+        outBuffer[16] = SoakStaleSignalHits;
+        outBuffer[17] = SoakDuplicateSignalHits;
+        outBuffer[18] = SoakStaleTokenAccepts;
+        outBuffer[19] = SoakOffPumpResumes;
+        outBuffer[20] = SoakDuringFreeResumes;
+        outBuffer[21] = SoakCurrentGenSignalHits;
+        outBuffer[22] = GodotCSX.Stage0.Stage16SoakHarness.PostGcAliveWeakRefs;
+        outBuffer[23] = GodotCSX.Stage0.Stage16SoakHarness.PostGcTotalWeakRefs;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static unsafe void GetStage16SoakAsyncSnapshot(long* outBuffer, int count)
+    {
+        GodotCSX.Stage0.Stage16SoakHarness.FillAsyncSnapshot(outBuffer, count);
     }
 
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
@@ -1886,6 +2428,8 @@ public static class Stage0Exports
             isStage15Probe = instance is GodotCSX.Stage0.CollectibleNode col && col.ProbeRole != 0;
             if (ReferenceEquals(instance, ActivePlayerScript)) ActivePlayerScript = null;
             if (ReferenceEquals(instance, ActiveHudScript)) ActiveHudScript = null;
+            if (ReferenceEquals(instance, ActiveGameStateScript)) ActiveGameStateScript = null;
+            if (ReferenceEquals(instance, ActiveSoakSceneBRoot)) ActiveSoakSceneBRoot = null;
             if (ReferenceEquals(instance, LastCreatedProbeCollectible)) LastCreatedProbeCollectible = null;
 
             // Step 1: Non-overridable internal disposal (all native wrapper handles zeroed, DestroyCancellationToken canceled).
@@ -1922,7 +2466,7 @@ public static class Stage0Exports
                     ((GCHandle)data).Free();
                     _activeGcHandleCount--;
                     _totalScriptFreeCount++;
-                    if (!ScriptBenchmarkEnabled && !FaultInjectionEnabled && !isStage15Probe)
+                    if (!ScriptBenchmarkEnabled && !FaultInjectionEnabled && !SceneSoakEnabled && !isStage15Probe)
                         Console.WriteLine("GODOTCSX_CHECK_SCRIPT_FREE=PASS");
                 }
                 catch (Exception freeError)

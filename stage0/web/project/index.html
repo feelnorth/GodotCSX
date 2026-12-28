@@ -11,25 +11,30 @@
 <body>
   <canvas id="canvas"></canvas>
   <script>
+    const pageParams = new URLSearchParams(location.search);
+    const boundedSoakCapture = pageParams.has("scene-soak");
     const stage0Record = globalThis.godotcsxStage0Record = {
       url: location.href,
       timeOrigin: performance.timeOrigin,
       userAgent: navigator.userAgent,
       startedAt: new Date(performance.timeOrigin).toISOString(),
       viewport: { width: innerWidth, height: innerHeight, devicePixelRatio },
+      boundedSoakCapture,
       events: [],
       memorySamples: []
     };
-    for (const level of ["log", "warn", "error"]) {
-      const original = console[level].bind(console);
-      console[level] = (...values) => {
-        stage0Record.events.push({
-          level,
-          elapsedMs: performance.now(),
-          values: values.map(value => value instanceof Error ? value.stack : String(value))
-        });
-        original(...values);
-      };
+    if (!boundedSoakCapture) {
+      for (const level of ["log", "warn", "error"]) {
+        const original = console[level].bind(console);
+        console[level] = (...values) => {
+          stage0Record.events.push({
+            level,
+            elapsedMs: performance.now(),
+            values: values.map(value => value instanceof Error ? value.stack : String(value))
+          });
+          original(...values);
+        };
+      }
     }
     addEventListener("error", event => console.error(event.error ?? event.message));
     addEventListener("unhandledrejection", event => console.error(event.reason));
@@ -58,12 +63,14 @@
       if (!response.ok) throw new Error(await response.text());
       return { ...await response.json(), checks: record.checks, firstFrameMs: record.firstFrameMs };
     };
-    setInterval(() => {
-      stage0Record.memorySamples.push({
-        elapsedMs: performance.now(),
-        jsHeapUsedBytes: performance.memory?.usedJSHeapSize ?? null
-      });
-    }, 250);
+    if (!boundedSoakCapture) {
+      setInterval(() => {
+        stage0Record.memorySamples.push({
+          elapsedMs: performance.now(),
+          jsHeapUsedBytes: performance.memory?.usedJSHeapSize ?? null
+        });
+      }, 250);
+    }
   </script>
   <script src="godot.js"></script>
   <script>
@@ -72,6 +79,14 @@
     if (parameters.has("benchmark")) stage0Args.push("--stage0-benchmark");
     if (parameters.has("script-benchmark")) stage0Args.push("--stage1-script-benchmark");
     if (parameters.has("fault-injection")) stage0Args.push("--stage1-fault-injection");
+    if (parameters.has("scene-soak")) {
+      stage0Args.push("--stage1-scene-soak");
+      if (parameters.has("soak-rounds")) stage0Args.push(`--soak-rounds=${parameters.get("soak-rounds")}`);
+      if (parameters.has("soak-min-seconds")) stage0Args.push(`--soak-min-seconds=${parameters.get("soak-min-seconds")}`);
+      if (parameters.has("soak-warmup-rounds")) stage0Args.push(`--soak-warmup-rounds=${parameters.get("soak-warmup-rounds")}`);
+      if (parameters.has("soak-post-gc")) stage0Args.push(`--soak-post-gc=${parameters.get("soak-post-gc")}`);
+      if (parameters.has("soak-post-touch")) stage0Args.push(`--soak-post-touch=${parameters.get("soak-post-touch")}`);
+    }
     if (parameters.has("first-frame-only")) stage0Args.push("--stage0-first-frame-only");
     if (parameters.has("exception-benchmark")) stage0Args.push("--stage0-eh-benchmark");
     const engineArguments = stage0Args.length === 0 ? [] : ["--", ...stage0Args];

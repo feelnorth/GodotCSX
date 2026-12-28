@@ -57,7 +57,9 @@ class Stage0MiniGameHost {
     this.api = options.api || platform.wx || platform.tt;
     this.wasm = platform.WXWebAssembly || platform.TTWebAssembly || this.api?.WXWebAssembly;
     this.createModule = options.createModule;
-    this.arguments = options.arguments || [];
+    this.arguments = Array.isArray(options.arguments)
+      ? options.arguments.slice()
+      : (Array.isArray(platform.__GODOTCSX_EXTRA_ARGS__) ? platform.__GODOTCSX_EXTRA_ARGS__.slice() : []);
     const requestedStartupMode = options.startupMode || platform.__GODOTCSX_STARTUP_MODE__ || "sequential";
     if (requestedStartupMode === "experimental-parallel" || requestedStartupMode === "optimized") {
       this.startupMode = requestedStartupMode;

@@ -1,0 +1,22 @@
+[gd_scene format=3 uid="uid://ds0akarena01"]
+
+[ext_resource type="Script" path="res://managed/CollectibleNode.cs" id="1_col02"]
+[ext_resource type="Script" path="res://managed/HudPanelNode.cs" id="2_hud02"]
+
+[node name="SoakArenaRoot" type="Node2D" unique_id=223456781]
+script = ExtResource("1_col02")
+BonusPoints = 320
+ItemCode = "arena-b-🔷"
+
+[node name="ArenaHud" type="Control" parent="." unique_id=223456782]
+layout_mode = 3
+anchors_preset = 0
+script = ExtResource("2_hud02")
+ScoreLimit = 4096
+ShowBanner = false
+Title = "Arena-B-HUD"
+
+[node name="ArenaSubItem" type="Node2D" parent="." unique_id=223456783]
+script = ExtResource("1_col02")
+BonusPoints = 80
+ItemCode = "arena-sub-✨"

@@ -78,8 +78,102 @@ class MonoWasmHost : public Node {
     bool exception_benchmark_enabled = false;
     bool script_benchmark_enabled = false;
     bool fault_injection_enabled = false;
+    bool scene_soak_enabled = false;
     int64_t main_loop_frame = 0;
     bool allocation_calibration_triggered = false;
+
+    // STAGE1-016 scene-switching & memory soak state (O(1) per-round memory inside WASM)
+    enum SoakPhase {
+        SOAK_IDLE = 0,
+        SOAK_LOAD_INITIAL_A,
+        SOAK_WAIT_INITIAL_A,
+        SOAK_PACING_WAIT,
+        SOAK_A_ASYNC_START,
+        SOAK_A_ASYNC_WAIT,
+        SOAK_UNLOAD_A,
+        SOAK_RECLAIM_A,
+        SOAK_LOAD_B,
+        SOAK_RUN_B,
+        SOAK_UNLOAD_B,
+        SOAK_RECLAIM_B,
+        SOAK_LOAD_NEW_A,
+        SOAK_SETTLE_NEW_A,
+        SOAK_POST_TOUCH_WAIT,
+        SOAK_FINAL_UNLOAD,
+        SOAK_FINAL_RECLAIM,
+        SOAK_DONE
+    };
+    SoakPhase soak_phase = SOAK_IDLE;
+    String soak_host_boot_id;
+    Node *soak_scene_slot = nullptr;
+    Node *soak_active_scene = nullptr;
+    ObjectID soak_active_obj_id;
+    ObjectID soak_prev_a_obj_id;
+    ObjectID soak_prev_b_obj_id;
+    ObjectID soak_final_a_obj_id;
+    int soak_target_rounds = 300;
+    int soak_min_seconds = 600;
+    int soak_warmup_rounds = 2;
+    bool soak_post_gc_enabled = true;
+    bool soak_post_touch_enabled = false;
+    bool soak_post_touch_prompted = false;
+    bool soak_post_touch_verified = false;
+    uint64_t soak_post_touch_start_usec = 0;
+    bool soak_in_warmup = true;
+    int soak_warmup_done = 0;
+    int soak_formal_round = 0;
+    int soak_generation = 0;
+    int soak_current_scenario = 0;
+    int soak_phase_frames = 0;
+    int soak_reclaim_frames = 0;
+    int soak_round_reclaim_a = 0;
+    int soak_round_reclaim_b = 0;
+    int64_t soak_a_created_frame = 0;
+    int64_t soak_a_queue_free_frame = 0;
+    int64_t soak_a_freed_frame = 0;
+    int64_t soak_b_created_frame = 0;
+    int64_t soak_b_queue_free_frame = 0;
+    int64_t soak_b_freed_frame = 0;
+    int64_t soak_new_a_created_frame = 0;
+    int soak_a_gen = 0;
+    int soak_b_gen = 0;
+    int soak_new_a_gen = 0;
+    uint64_t soak_a_obj_raw = 0;
+    uint64_t soak_b_obj_raw = 0;
+    uint64_t soak_new_a_obj_raw = 0;
+    uint64_t soak_formal_start_usec = 0;
+    uint64_t soak_last_heartbeat_usec = 0;
+    int64_t soak_prev_alloc_bytes = 0;
+    int64_t soak_total_normal_frames = 0;
+    int64_t soak_total_switch_frames = 0;
+    int64_t soak_total_reclaim_frames = 0;
+    double soak_slowest_normal_ms = 0.0;
+    int soak_slowest_normal_round = 0;
+    double soak_slowest_switch_ms = 0.0;
+    int soak_slowest_switch_round = 0;
+    double soak_slowest_reclaim_ms = 0.0;
+    int soak_slowest_reclaim_round = 0;
+    double soak_slowest_switch_op_ms = 0.0;
+    int soak_slowest_switch_op_round = 0;
+    double soak_slowest_reclaim_op_ms = 0.0;
+    int soak_slowest_reclaim_op_round = 0;
+    int soak_round_switch_frames = 0;
+    double soak_round_switch_max_ms = 0.0;
+    double soak_round_switch_op_max_ms = 0.0;
+    double soak_round_switch_op_total_ms = 0.0;
+    int soak_round_reclaim_frames = 0;
+    double soak_round_reclaim_max_ms = 0.0;
+    double soak_round_reclaim_op_max_ms = 0.0;
+    double soak_round_reclaim_op_total_ms = 0.0;
+    int soak_tail_normal_frames = 0;
+    double soak_tail_normal_max_ms = 0.0;
+    int soak_tail_switch_frames = 0;
+    double soak_tail_switch_max_ms = 0.0;
+    double soak_tail_switch_op_max_ms = 0.0;
+    int soak_tail_reclaim_frames = 0;
+    double soak_tail_reclaim_max_ms = 0.0;
+    double soak_tail_reclaim_op_max_ms = 0.0;
+    Vector<double> soak_round_normal_ms;
     int benchmark_frame = 0;
     int script_benchmark_frame = 0;
     uint64_t script_benchmark_frame_start_usec = 0;
@@ -127,6 +221,8 @@ class MonoWasmHost : public Node {
     using PumpMainLoopCallback = void (*)(int64_t);
     using GetAllocatedBytesCallback = int64_t (*)();
     using FaultControlCallback = int32_t (*)(int32_t);
+    using SoakControlCallback = int32_t (*)(int32_t, int32_t, int32_t);
+    using SoakSnapshotCallback = void (*)(int64_t *, int32_t);
 
     InitializeCallback managed_initialize = nullptr;
     CreatePlayerCallback managed_create_player = nullptr;
@@ -138,6 +234,14 @@ class MonoWasmHost : public Node {
     GetAllocatedBytesCallback managed_get_allocated_bytes = nullptr;
     TimerTimeoutCallback managed_run_allocation_calibration = nullptr;
     FaultControlCallback managed_fault_control = nullptr;
+    SoakControlCallback managed_soak_control = nullptr;
+    SoakSnapshotCallback managed_soak_snapshot = nullptr;
+    SoakSnapshotCallback managed_soak_async_snapshot = nullptr;
+
+    Dictionary build_soak_snapshot_dict();
+    Dictionary build_soak_async_dict();
+    void fail_scene_soak(const String &p_reason);
+    void step_scene_soak(double p_delta_ms);
 
 protected:
     static void _bind_methods();

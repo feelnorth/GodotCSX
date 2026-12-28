@@ -13,14 +13,21 @@
     const route = params.get("route") || (aotStrip ? "net10-aot-strip-eh-js" : "net10-aot-eh-js");
     const hostProfile = params.get("host-profile") || "auto";
     const faultInjection = params.get("fault-injection") === "1" || params.get("fault-injection") === "true";
+    const sceneSoak = params.get("scene-soak") === "1" || params.get("scene-soak") === "true";
+    const soakRounds = Number(params.get("soak-rounds") || "60");
+    const soakMinSeconds = Number(params.get("soak-min-seconds") || "120");
+    const soakWarmupRounds = Number(params.get("soak-warmup-rounds") || "2");
+    const soakPostGc = params.get("soak-post-gc") !== "0";
+    const soakPostTouch = params.get("soak-post-touch") === "1" || params.get("soak-post-touch") === "true";
     const requireStage1015 = params.get("require-stage1-015") === "1" || params.get("require-stage1-015") === "true";
-    const timeoutMs = Math.max(5000, Number(params.get("timeout-ms") || "60000"));
+    const timeoutMs = Math.max(5000, Number(params.get("timeout-ms") || (sceneSoak ? "300000" : "60000")));
     const outputFile = params.get("output") || "chrome-minigame-worker.raw.json";
+    const MAX_SOAK_BUFFER = 64;
 
     const canvas = document.getElementById("canvas");
     const worker = new Worker("chrome-host-smoke-worker.js");
     const memorySamples = [];
-    const sampleTimer = setInterval(() => {
+    const sampleTimer = sceneSoak ? null : setInterval(() => {
       if (performance.memory) {
         memorySamples.push({
           elapsedMs: performance.now(),
@@ -41,14 +48,24 @@
           jsHeapTotalBytes: performance.memory.totalJSHeapSize ?? null,
         });
       }
-      const mainPagePeakJsHeapUsedBytes = Math.max(0, ...memorySamples.map(s => s.jsHeapUsedBytes || 0));
-      const workerPeakJsHeapUsedBytes = Number(record.workerPeakJsHeapUsedBytes || 0);
-      const peakJsHeapUsedBytes = Math.max(mainPagePeakJsHeapUsedBytes, workerPeakJsHeapUsedBytes);
+      const mainPageHeapValues = memorySamples
+        .map(s => s.jsHeapUsedBytes)
+        .filter(v => typeof v === "number" && Number.isFinite(v));
+      const mainPagePeakJsHeapUsedBytes = mainPageHeapValues.length ? Math.max(...mainPageHeapValues) : null;
+      const workerPeakJsHeapUsedBytes = (typeof record.workerPeakJsHeapUsedBytes === "number" && Number.isFinite(record.workerPeakJsHeapUsedBytes))
+        ? record.workerPeakJsHeapUsedBytes
+        : null;
+      const peakJsHeapUsedBytes = workerPeakJsHeapUsedBytes !== null
+        ? (mainPagePeakJsHeapUsedBytes !== null ? Math.max(mainPagePeakJsHeapUsedBytes, workerPeakJsHeapUsedBytes) : workerPeakJsHeapUsedBytes)
+        : mainPagePeakJsHeapUsedBytes;
       record.memorySamples = memorySamples;
       record.mainPagePeakJsHeapUsedBytes = mainPagePeakJsHeapUsedBytes;
-      record.mainPagePeakJsHeapUsedMB = Number((mainPagePeakJsHeapUsedBytes / 1048576).toFixed(3));
+      record.mainPagePeakJsHeapUsedMB = mainPagePeakJsHeapUsedBytes !== null ? Number((mainPagePeakJsHeapUsedBytes / 1048576).toFixed(3)) : null;
+      record.workerPeakJsHeapUsedBytes = workerPeakJsHeapUsedBytes;
+      record.workerPeakJsHeapUsedMB = workerPeakJsHeapUsedBytes !== null ? Number((workerPeakJsHeapUsedBytes / 1048576).toFixed(3)) : null;
       record.peakJsHeapUsedBytes = peakJsHeapUsedBytes;
-      record.peakJsHeapUsedMB = Number((peakJsHeapUsedBytes / 1048576).toFixed(3));
+      record.peakJsHeapUsedMB = peakJsHeapUsedBytes !== null ? Number((peakJsHeapUsedBytes / 1048576).toFixed(3)) : null;
+      record.peakJsHeapScope = workerPeakJsHeapUsedBytes !== null ? "max(mainPage,worker)" : "mainPage-only (worker JS heap unavailable)";
       godotcsxStage0Record = record;
       console.log(JSON.stringify({ savedByWorker: record.checks, route: record.route, aotStrip: record.aotStrip }));
       fetch("/__stage0/record", {
@@ -66,7 +83,9 @@
 
     worker.onmessage = ({ data }) => {
       if (data.type !== "stage0-record") {
-        godotcsxStage0Record.events.push(data);
+        if (!sceneSoak) {
+          godotcsxStage0Record.events.push(data);
+        }
         console[data.level || "log"](...data.values);
         return;
       }
@@ -87,7 +106,21 @@
       });
     };
     const offscreen = canvas.transferControlToOffscreen();
-    worker.postMessage({ canvas: offscreen, aotStrip, route, timeoutMs, hostProfile, faultInjection, requireStage1015 }, [offscreen]);
+    worker.postMessage({
+      canvas: offscreen,
+      aotStrip,
+      route,
+      timeoutMs,
+      hostProfile,
+      faultInjection,
+      requireStage1015,
+      sceneSoak,
+      soakRounds,
+      soakMinSeconds,
+      soakWarmupRounds,
+      soakPostGc,
+      soakPostTouch,
+    }, [offscreen]);
   </script>
 </body>
 </html>
