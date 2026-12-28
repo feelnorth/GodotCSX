@@ -17,14 +17,42 @@ internal sealed class CollectibleNode : Node2DScript
     private bool _reportedProcess;
     private bool _processPending;
     private bool _queuedFree;
+    private int _probeRole; // 0=standard/benchmark, 1=stage15-async-probe, 2=fault-probe, 3=fault-healthy-survivor
+    private int _probeProcessCount;
+    private bool _faultProcessThrown;
+    private bool _faultNotifyThrown;
+    internal bool ThrowOnDispose;
 
     public CollectibleNode(nint owner) : base(owner) { }
+
+    protected override void OnDisposing()
+    {
+        if (ThrowOnDispose)
+            throw new InvalidOperationException("stage15-r2-dispose-throw");
+    }
+
+    internal int ProbeRole => _probeRole;
+    internal int ProbeProcessCount => _probeProcessCount;
+    internal Vector2 ReadPosition() => GetPosition();
+    internal void WritePosition(Vector2 pos) => SetPosition(pos);
+    internal void RequestQueueFree() => QueueFree();
+    internal void AddSignalForFaultTest(string signalName) => AddUserSignal(signalName);
+    internal Error ConnectSignalForFaultTest(string signalName, Callable cb) => ConnectSignal(signalName, cb);
+    internal Error EmitSignalForFaultTest(string signalName) => EmitSignal(signalName);
+    internal void DisconnectSignalForFaultTest(string signalName, Callable cb) => DisconnectSignal(signalName, cb);
 
     public override void _Init()
     {
         if (Stage0Exports.ScriptBenchmarkEnabled)
         {
             _initialized = true;
+            return;
+        }
+        _probeRole = Stage0Exports.NextCollectibleProbeRole;
+        if (_probeRole != 0)
+        {
+            _initialized = true;
+            Stage0Exports.LastCreatedProbeCollectible = this;
             return;
         }
         if (_initialized || BonusPoints != 25 || ItemCode != "coin")
@@ -35,7 +63,7 @@ internal sealed class CollectibleNode : Node2DScript
 
     public override void _Ready()
     {
-        if (Stage0Exports.ScriptBenchmarkEnabled)
+        if (Stage0Exports.ScriptBenchmarkEnabled || _probeRole != 0)
         {
             _ready = true;
             return;
@@ -65,6 +93,29 @@ internal sealed class CollectibleNode : Node2DScript
             SetPosition(pos);
             return;
         }
+        if (_probeRole == 1)
+        {
+            _probeProcessCount++;
+            return;
+        }
+        if (_probeRole == 2)
+        {
+            _probeProcessCount++;
+            if (!_faultProcessThrown)
+            {
+                _faultProcessThrown = true;
+                throw new InvalidOperationException("stage15-boundary-process-fault");
+            }
+            return;
+        }
+        if (_probeRole == 3)
+        {
+            _probeProcessCount++;
+            Vector2 pos = GetPosition();
+            pos.X += 10f;
+            SetPosition(pos);
+            return;
+        }
         if (!_reportedNotification || _processPending || delta < 0)
             throw new InvalidOperationException("CollectibleNode expected one _Process per frame after READY notification.");
         _processPending = true;
@@ -77,6 +128,19 @@ internal sealed class CollectibleNode : Node2DScript
     {
         if (Stage0Exports.ScriptBenchmarkEnabled)
         {
+            return;
+        }
+        if (_probeRole == 1 || _probeRole == 3)
+        {
+            return;
+        }
+        if (_probeRole == 2)
+        {
+            if (what == 17 && _faultProcessThrown && !_faultNotifyThrown)
+            {
+                _faultNotifyThrown = true;
+                throw new InvalidOperationException("stage15-boundary-notify-fault");
+            }
             return;
         }
         const int NotificationReady = 13, NotificationProcess = 17;

@@ -143,6 +143,19 @@ internal sealed class HudPanelNode : ControlScript
         }
     }
 
+    internal bool VerifyParentPositionY(float expectedY, out float observedY)
+    {
+        Node? parent = GetParent();
+        if (parent == null || !parent.Handle.IsValid)
+        {
+            observedY = float.NaN;
+            return false;
+        }
+        Vector2 parentPos = GodotNative.Node2DGetPosition(parent.Handle.Instance);
+        observedY = parentPos.Y;
+        return MathF.Abs(parentPos.Y - expectedY) < 0.01f;
+    }
+
     public override void _Notification(int what)
     {
         const int NotificationReady = 13, NotificationProcess = 17;

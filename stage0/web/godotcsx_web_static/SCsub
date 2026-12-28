@@ -58,9 +58,13 @@ env_module.add_source_files(env.modules_sources, "register_types.cpp")
 env_module.add_source_files(env.modules_sources, "GodotCSXScript.cpp")
 env.Depends(env_module.Object("GodotCSXScript.cpp"), os.path.join(generated_root, "script_exports.generated.h"))
 env_module.add_source_files(env.modules_sources, os.environ.get("GODOTCSX_MONO_HOST_CPP", "MonoWasmHost.cpp"))
+mono_obj_dir = os.path.join(os.environ.get("GODOTCSX_MONO_RESPONSE_DIR", generated_root), "mono-glue-obj")
+os.makedirs(mono_obj_dir, exist_ok=True)
+obj_suffix = env_module.subst("$OBJSUFFIX")
 for source in ["runtime.c", "corebindings.c", "driver.c", "pinvoke.c"]:
     source_path = os.path.join(runtime_root, "src", source)
-    objects = env_module.Object(source_path)
+    target_obj = os.path.join(mono_obj_dir, os.path.splitext(source)[0] + obj_suffix)
+    objects = env_module.Object(target=target_obj, source=source_path)
     env.Depends(objects, env.Glob(os.path.join(generated_root, "*.h")) + env.Glob(os.path.join(generated_root, "*.c")))
     env.modules_sources += objects
 

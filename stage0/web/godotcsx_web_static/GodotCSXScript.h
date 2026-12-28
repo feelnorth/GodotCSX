@@ -33,6 +33,8 @@ public:
     static int set_call_count;
     static int get_call_count;
     static int call_call_count;
+    static int call_error_count;
+    static int set_error_count;
     static int notification_call_count;
     static int free_call_count;
 

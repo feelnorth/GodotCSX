@@ -1,4 +1,5 @@
 using System;
+using System.Threading.Tasks;
 using Godot;
 
 namespace GodotCSX.Stage0;
@@ -17,7 +18,15 @@ internal sealed class MyCSharpNode : ScriptInstance
     private int _collectibleSignalCount;
     private bool _waitingForSubsceneFree;
     private bool _reportedSubsceneFree;
+    private bool _startedStage15Suite;
     private int _frameCount;
+    private int _asyncResumeCount;
+    private long _asyncStartFrame;
+    private long _asyncResumeFrame;
+    private string _asyncResumeContext = string.Empty;
+    private Vector2 _asyncBeforePos;
+    private Vector2 _asyncPreWritePos;
+    private Vector2 _asyncAfterPos;
     private readonly int[] _activeTouchIds = new int[16];
     private readonly double[] _activeTouchLastX = new double[16];
     private readonly double[] _activeTouchLastY = new double[16];
@@ -236,6 +245,12 @@ internal sealed class MyCSharpNode : ScriptInstance
             Console.WriteLine("GODOTCSX_CHECK_SUBSCENE_QUEUE_FREE=PASS");
         }
 
+        if (_reportedSubsceneFree && !_startedStage15Suite && !Stage0Exports.FaultInjectionEnabled)
+        {
+            _startedStage15Suite = true;
+            Stage0Exports.StartNormalStage15Suite(this);
+        }
+
         if (_focusInCount > 0)
         {
             _postResumeFrames++;
@@ -245,6 +260,55 @@ internal sealed class MyCSharpNode : ScriptInstance
                     $"GODOTCSX_CSHARP_POST_RESUME_FRAME script=MyCSharpNode instance={_instanceId} cycle={_focusInCount} frame={_frameCount} post_resume_frames={_postResumeFrames} active_touches={_activeTouchCount} starts={_touchStartCount} node_pos={position.X:F1},{position.Y:F1}");
             }
         }
+    }
+
+    internal int NodeFrameCount => _frameCount;
+    internal int AsyncResumeCount => _asyncResumeCount;
+    internal long AsyncStartFrame => _asyncStartFrame;
+    internal long AsyncResumeFrame => _asyncResumeFrame;
+    internal string AsyncResumeContext => _asyncResumeContext;
+    internal Vector2 AsyncBeforePos => _asyncBeforePos;
+    internal Vector2 AsyncPreWritePos => _asyncPreWritePos;
+    internal Vector2 AsyncAfterPos => _asyncAfterPos;
+
+    internal Vector2 ReadPosition() => GetPosition();
+    internal void WritePosition(Vector2 pos) => SetPosition(pos);
+
+    internal Node SpawnManagedCollectible(string nodeName)
+    {
+        PackedScene? itemScene = PackedScene.Load("res://scenes/collectible_item.tscn");
+        if (itemScene == null)
+            throw new InvalidOperationException("Failed to load res://scenes/collectible_item.tscn for STAGE1-015 probe.");
+        Node itemNode = itemScene.Instantiate();
+        itemScene.Dispose();
+        itemNode.SetName(nodeName);
+        AddChild(itemNode);
+        return itemNode;
+    }
+
+    internal void ThrowSyncScriptException(string marker)
+    {
+        throw new InvalidOperationException(marker);
+    }
+
+    internal async Task<Vector2> RunCrossFramePositionShiftAsync(float deltaY, int waitFrames)
+    {
+        NodeLifetimeToken token = CaptureLifetime();
+        _asyncStartFrame = MainLoopScheduler.CurrentFrame;
+        _asyncBeforePos = GetPosition();
+        long resumedAt = await WaitFramesAsync(waitFrames, DestroyCancellationToken);
+        _asyncResumeCount++;
+        _asyncResumeFrame = resumedAt;
+        _asyncResumeContext = MainLoopScheduler.CurrentDispatchContext;
+        if (!Stage0Exports.IsLifetimeLive(token) || !IsAliveFor(token))
+            throw new ObjectDisposedException(nameof(MyCSharpNode));
+        Vector2 current = GetPosition();
+        _asyncPreWritePos = current;
+        Vector2 updated = new() { X = current.X, Y = current.Y + deltaY };
+        SetPosition(updated);
+        Vector2 verified = GetPosition();
+        _asyncAfterPos = verified;
+        return verified;
     }
 
     public override void _Notification(int what)

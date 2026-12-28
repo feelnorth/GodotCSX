@@ -62,6 +62,62 @@ static int32_t godotcsx_native_host_audio_command(int32_t p_action, int32_t p_so
 #endif
 }
 
+struct Stage15HostVerifyState {
+    bool normal_verified = false;
+    double normal_observed_y = 0.0;
+    double normal_expected_y = 0.0;
+    bool handle_reuse_verified = false;
+    double reuse_observed_x = 0.0;
+    double reuse_observed_y = 0.0;
+    double reuse_expected_x = 0.0;
+    double reuse_expected_y = 0.0;
+};
+
+static Stage15HostVerifyState g_stage15_host_verify = {};
+
+static int32_t godotcsx_native_stage15_verify(int32_t p_event_code, void *p_target_owner, float p_expected_x, float p_expected_y) {
+    if (p_event_code == 1) {
+        Node2D *node = p_target_owner ? Object::cast_to<Node2D>(static_cast<Object *>(p_target_owner)) : nullptr;
+        if (!node) return 0;
+        const Vector2 pos = node->get_position();
+        const bool ok = std::fabs(double(pos.y) - double(p_expected_y)) < 0.01;
+        g_stage15_host_verify.normal_verified = ok;
+        g_stage15_host_verify.normal_observed_y = pos.y;
+        g_stage15_host_verify.normal_expected_y = p_expected_y;
+        return ok ? 1 : 0;
+    }
+    if (p_event_code == 2) {
+        Node2D *node = p_target_owner ? Object::cast_to<Node2D>(static_cast<Object *>(p_target_owner)) : nullptr;
+        if (!node) return 0;
+        const Vector2 pos = node->get_position();
+        const bool ok = std::fabs(double(pos.x) - double(p_expected_x)) < 0.01 &&
+                std::fabs(double(pos.y) - double(p_expected_y)) < 0.01;
+        g_stage15_host_verify.handle_reuse_verified = ok;
+        g_stage15_host_verify.reuse_observed_x = pos.x;
+        g_stage15_host_verify.reuse_observed_y = pos.y;
+        g_stage15_host_verify.reuse_expected_x = p_expected_x;
+        g_stage15_host_verify.reuse_expected_y = p_expected_y;
+        return ok ? 1 : 0;
+    }
+    if (p_event_code == 3) {
+        Dictionary out;
+        out["normal_verified"] = g_stage15_host_verify.normal_verified;
+        out["normal_observed_y"] = g_stage15_host_verify.normal_observed_y;
+        out["normal_expected_y"] = g_stage15_host_verify.normal_expected_y;
+        out["handle_reuse_verified"] = g_stage15_host_verify.handle_reuse_verified;
+        out["reuse_observed_x"] = g_stage15_host_verify.reuse_observed_x;
+        out["reuse_observed_y"] = g_stage15_host_verify.reuse_observed_y;
+        out["reuse_expected_x"] = g_stage15_host_verify.reuse_expected_x;
+        out["reuse_expected_y"] = g_stage15_host_verify.reuse_expected_y;
+        out["native_script_creates"] = GodotCSXScript::create_call_count;
+        out["native_script_frees"] = GodotCSXScript::free_call_count;
+        out["native_live_scripts"] = GodotCSXScript::create_call_count - GodotCSXScript::free_call_count;
+        print_line(String("GODOTCSX_HOST_ASYNC_VERIFY=") + JSON::stringify(out));
+        return (g_stage15_host_verify.normal_verified && g_stage15_host_verify.handle_reuse_verified) ? 1 : 0;
+    }
+    return 0;
+}
+
 uint64_t MonoWasmHost::peak_heap_bytes = 0;
 
 static int godotcsx_aot_registered_count = 0;
@@ -433,8 +489,9 @@ bool MonoWasmHost::boot() {
         print_line("GODOTCSX_MONO_BOOT=FAIL_ENTRY_FACTORY");
         return false;
     }
-    void *entry_points[14] = {};
+    void *entry_points[19] = {};
     entry_points[13] = reinterpret_cast<void *>(&godotcsx_native_host_audio_command);
+    entry_points[18] = reinterpret_cast<void *>(&godotcsx_native_stage15_verify);
     void *table_pointer = entry_points;
     void *entry_arguments[] = { &table_pointer };
     MonoObject *entry_exception = nullptr;
@@ -443,7 +500,8 @@ bool MonoWasmHost::boot() {
         print_line("GODOTCSX_MONO_BOOT=FAIL_ENTRY_FACTORY_EXCEPTION");
         return false;
     }
-    for (int i = 0; i < 13; i++) {
+    for (int i = 0; i < 18; i++) {
+        if (i == 13) continue;
         if (!entry_points[i]) {
             print_line("GODOTCSX_MONO_BOOT=FAIL_UNMANAGED_ENTRY");
             return false;
@@ -455,6 +513,11 @@ bool MonoWasmHost::boot() {
     managed_timer_timeout = reinterpret_cast<TimerTimeoutCallback>(entry_points[3]);
     managed_eh_benchmark = reinterpret_cast<TimerTimeoutCallback>(entry_points[5]);
     managed_on_touch = reinterpret_cast<ScreenTouchCallback>(entry_points[12]);
+    managed_pump_main_loop = reinterpret_cast<PumpMainLoopCallback>(entry_points[14]);
+    managed_get_allocated_bytes = reinterpret_cast<GetAllocatedBytesCallback>(entry_points[15]);
+    managed_run_allocation_calibration = reinterpret_cast<TimerTimeoutCallback>(entry_points[16]);
+    managed_fault_control = reinterpret_cast<FaultControlCallback>(entry_points[17]);
+    g_stage15_host_verify = {};
     GodotCSXScript::configure(
             reinterpret_cast<GodotCSXScript::ManagedCreate>(entry_points[6]),
             reinterpret_cast<GodotCSXScript::ManagedSet>(entry_points[7]),
@@ -519,17 +582,20 @@ bool MonoWasmHost::boot() {
     const bool first_frame_only = arguments.find("--stage0-first-frame-only") != nullptr;
     const bool benchmark_exceptions = arguments.find("--stage0-eh-benchmark") != nullptr;
     script_benchmark_enabled = arguments.find("--stage1-script-benchmark") != nullptr;
+    fault_injection_enabled = arguments.find("--stage1-fault-injection") != nullptr;
     if (benchmark_exceptions && !managed_eh_benchmark) {
         print_line("GODOTCSX_EH_BENCHMARK=FAIL_NO_ENTRY");
         return false;
     }
-    benchmark_enabled = benchmark_enabled && !first_frame_only && !script_benchmark_enabled;
+    benchmark_enabled = benchmark_enabled && !first_frame_only && !script_benchmark_enabled && !fault_injection_enabled;
+    script_benchmark_enabled = script_benchmark_enabled && !fault_injection_enabled;
     mono_wasm_setenv("GODOTCSX_STAGE0_BENCHMARK", benchmark_enabled ? "1" : "0");
     mono_wasm_setenv("GODOTCSX_STAGE1_SCRIPT_BENCHMARK", script_benchmark_enabled ? "1" : "0");
+    mono_wasm_setenv("GODOTCSX_STAGE1_FAULT_INJECTION", fault_injection_enabled ? "1" : "0");
     peak_heap_bytes = emscripten_get_heap_size();
     print_line(String("GODOTCSX_MEMORY_BENCHMARK=") + itos(emscripten_get_heap_size()));
     managed_initialize(&native_api);
-    if (!script_benchmark_enabled) {
+    if (!script_benchmark_enabled && !fault_injection_enabled) {
 #ifndef GODOTCSX_AOT_STRIP
         PackedByteArray patch_bytes = FileAccess::get_file_as_bytes("res://hot-reload/patch.dll");
         if (patch_bytes.is_empty()) {
@@ -542,7 +608,7 @@ bool MonoWasmHost::boot() {
 #endif
     }
     exception_benchmark_enabled = benchmark_exceptions;
-    const int player_count = benchmark_enabled ? 1000 : ((first_frame_only || script_benchmark_enabled) ? 0 : 1);
+    const int player_count = benchmark_enabled ? 1000 : ((first_frame_only || script_benchmark_enabled || fault_injection_enabled) ? 0 : 1);
     for (int index = 0; index < player_count; index++) {
         Node2D *player = memnew(Node2D);
         player->set_name(String("Player") + itos(index));
@@ -595,10 +661,76 @@ bool MonoWasmHost::boot() {
         script_benchmark_frame = 0;
         script_benchmark_calls_start = GodotCSXScript::call_call_count;
         script_benchmark_notifs_start = GodotCSXScript::notification_call_count;
+        script_benchmark_tree_ms.clear();
+        script_benchmark_delta_ms.clear();
+        script_benchmark_alloc_bytes.clear();
+        script_benchmark_raw_alloc_bytes.clear();
+        script_benchmark_raw_tree_usec.clear();
+        script_benchmark_raw_delta_ms.clear();
+        script_benchmark_raw_heap_bytes.clear();
+        script_benchmark_raw_frame_calls.clear();
+        script_benchmark_raw_frame_notifs.clear();
+        script_benchmark_tree_ms.resize(0);
+        script_benchmark_delta_ms.resize(0);
         peak_heap_bytes = MAX(peak_heap_bytes, emscripten_get_heap_size());
     }
 
-    if (!benchmark_enabled && !first_frame_only && !benchmark_exceptions && !script_benchmark_enabled) {
+    if (fault_injection_enabled) {
+        Ref<PackedScene> item_scene = ResourceLoader::load("res://scenes/collectible_item.tscn", "PackedScene");
+        if (item_scene.is_null()) {
+            print_line("GODOTCSX_FAULT_INJECTION=FAIL_LOAD_SCENE");
+            return false;
+        }
+        fault_injection_container = memnew(Node);
+        fault_injection_container->set_name("FaultInjectionContainer");
+        add_child(fault_injection_container);
+
+        fault_creates_before = GodotCSXScript::create_call_count;
+        fault_frees_before = GodotCSXScript::free_call_count;
+        fault_call_errors_before = GodotCSXScript::call_error_count;
+        fault_set_errors_before = GodotCSXScript::set_error_count;
+        fault_injection_frame = 0;
+        fault_set_rejected = false;
+        fault_callable_triggered = false;
+        fault_queue_free_requested = false;
+        fault_healthy_x_at_fault = 0.0f;
+        fault_healthy_post_frames = 0;
+
+        managed_fault_control(2); // FaultProbeNode
+        Node *bad_node = item_scene->instantiate();
+        fault_probe_node = Object::cast_to<Node2D>(bad_node);
+        if (!fault_probe_node || !fault_probe_node->get_script_instance()) {
+            if (bad_node) memdelete(bad_node);
+            print_line("GODOTCSX_FAULT_INJECTION=FAIL_CREATE_BAD");
+            return false;
+        }
+        fault_probe_node->set_name("FaultProbeNode");
+        fault_injection_container->add_child(fault_probe_node);
+
+        // Immediately trigger CallableCall boundary fault while LastCreatedProbeCollectible is FaultProbeNode.
+        fault_callable_triggered = (managed_fault_control(11) == 1);
+
+        // Arm SetScriptProperty boundary fault and invoke real Godot Object::set across boundary.
+        managed_fault_control(10);
+        bool set_ok = true;
+        fault_probe_node->set("BonusPoints", Variant(int64_t(777)), &set_ok);
+        fault_set_rejected = !set_ok;
+
+        managed_fault_control(3); // HealthySurvivorNode
+        Node *good_node = item_scene->instantiate();
+        fault_healthy_node = Object::cast_to<Node2D>(good_node);
+        managed_fault_control(0);
+        if (!fault_healthy_node || !fault_healthy_node->get_script_instance()) {
+            if (good_node) memdelete(good_node);
+            print_line("GODOTCSX_FAULT_INJECTION=FAIL_CREATE_HEALTHY");
+            return false;
+        }
+        fault_healthy_node->set_name("HealthySurvivorNode");
+        fault_healthy_node->set_position(Vector2(10.0f, 20.0f));
+        fault_injection_container->add_child(fault_healthy_node);
+    }
+
+    if (!benchmark_enabled && !first_frame_only && !benchmark_exceptions && !script_benchmark_enabled && !fault_injection_enabled) {
         Ref<PackedScene> scene = ResourceLoader::load("res://editor_scene.tscn", "PackedScene");
         Node *scripted_player = scene.is_valid() ? scene->instantiate() : nullptr;
         if (!scripted_player || !scripted_player->is_class("Node2D")) {
@@ -942,7 +1074,7 @@ bool MonoWasmHost::boot() {
     main_invoked = true;
     set_process(true);
 
-    if (!script_benchmark_enabled) {
+    if (!script_benchmark_enabled && !fault_injection_enabled) {
         timer = memnew(Timer);
         timer->set_name("Stage0Timer");
         timer->set_one_shot(true);
@@ -971,6 +1103,72 @@ void MonoWasmHost::pump() {
     const uint64_t current_heap_bytes = emscripten_get_heap_size();
     peak_heap_bytes = MAX(peak_heap_bytes, current_heap_bytes);
     if (!booted) return;
+    main_loop_frame++;
+    if (!allocation_calibration_triggered && !fault_injection_enabled && main_loop_frame == 1 && managed_run_allocation_calibration) {
+        allocation_calibration_triggered = true;
+        managed_run_allocation_calibration();
+    }
+    if (managed_pump_main_loop) {
+        managed_pump_main_loop(main_loop_frame);
+    }
+    if (fault_injection_enabled) {
+        fault_injection_frame++;
+        if (fault_injection_frame == 2 && fault_healthy_node) {
+            fault_healthy_x_at_fault = fault_healthy_node->get_position().x;
+        } else if (fault_injection_frame >= 3 && fault_injection_frame <= 7 && fault_healthy_node) {
+            fault_healthy_post_frames++;
+        } else if (fault_injection_frame == 8 && !fault_queue_free_requested) {
+            fault_queue_free_requested = true;
+            const float healthy_final_x = fault_healthy_node ? fault_healthy_node->get_position().x : 0.0f;
+            if (fault_probe_node) {
+                fault_probe_node->queue_free();
+                fault_probe_node = nullptr;
+            }
+            if (fault_healthy_node) {
+                fault_healthy_node->queue_free();
+                fault_healthy_node = nullptr;
+            }
+            // Store final healthy X before deletion in fault_healthy_x_at_fault delta check below.
+            fault_healthy_x_at_fault = healthy_final_x - fault_healthy_x_at_fault;
+        } else if (fault_queue_free_requested) {
+            const int created = GodotCSXScript::create_call_count - fault_creates_before;
+            const int freed = GodotCSXScript::free_call_count - fault_frees_before;
+            const int active_instances = managed_fault_control ? managed_fault_control(12) : -1;
+            const int active_gch = managed_fault_control ? managed_fault_control(13) : -1;
+            const int boundary_faults = managed_fault_control ? managed_fault_control(14) : -1;
+            const int unobserved = managed_fault_control ? managed_fault_control(15) : -1;
+            const int static_probe_ref_active = managed_fault_control ? managed_fault_control(16) : -1;
+            if ((freed >= created && active_instances == 0 && active_gch == 0) || fault_injection_frame >= 25) {
+                const int native_call_errors = GodotCSXScript::call_error_count - fault_call_errors_before;
+                const int native_set_errors = GodotCSXScript::set_error_count - fault_set_errors_before;
+                Dictionary res;
+                res["expected_fault_count"] = 4;
+                res["observed_boundary_faults"] = boundary_faults;
+                res["native_call_error_count"] = native_call_errors;
+                res["native_set_error_count"] = native_set_errors;
+                res["set_property_returned_false"] = fault_set_rejected;
+                res["callable_fault_triggered"] = fault_callable_triggered;
+                res["healthy_post_fault_frames"] = fault_healthy_post_frames;
+                res["healthy_delta_x"] = double(fault_healthy_x_at_fault);
+                res["created_instances"] = created;
+                res["freed_instances"] = freed;
+                res["active_instances_after"] = active_instances;
+                res["active_gchandles_after"] = active_gch;
+                res["static_probe_ref_cleared"] = (static_probe_ref_active == 0);
+                res["unobserved_task_exceptions"] = unobserved;
+                print_line(String("GODOTCSX_FAULT_INJECTION_RESULT=") + JSON::stringify(res));
+                const bool ok = boundary_faults == 4 && native_call_errors == 1 && native_set_errors == 1 &&
+                        fault_set_rejected && fault_callable_triggered &&
+                        fault_healthy_post_frames >= 5 && fault_healthy_x_at_fault >= 40.0f &&
+                        created == 2 && freed == 2 && active_instances == 0 && active_gch == 0 &&
+                        static_probe_ref_active == 0 && unobserved == 0;
+                print_line(ok ? "GODOTCSX_CHECK_FAULT_INJECTION=PASS" : "GODOTCSX_CHECK_FAULT_INJECTION=FAIL");
+                fault_injection_enabled = false;
+                set_process(false);
+                return;
+            }
+        }
+    }
     memory_sample_frame++;
     if (memory_sample_frame % 30 == 0) {
         print_line(String("GODOTCSX_MEMORY_SAMPLE=") + itos(current_heap_bytes));
@@ -1018,12 +1216,17 @@ void MonoWasmHost::on_script_benchmark_frame_begin() {
     if (!script_benchmark_enabled) return;
     script_benchmark_frame_calls_before = GodotCSXScript::call_call_count;
     script_benchmark_frame_notifs_before = GodotCSXScript::notification_call_count;
+    script_benchmark_frame_alloc_before = managed_get_allocated_bytes ? managed_get_allocated_bytes() : -1;
     script_benchmark_frame_start_usec = OS::get_singleton()->get_ticks_usec();
 }
 
 void MonoWasmHost::on_script_benchmark_frame_end(double p_delta) {
     if (!script_benchmark_enabled) return;
     const uint64_t elapsed_usec = OS::get_singleton()->get_ticks_usec() - script_benchmark_frame_start_usec;
+    const int64_t alloc_after = managed_get_allocated_bytes ? managed_get_allocated_bytes() : -1;
+    const int64_t frame_alloc_bytes = (alloc_after >= 0 && script_benchmark_frame_alloc_before >= 0)
+            ? (alloc_after - script_benchmark_frame_alloc_before)
+            : -1;
     const int frame_calls = GodotCSXScript::call_call_count - script_benchmark_frame_calls_before;
     const int frame_notifs = GodotCSXScript::notification_call_count - script_benchmark_frame_notifs_before;
     if (frame_calls != 1000 || frame_notifs < 1000) {
@@ -1038,21 +1241,19 @@ void MonoWasmHost::on_script_benchmark_frame_end(double p_delta) {
     peak_heap_bytes = MAX(peak_heap_bytes, current_heap_bytes);
     script_benchmark_frame++;
 
+    // Keep sampled frame loop completely free of Dictionary/JSON formatting overhead: store raw scalars only.
     if (script_benchmark_frame > 60 && script_benchmark_frame <= 240) {
         const double tree_ms = double(elapsed_usec) / 1000.0;
         const double delta_ms = p_delta * 1000.0;
         script_benchmark_tree_ms.push_back(tree_ms);
         script_benchmark_delta_ms.push_back(delta_ms);
-
-        Dictionary sample;
-        sample["frame"] = script_benchmark_frame - 60;
-        sample["script_tree_usec"] = (double)elapsed_usec;
-        sample["script_tree_ms"] = tree_ms;
-        sample["frame_delta_ms"] = delta_ms;
-        sample["wasm_heap_bytes"] = (double)current_heap_bytes;
-        sample["frame_script_calls"] = frame_calls;
-        sample["frame_script_notifications"] = frame_notifs;
-        script_benchmark_samples.push_back(sample);
+        script_benchmark_alloc_bytes.push_back(double(frame_alloc_bytes));
+        script_benchmark_raw_alloc_bytes.push_back(frame_alloc_bytes);
+        script_benchmark_raw_tree_usec.push_back(double(elapsed_usec));
+        script_benchmark_raw_delta_ms.push_back(delta_ms);
+        script_benchmark_raw_heap_bytes.push_back(double(current_heap_bytes));
+        script_benchmark_raw_frame_calls.push_back(frame_calls);
+        script_benchmark_raw_frame_notifs.push_back(frame_notifs);
     }
 
     if (script_benchmark_frame == 240) {
@@ -1069,15 +1270,58 @@ void MonoWasmHost::on_script_benchmark_frame_end(double p_delta) {
             script_benchmark_container = nullptr;
         }
         const int total_frees = GodotCSXScript::free_call_count - frees_before;
-        if (total_calls < 240000 || total_notifs < 240000 || total_frees != 1000) {
+        const int active_instances_after = managed_fault_control ? managed_fault_control(12) : -1;
+        const int active_gchandles_after = managed_fault_control ? managed_fault_control(13) : -1;
+        if (total_calls < 240000 || total_notifs < 240000 || total_frees != 1000 ||
+                active_instances_after != 0 || active_gchandles_after != 0) {
             print_line(String("GODOTCSX_SCRIPT_BENCHMARK=FAIL_TOTALS calls=") + itos(total_calls) +
-                    " notifs=" + itos(total_notifs) + " frees=" + itos(total_frees));
+                    " notifs=" + itos(total_notifs) + " frees=" + itos(total_frees) +
+                    " active=" + itos(active_instances_after) + " gch=" + itos(active_gchandles_after));
             return;
         }
+
+        // Build per-frame Dictionary samples and summaries strictly AFTER all 180 sampled frames complete.
+        script_benchmark_samples.clear();
+        int64_t total_alloc_bytes = 0;
+        int non_zero_alloc_frames = 0;
+        int negative_alloc_frames = 0;
+        Vector<double> alloc_mb_series;
+        for (int i = 0; i < script_benchmark_raw_alloc_bytes.size(); i++) {
+            const int64_t ab = script_benchmark_raw_alloc_bytes[i];
+            const double amb = double(ab) / 1048576.0;
+            if (ab < 0) negative_alloc_frames++;
+            else total_alloc_bytes += ab;
+            if (ab > 0) non_zero_alloc_frames++;
+            alloc_mb_series.push_back(amb);
+
+            Dictionary sample;
+            sample["frame"] = i + 1;
+            sample["script_tree_usec"] = script_benchmark_raw_tree_usec[i];
+            sample["script_tree_ms"] = script_benchmark_tree_ms[i];
+            sample["frame_delta_ms"] = script_benchmark_raw_delta_ms[i];
+            sample["wasm_heap_bytes"] = script_benchmark_raw_heap_bytes[i];
+            sample["frame_script_calls"] = script_benchmark_raw_frame_calls[i];
+            sample["frame_script_notifications"] = script_benchmark_raw_frame_notifs[i];
+            sample["managed_allocated_bytes"] = (double)ab;
+            sample["managed_allocated_mb"] = amb;
+            script_benchmark_samples.push_back(sample);
+        }
+
+        Dictionary alloc_bytes_summary = summarize_benchmark_series(script_benchmark_alloc_bytes);
+        alloc_bytes_summary["total"] = (double)total_alloc_bytes;
+        alloc_bytes_summary["non_zero_frames"] = non_zero_alloc_frames;
+        alloc_bytes_summary["negative_frames"] = negative_alloc_frames;
+
+        Dictionary alloc_mb_summary = summarize_benchmark_series(alloc_mb_series);
+        alloc_mb_summary["total"] = double(total_alloc_bytes) / 1048576.0;
+        alloc_mb_summary["non_zero_frames"] = non_zero_alloc_frames;
+        alloc_mb_summary["negative_frames"] = negative_alloc_frames;
 
         Dictionary summary;
         summary["script_tree_ms"] = summarize_benchmark_series(script_benchmark_tree_ms);
         summary["frame_delta_ms"] = summarize_benchmark_series(script_benchmark_delta_ms);
+        summary["managed_allocated_bytes"] = alloc_bytes_summary;
+        summary["managed_allocated_mb"] = alloc_mb_summary;
 
         Dictionary result;
         result["node_count"] = 1000;
@@ -1086,6 +1330,8 @@ void MonoWasmHost::on_script_benchmark_frame_end(double p_delta) {
         result["total_script_calls"] = total_calls;
         result["total_script_notifications"] = total_notifs;
         result["total_script_frees"] = total_frees;
+        result["active_script_instances_after"] = active_instances_after;
+        result["active_gchandles_after"] = active_gchandles_after;
         result["peak_wasm_heap_bytes"] = (double)peak_heap_bytes;
         result["peak_wasm_heap_mb"] = double(peak_heap_bytes) / 1048576.0;
         result["summary"] = summary;

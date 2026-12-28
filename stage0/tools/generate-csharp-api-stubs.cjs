@@ -186,7 +186,7 @@ function wrapperSource(className, name, baseName) {
   return [
     `    public class ${name}${baseName ? ` : ${baseName}` : ''}`,
     '    {',
-    ...(!baseName ? ['        internal NodeHandle Handle;', ''] : []),
+    ...(!baseName ? ['        internal NodeHandle Handle;', '        internal void InvalidateHandle() => Handle = default;', ''] : []),
     `        public ${name}(NodeHandle handle)${baseName ? ' : base(handle)' : ''}`,
     '        {',
     ...(!baseName ? ['            Handle = handle;'] : []),
@@ -414,6 +414,7 @@ ${enumSource('Error', error?.values)}
         private static nint _resourceLoaderInstance;
         private static nint _classDBInstance;
         private static nint _callableToken;
+        internal static Action<string, Exception>? BoundaryFaultReporter;
         public static bool IsAot { get; private set; }
 
 ${delegateDeclarations}
@@ -567,7 +568,14 @@ ${delegateInitializers}
             }
             catch (Exception exception)
             {
-                Console.Error.WriteLine($"GODOTCSX_CALLABLE=FAIL {exception}");
+                if (BoundaryFaultReporter != null)
+                {
+                    BoundaryFaultReporter("callable", exception);
+                }
+                else
+                {
+                    Console.Error.WriteLine($"GODOTCSX_CALLABLE=FAIL {exception}");
+                }
                 if (error != null) error->Error = 2;
                 _variantNewNil(result);
             }

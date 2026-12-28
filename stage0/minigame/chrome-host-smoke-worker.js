@@ -59,6 +59,8 @@ addEventListener('unhandledrejection', event => {
 
 onmessage = async ({ data }) => {
   const aotStrip = Boolean(data.aotStrip);
+  const faultInjection = Boolean(data.faultInjection);
+  const requireStage1015 = Boolean(data.requireStage1015) && !faultInjection;
   const route = String(data.route || (aotStrip ? 'net10-aot-strip-eh-js' : 'net10-aot-eh-js'));
   const timeoutMs = Math.max(5000, Number(data.timeoutMs || 60000));
   const requestedHostProfile = ['auto', 'legacy-009', 'stage1-010', 'stage1-011'].includes(data.hostProfile) ? data.hostProfile : 'auto';
@@ -66,6 +68,8 @@ onmessage = async ({ data }) => {
 
   report.route = route;
   report.aotStrip = aotStrip;
+  report.faultInjection = faultInjection;
+  report.requireStage1015 = requireStage1015;
   report.runtimeVariant = runtimeVariant;
   report.timeoutMs = timeoutMs;
   report.requestedHostProfile = requestedHostProfile;
@@ -314,7 +318,34 @@ onmessage = async ({ data }) => {
     ...(runtimeVariant === 'AOT' ? ['GODOTCSX_CHECK_AOT_SCENE=PASS', 'GODOTCSX_AOT_MODULE_REGISTERED='] : []),
   ];
 
-  const allStage1WaitMarkers = [...requiredStage1Markers, ...supplementalStage1Markers];
+  const stage1015WaitMarkers = requireStage1015 ? [
+    'GODOTCSX_ALLOCATION_CALIBRATION=',
+    'GODOTCSX_ASYNC_LIFETIME_RESULT=',
+    'GODOTCSX_EXCEPTION_SEMANTICS_RESULT=',
+    'GODOTCSX_HOST_ASYNC_VERIFY=',
+    'GODOTCSX_CHECK_ASYNC_CROSS_FRAME=PASS',
+    'GODOTCSX_CHECK_ASYNC_CANCEL=PASS',
+    'GODOTCSX_CHECK_ASYNC_DESTROY_FREE=PASS',
+    'GODOTCSX_CHECK_ASYNC_HANDLE_REUSE=PASS',
+    'GODOTCSX_CHECK_EXCEPTION_SEMANTICS=PASS',
+    'GODOTCSX_STAGE1_015_SUITE=PASS',
+  ] : [];
+
+  const allStage1WaitMarkers = faultInjection
+    ? [
+        'GODOTCSX_SUBPACKAGE_GODOT=PASS',
+        'GODOTCSX_SUBPACKAGE_ASSETS=PASS',
+        'GODOTCSX_MINIGAME_WASM=PASS',
+        'GODOTCSX_MINIGAME_PCK=PASS',
+        'GODOTCSX_ENGINE=PASS',
+        'GODOTCSX_GODOT_BINDINGS=PASS',
+        'GODOTCSX_FIRST_FRAME=PASS',
+        'GODOTCSX_GODOT_HOST_BOOT=PASS',
+        'GODOTCSX_AOT_REGISTERED_COUNT=',
+        'GODOTCSX_FAULT_INJECTION_RESULT=',
+        'GODOTCSX_CHECK_FAULT_INJECTION=PASS',
+      ]
+    : [...requiredStage1Markers, ...supplementalStage1Markers, ...stage1015WaitMarkers];
 
   const getMessages = () => report.events.flatMap(event => event.values || []).map(String);
   const hasMarker = marker => getMessages().some(value => value.includes(marker));
@@ -345,6 +376,9 @@ onmessage = async ({ data }) => {
         }
       }
     }
+    if (faultInjection) {
+      host.arguments = ['--stage1-fault-injection'];
+    }
     await host.boot();
     report.checks.engineStarted = Boolean(host.module);
     report.checks.subpackageGodot = hasMarker('GODOTCSX_SUBPACKAGE_GODOT=PASS');
@@ -356,6 +390,29 @@ onmessage = async ({ data }) => {
     const random = new Uint8Array(256);
     globalThis.crypto.getRandomValues(random);
     report.checks.randomValuesFromPlatform = random.some(value => value !== 0);
+
+    if (faultInjection) {
+      const waitStarted = performance.now();
+      const deadline = waitStarted + timeoutMs;
+      while (performance.now() < deadline) {
+        if (allStage1WaitMarkers.every(marker => hasMarker(marker)) || report.fatalEvents.length > 0) {
+          break;
+        }
+        await new Promise(resolve => setTimeout(resolve, 50));
+      }
+      const msgs = getMessages();
+      report.checks.faultInjectionMarkers = allStage1WaitMarkers.every(marker => msgs.some(v => v.includes(marker)));
+      report.checks.noFatalEvents = report.fatalEvents.length === 0;
+      const wasmMemoryValues = msgs
+        .filter(value => value.includes('GODOTCSX_MEMORY_SAMPLE=') || value.includes('GODOTCSX_MEMORY_BASELINE=') || value.includes('GODOTCSX_MEMORY_BENCHMARK='))
+        .map(value => Number(value.slice(value.indexOf('=') + 1)))
+        .filter(value => Number.isFinite(value) && value > 0);
+      report.peakWasmMemoryBytes = wasmMemoryValues.length ? Math.max(...wasmMemoryValues) : 0;
+      report.peakWasmMemoryMB = toMB(report.peakWasmMemoryBytes);
+      report.recordedAt = new Date().toISOString();
+      postMessage({ type: 'stage0-record', record: report });
+      return;
+    }
 
     if (effectiveHostProfile !== 'stage1-010' && effectiveHostProfile !== 'stage1-011') {
       const touches = [];

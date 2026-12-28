@@ -24,6 +24,8 @@ const chromeEndpoint = readArgument('--chrome-endpoint', 'http://127.0.0.1:9223'
 const timeoutMs = Number(readArgument('--timeout-ms', '90000'));
 const hostProfile = readArgument('--host-profile', 'auto');
 const aotStrip = process.argv.includes('--aot-strip');
+const faultInjection = process.argv.includes('--fault-injection');
+const requireStage1015 = process.argv.includes('--require-stage1-015');
 
 if (!testUrl || !outputPath || !packageDirectory || !webDirectory) {
   throw new Error('Usage: node run-minigame-chrome-checks.mjs --route <name> --url <url> --output <file> --package-directory <pkg> --web-directory <web> [--output-root <dir>] [--chrome-endpoint <url>] [--aot-strip] [--timeout-ms 90000]');
@@ -120,6 +122,8 @@ try {
   navigationUrl.searchParams.set('route', route);
   navigationUrl.searchParams.set('aot-strip', aotStrip ? '1' : '0');
   navigationUrl.searchParams.set('host-profile', hostProfile);
+  if (faultInjection) navigationUrl.searchParams.set('fault-injection', '1');
+  if (requireStage1015) navigationUrl.searchParams.set('require-stage1-015', '1');
   navigationUrl.searchParams.set('timeout-ms', String(Math.max(15000, timeoutMs - 10000)));
   navigationUrl.searchParams.set('output', workerOutputName);
   navigationUrl.searchParams.set('run', `minigame-${crypto.randomUUID()}`);

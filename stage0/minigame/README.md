@@ -90,11 +90,21 @@ All commands keep archived builds (`stage1-007/` through `stage1-011/` including
 
 ### 4.1 Shortest Full Local Verification Commands
 
-STAGE1-014 checks desktop Web, the current Worker and archived Workers 009 through 013, five IDE sessions, host and scanner regressions, and the unit suite at real time and 30 days ahead. The clock shift applies only to the second Node test run.
+STAGE1-015 checks desktop Web (including Stage 1-015 cross-frame async, multi-waiter shared `MainLoopGate` safe-point dispatch — each awaiting script must call `WaitAsync(...)` independently rather than sharing one returned `Task<int>` — lifetime safety, and exception semantics), isolated desktop Web & Chrome Worker fault-injection boundary runs, 1,000-node managed allocation calibration & steady-state measurement, 4-pair alternating A/B performance comparison vs STAGE1-014, the current Worker and archived Workers 009 through 014, five IDE sessions (including Stage 1-015 DevTools evidence), 3-endpoint startup log diff vs STAGE1-014, host and scanner regressions, and the unit suite at real time and 30 days ahead. The clock shift applies only to the second Node test run.
 
 DevTools sessions wait for the closed project's `autoPort` to stop listening plus IDE quiescence before starting the next session, log `environment_timeout` vs `verification_failure` distinctly in `devtools-sessions.log`, retry **at most once** ONLY on `environment_timeout`, and NEVER retry on `verification_failure`.
 
 ```powershell
+# STAGE1-015 selects the next free rerun-NN after delivery. No preview QR.
+$delivery015 = Get-Content .generated-checks/work-orders/stage1/stage1-015/implementation-04/acceptance.json -Raw | ConvertFrom-Json
+pwsh -NoProfile -File stage0/web/editor/run-stage1-015.ps1 `
+  -ModuleProfile slim-2d-v2 `
+  -ExistingRunDir $delivery015.deliveredAcceptancePackage.buildRunDirectory `
+  -AppIdConfig "<authorized-public-project.config.json>"
+
+# STAGE1-015 shortest full verification rerun from Git Bash (UTF-8 / gb2312 safe):
+# pwsh -NoProfile -File stage0/web/editor/run-stage1-015.ps1 -ModuleProfile slim-2d-v2 -ExistingRunDir "<buildRunDirectory>" -AppIdConfig "<authorized-public-project.config.json>"
+
 # STAGE1-014 selects the next free rerun-NN after delivery. No preview QR.
 $delivery014 = Get-Content .generated-checks/work-orders/stage1/stage1-014/implementation-01/acceptance.json -Raw | ConvertFrom-Json
 pwsh -NoProfile -File stage0/web/editor/run-stage1-014.ps1 `

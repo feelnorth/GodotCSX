@@ -1987,6 +1987,20 @@ function computeProtectedStageDirs({ repoRoot = REPO_ROOT, activeWorkOrder = nul
       }
     }
   }
+  if (activeWorkOrder === 'stage1-015') {
+    protectedDirs.push(stage1013Dir);
+    protectedDirs.push(path.join(stage1Root, 'stage1-014'));
+  }
+  const stage1015Dir = path.join(stage1Root, 'stage1-015');
+  if (fs.existsSync(stage1015Dir)) {
+    for (const entry of fs.readdirSync(stage1015Dir, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      const full = path.join(stage1015Dir, entry.name);
+      if (/^(?:review|recheck|verification|release)-/i.test(entry.name) || fs.existsSync(path.join(full, 'acceptance.json'))) {
+        protectedDirs.push(full);
+      }
+    }
+  }
   return protectedDirs;
 }
 

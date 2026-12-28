@@ -19,6 +19,8 @@ int GodotCSXScript::create_call_count = 0;
 int GodotCSXScript::set_call_count = 0;
 int GodotCSXScript::get_call_count = 0;
 int GodotCSXScript::call_call_count = 0;
+int GodotCSXScript::call_error_count = 0;
+int GodotCSXScript::set_error_count = 0;
 int GodotCSXScript::notification_call_count = 0;
 int GodotCSXScript::free_call_count = 0;
 
@@ -34,6 +36,8 @@ void GodotCSXScript::configure(ManagedCreate p_create, ManagedSet p_set, Managed
     set_call_count = 0;
     get_call_count = 0;
     call_call_count = 0;
+    call_error_count = 0;
+    set_error_count = 0;
     notification_call_count = 0;
     free_call_count = 0;
 }
@@ -176,6 +180,7 @@ GDExtensionBool script_set(void *p_data, GDExtensionConstStringNamePtr p_name, G
             uint8_t ok = GodotCSXScript::managed_set(data->managed, local_index, GODOTCSX_VALUE_BOOL,
                     bool(value) ? 1 : 0, 0.0, nullptr, 0);
             if (ok) GodotCSXScript::set_call_count++;
+            else GodotCSXScript::set_error_count++;
             return ok;
         }
         if (field.type == Variant::INT) {
@@ -185,6 +190,7 @@ GDExtensionBool script_set(void *p_data, GDExtensionConstStringNamePtr p_name, G
             uint8_t ok = GodotCSXScript::managed_set(data->managed, local_index, GODOTCSX_VALUE_INT,
                     raw, 0.0, nullptr, 0);
             if (ok) GodotCSXScript::set_call_count++;
+            else GodotCSXScript::set_error_count++;
             return ok;
         }
         if (field.type == Variant::FLOAT) {
@@ -192,6 +198,7 @@ GDExtensionBool script_set(void *p_data, GDExtensionConstStringNamePtr p_name, G
             uint8_t ok = GodotCSXScript::managed_set(data->managed, local_index, GODOTCSX_VALUE_FLOAT,
                     0, double(value), nullptr, 0);
             if (ok) GodotCSXScript::set_call_count++;
+            else GodotCSXScript::set_error_count++;
             return ok;
         }
         if (field.type == Variant::STRING) {
@@ -200,6 +207,7 @@ GDExtensionBool script_set(void *p_data, GDExtensionConstStringNamePtr p_name, G
             uint8_t ok = GodotCSXScript::managed_set(data->managed, local_index, GODOTCSX_VALUE_STRING,
                     0, 0.0, text.get_data(), text.length());
             if (ok) GodotCSXScript::set_call_count++;
+            else GodotCSXScript::set_error_count++;
             return ok;
         }
         return false;
@@ -349,6 +357,8 @@ void script_call(void *p_data, GDExtensionConstStringNamePtr p_method, const GDE
     if (GodotCSXScript::managed_call(data->managed, id, argument)) {
         GodotCSXScript::call_call_count++;
         r_error->error = GDEXTENSION_CALL_OK;
+    } else {
+        GodotCSXScript::call_error_count++;
     }
 }
 

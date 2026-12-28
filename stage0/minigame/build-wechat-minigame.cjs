@@ -29,6 +29,60 @@ function isWithinDirectory(baseDir, targetDir) {
   return Boolean(relative) && !relative.startsWith('..') && !path.isAbsolute(relative);
 }
 
+function isWithinOrSame(baseDir, targetDir) {
+  const b = canonicalizePath(baseDir);
+  const t = canonicalizePath(targetDir);
+  if (b.toLowerCase() === t.toLowerCase()) return true;
+  const relative = path.relative(b, t);
+  return Boolean(relative) && !relative.startsWith('..') && !path.isAbsolute(relative);
+}
+
+function assertNotProtectedOutputPath(packageDirectory, { workspace, tempRoot, protectedDirs = null } = {}) {
+  const canonPkg = canonicalizePath(packageDirectory);
+  const canonWorkspace = canonicalizePath(workspace);
+  const canonTemp = canonicalizePath(tempRoot);
+
+  const snapshotDirs = [];
+  if (Array.isArray(protectedDirs)) {
+    for (const d of protectedDirs) snapshotDirs.push(d);
+  }
+  if (process.env.GODOTCSX_PROTECTED_DIRS_SNAPSHOT) {
+    let parsed;
+    try {
+      parsed = JSON.parse(process.env.GODOTCSX_PROTECTED_DIRS_SNAPSHOT);
+    } catch (err) {
+      throw new Error(`Invalid GODOTCSX_PROTECTED_DIRS_SNAPSHOT JSON: ${err.message}`);
+    }
+    if (!Array.isArray(parsed)) {
+      throw new Error('GODOTCSX_PROTECTED_DIRS_SNAPSHOT must be a JSON array.');
+    }
+    for (const d of parsed) snapshotDirs.push(d);
+  }
+  for (const p of snapshotDirs) {
+    if (isWithinOrSame(p, canonPkg)) {
+      throw new Error(`Refusing to package or clean inside protected directory: ${p}`);
+    }
+  }
+
+  // Defense-in-depth: never overwrite or delete inside a completed STAGE1-015 delivery/rerun directory or any subdirectory.
+  const base = isWithinDirectory(canonTemp, canonPkg) ? canonTemp : canonWorkspace;
+  for (let cur = canonPkg; cur && cur.toLowerCase() !== base.toLowerCase(); cur = path.dirname(cur)) {
+    const accPath = path.join(cur, 'acceptance.json');
+    if (fs.existsSync(accPath) && fs.lstatSync(accPath).isFile()) {
+      let wo = null;
+      try {
+        wo = JSON.parse(fs.readFileSync(accPath, 'utf8').replace(/^\uFEFF/, '')).workOrder;
+      } catch {
+        // unreadable acceptance.json under active STAGE1-015 run is still blocked below
+      }
+      if (wo === 'STAGE1-015' || process.env.GODOTCSX_ACTIVE_WORK_ORDER === 'stage1-015') {
+        throw new Error(`Refusing to package or clean inside completed delivery directory containing acceptance.json: ${cur}`);
+      }
+    }
+    const parent = path.dirname(cur);
+    if (parent === cur) break;
+  }
+}
 // A manifest identifies outputs of an earlier build. It does not grant ownership
 // of additional files subsequently placed in the same directory.
 function assertReplaceablePackage(directory) {
@@ -133,6 +187,7 @@ function buildWeChatMiniGamePackage(sourceDirArg, packageDirArg, options = {}) {
   if (!allowedLocation) {
     throw new Error('Place the generated mini-game package in a subdirectory of this repository or system temp directory.');
   }
+  assertNotProtectedOutputPath(packageDirectory, { workspace, tempRoot, protectedDirs: options.protectedDirs });
 
   let buildManifest = null;
   let buildManifestFile = null;

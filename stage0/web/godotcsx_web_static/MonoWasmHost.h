@@ -77,9 +77,13 @@ class MonoWasmHost : public Node {
     bool benchmark_enabled = false;
     bool exception_benchmark_enabled = false;
     bool script_benchmark_enabled = false;
+    bool fault_injection_enabled = false;
+    int64_t main_loop_frame = 0;
+    bool allocation_calibration_triggered = false;
     int benchmark_frame = 0;
     int script_benchmark_frame = 0;
     uint64_t script_benchmark_frame_start_usec = 0;
+    int64_t script_benchmark_frame_alloc_before = 0;
     int script_benchmark_calls_start = 0;
     int script_benchmark_notifs_start = 0;
     int script_benchmark_frame_calls_before = 0;
@@ -87,11 +91,31 @@ class MonoWasmHost : public Node {
     Node *script_benchmark_container = nullptr;
     GodotCSXBenchSentinel *script_benchmark_start_sentinel = nullptr;
     GodotCSXBenchSentinel *script_benchmark_end_sentinel = nullptr;
+    Node *fault_injection_container = nullptr;
+    Node2D *fault_probe_node = nullptr;
+    Node2D *fault_healthy_node = nullptr;
+    int fault_injection_frame = 0;
+    int fault_creates_before = 0;
+    int fault_frees_before = 0;
+    int fault_call_errors_before = 0;
+    int fault_set_errors_before = 0;
+    bool fault_set_rejected = false;
+    bool fault_callable_triggered = false;
+    bool fault_queue_free_requested = false;
+    float fault_healthy_x_at_fault = 0.0f;
+    int fault_healthy_post_frames = 0;
     int memory_sample_frame = 0;
     Array benchmark_samples;
     Array script_benchmark_samples;
     Vector<double> script_benchmark_tree_ms;
     Vector<double> script_benchmark_delta_ms;
+    Vector<double> script_benchmark_alloc_bytes;
+    Vector<int64_t> script_benchmark_raw_alloc_bytes;
+    Vector<double> script_benchmark_raw_tree_usec;
+    Vector<double> script_benchmark_raw_delta_ms;
+    Vector<double> script_benchmark_raw_heap_bytes;
+    Vector<int> script_benchmark_raw_frame_calls;
+    Vector<int> script_benchmark_raw_frame_notifs;
     Timer *timer = nullptr;
     GodotCSXNativeApi native_api;
 
@@ -100,6 +124,9 @@ class MonoWasmHost : public Node {
     using ProcessPlayerCallback = void (*)(void *, double);
     using TimerTimeoutCallback = void (*)();
     using ScreenTouchCallback = void (*)(int32_t, int32_t, int32_t, double, double, double, double);
+    using PumpMainLoopCallback = void (*)(int64_t);
+    using GetAllocatedBytesCallback = int64_t (*)();
+    using FaultControlCallback = int32_t (*)(int32_t);
 
     InitializeCallback managed_initialize = nullptr;
     CreatePlayerCallback managed_create_player = nullptr;
@@ -107,6 +134,10 @@ class MonoWasmHost : public Node {
     TimerTimeoutCallback managed_timer_timeout = nullptr;
     TimerTimeoutCallback managed_eh_benchmark = nullptr;
     ScreenTouchCallback managed_on_touch = nullptr;
+    PumpMainLoopCallback managed_pump_main_loop = nullptr;
+    GetAllocatedBytesCallback managed_get_allocated_bytes = nullptr;
+    TimerTimeoutCallback managed_run_allocation_calibration = nullptr;
+    FaultControlCallback managed_fault_control = nullptr;
 
 protected:
     static void _bind_methods();

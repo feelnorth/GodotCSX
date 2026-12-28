@@ -59,6 +59,7 @@ function parseArgs(argv) {
     dataPatchNamespace: null,
     disableUrlCheck: false,
     acceptancePanelWalkthrough: false,
+    requireStage1015: false,
     label: null,
   };
   for (let i = 0; i < argv.length; i++) {
@@ -85,6 +86,7 @@ function parseArgs(argv) {
     else if (a === '--data-patch-namespace') opts.dataPatchNamespace = argv[++i];
     else if (a === '--disable-url-check') opts.disableUrlCheck = true;
     else if (a === '--acceptance-panel-walkthrough') opts.acceptancePanelWalkthrough = true;
+    else if (a === '--require-stage1-015') opts.requireStage1015 = true;
     else if (a === '--label') opts.label = argv[++i];
     else throw new Error(`Unknown option: ${a}`);
   }
@@ -375,6 +377,11 @@ async function main() {
             const hasMemSample = texts.some(t => t.includes('GODOTCSX_MEMORY_SAMPLE='));
             const hasProbeDone = !opts.interactiveProbe || texts.some(t => t.includes('GODOTCSX_EVENT_INJECTION_PROBE=PASS'));
             const hasAudioProbeDone = !opts.audioProbe || texts.some(t => t.includes('GODOTCSX_AUDIO_PROBE=PASS'));
+            const hasStage1015Done = !opts.requireStage1015 || (
+              texts.some(t => t.includes('GODOTCSX_STAGE1_015_SUITE=PASS'))
+              && texts.some(t => t.includes('GODOTCSX_HOST_ASYNC_VERIFY='))
+              && texts.some(t => t.includes('GODOTCSX_ALLOCATION_CALIBRATION='))
+            );
             const hasConsoleExportMarker = Boolean(
               Array.isArray(panelConsoleLines)
               && panelConsoleLines.some(l => l.includes('GODOTCSX_ACCEPTANCE_PANEL_CONSOLE_EXPORT=PASS'))
@@ -392,7 +399,7 @@ async function main() {
               if (!firstFatalAt) firstFatalAt = Date.now();
             }
             if (hasMemSample) periodicSampleObservedAtPoll = true;
-            if (hasQueueFree && hasFirstFrame && hasTimeline && hasProbeDone && hasAudioProbeDone && hasPanelExportDone) {
+            if (hasQueueFree && hasFirstFrame && hasTimeline && hasProbeDone && hasAudioProbeDone && hasStage1015Done && hasPanelExportDone) {
               coreMilestonesComplete = true;
               if (!allCoreSeenAt) allCoreSeenAt = Date.now();
               if (opts.acceptancePanelWalkthrough && !vconsoleExport && Array.isArray(panelConsoleLines)) {
