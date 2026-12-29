@@ -1,196 +1,245 @@
-# GodotCSX 商业 2D 项目接入与研发指南
+# GodotCSX Commercial v1.0 商业研发手册
 
-> **适用版本**：Godot 4.6.2（官方标准版编辑器）+ `.NET 10`（Mono `browser-wasm` `aot-strip`）+ `slim-2d-v2` 裁减配置  
-> **全局度量规范**：本文档中所有体积、包体预算与内存指标均以 **`MB`（`1 MB = 1,048,576 bytes`）** 与 **`MB/帧`** 表示，耗时以 **`ms`** 表示。
+> **适用版本**：Godot 4.6.2 官方标准版 + `.NET 10`（C# 13 无限制模式）+ 全量 `944` 引擎类 SDK + 原生 `GDExtension`（PC / Android）+ 完整引擎 Web / 微信小游戏静态模板（`full-engine-v3`）  
+> **全局度量规范**：本文档一切包体、分包与内存指标均以 **`MB`（`1 MB = 1,048,576 bytes`）** 表示，一切耗时均以 **`ms`** 表示（除 Android 系统 `16 KB` 页对齐专有名词外，不使用 `KB`）。
 
 ---
 
-## 1. 环境要求与目录布局
+## 1. 环境准备与 `doctor` 健康体检
 
-### 1.1 开发环境依赖
-- **Godot 4.6.2 官方标准版编辑器**（Windows `Godot_v4.6.2-stable_win64_console.exe` 或桌面 GUI 版，无需任何自定义魔改编辑器）
-- **PowerShell 7+**（`pwsh`）
-- **Node.js 20+**（用于 CLI 脚手架、资源打包、签名热更、WASM 静态兼容扫描与自动化验收）
-- **Python 3 + SCons** 与 **Emscripten 4.0.23**（由仓库工作区 `.tools/` 与 `stage0/` 管线自动定位）
-- **官方 `.NET 10` SDK + `wasm-tools` workload**（仓库隔离目录 `.tools/dotnet-10`，严禁修改官方 SDK 源码）
-- **可选（本地小游戏联调）**：Google Chrome 与微信开发者工具
+### 1.1 基础开发环境
+- **Godot 4.6.2 官方标准版**（Windows `Godot_v4.6.2-stable_win64_console.exe` / 桌面编辑器，无需 `.NET` 版 Godot，零引擎编辑器修改）
+- **`.NET 10` SDK**（用于编译无限制 C# 13 业务程序集与 Roslyn 元数据生成器）
+- **Node.js `20.0.0+`**（运行 `tools/godotcsx-cli/godotcsx-cli.cjs` 全部 13 个商业子命令）
+- **VS Code + C# Dev Kit / C# 扩展**（可选，支持 `F5` CoreCLR 源码断点调试）
 
-### 1.2 推荐商业工程目录结构
-以完整三场景示范工程 [samples/commercial-2d-game/](file:///E:/project/cocos/workspace/godot/GodotCSX/samples/commercial-2d-game/project.godot) 为标准模板：
+### 1.2 平台导出可选环境
+- **Windows PC / Android 官方导出模板**：安装 Godot `4.6.2.stable` 官方标准导出模板（`windows_release_x86_64.exe`、`android_release.apk`）
+- **Android 原生工具链**：Android SDK Build-Tools `36+`（`apksigner`）、NDK `28.1+`（`llvm-readobj` / `llvm-nm`）、JDK `17+`、ADB（真机/模拟器联调）
+- **WebGL2 / 微信小游戏工具**：Google Chrome（本地 WebGL2 / Worker 回归）与微信开发者工具（真机二维码预览与 IDE 联调）
+
+### 1.3 运行 `doctor` 体检
+```powershell
+npm run godotcsx -- doctor --project samples/squash-the-creeps-3d --json
+```
+`doctor` 会一次性核验 Node.js、`.NET 10`、Godot `4.6.2`、PC/Android 原生 `GDExtension` 库体积（`MB`）、完整引擎 Web 静态模板（`godot.wasm.br = 7.1061 MB`）、官方导出模板、Android NDK/JDK/Build-Tools、微信开发者工具 CLI 以及工程内的 `import_etc2_astc=true` 与 `.vscode/` 配置。
+
+---
+
+## 2. 商业工程结构规范
+
+通过 `godotcsx-cli init` 或参考旗舰 3D 示范工程 [`samples/squash-the-creeps-3d/`](../samples/squash-the-creeps-3d/README.md)，标准商业工程目录如下：
 
 ```text
-my-2d-game/
-├── project.godot                   # 启用 addons/godotcsx 与 [godotcsx] commercial_mode=true
-├── godotcsx.project.json           # 工程元信息、入口场景与分包 MB 预算声明
-├── MyGame.csproj                   # Import sdk/GodotCSX.Runtime/GodotCSX.Runtime.props
-├── main.tscn                       # 固定宿主引导场景（MonoWasmHost + BootTimer）
-├── script-exports.json             # ExportGenerator 生成的编辑器 Inspector 代理元数据
-├── addons/godotcsx/                # 标准编辑器 C# 代理插件（由 CLI 同步）
+my-commercial-game/
+├── project.godot                       # 标准 Godot 4.6.2 配置（直接指向 3D/2D 主场景，启用 godotcsx_editor）
+├── MyCommercialGame.csproj             # .NET 10 / C# 13 工程，引用 GodotCSX.FullRuntime
+├── export_presets.cfg                  # 防虚胖三端导出预设（Windows / Android / Web）
+├── godotcsx.minigame.json              # 微信小游戏横竖屏与 MB 预算配置（默认占位 touristappid）
+├── Main.tscn / Player.tscn / Mob.tscn  # 0 MonoWasmHost、0 .gd 业务胶水脚本的原生 Godot 场景
 ├── data/
-│   └── game-balance.json           # 只读数值/活动配置表（支持 Ed25519 数据热更覆盖）
-├── scenes/
-│   ├── title_menu.tscn             # 主菜单入口场景
-│   ├── battle_arena.tscn           # 核心战斗场景 + CanvasLayer HUD
-│   ├── enemy_unit.tscn             # 敌人预制体子场景
-│   ├── loot_orb.tscn               # 掉落物预制体子场景
-│   └── result_summary.tscn         # 结算场景
-└── scripts/
-    ├── TitleMenuController.cs      # ControlScript
-    ├── BattleArenaController.cs    # Node2DScript
-    ├── BattleHudController.cs      # ControlScript
-    ├── ResultSummaryController.cs  # ControlScript
-    ├── entities/                   # 子目录实体脚本（EnemyUnit / LootOrb）
-    ├── models/                     # [JsonSerializable] DTO 与 JsonSerializerContext
-    └── state/                      # 纯 C# 跨场景会话状态与实体注册表
+│   └── game-rules.json                 # 玩法配置表（可由 HotUpdate patch.pck 热更覆盖）
+├── scripts/                            # 100% 无限制现代 C# 13 脚本目录
+├── addons/
+│   ├── godotcsx_editor/                # GodotCSX Studio 编辑器面板、F5 钩子与 1060x700 发布中心
+│   └── godotcsx_runtime/               # GDExtension 描述符（bin/ 下原生二进制由 install-runtime 按需安装，不入库）
+├── .vscode/
+│   ├── launch.json                     # CoreCLR F5 启动与附加调试配置
+│   └── tasks.json                      # godotcsx build / watch / codegen 任务
+└── .gitignore                          # 严格忽略 .godot/、.godotcsx/、bin/、obj/、*.dll、*.so、*.pck、*.apk、*.keystore
+```
+
+> **重要**：Git 仓库绝不提交二进制运行库或私钥证书。团队新成员拉取代码后只需运行两条命令即可直接按 `F5`：
+> ```powershell
+> npm run godotcsx -- install-runtime --project <project-dir> --platforms all
+> npm run godotcsx -- build --project <project-dir> --configuration Debug
+> ```
+
+---
+
+## 3. 无限制现代 C# 13 与 `944` 类全量 Godot 4.6.2 API
+
+`GodotCSX.FullRuntime` 由官方 `extension_api.json` 全量生成 **944 个原生类**（完整覆盖 2D、3D、Physics2D/3D、Navigation2D/3D、GUI Control、Animation、Audio、Networking 与资源类），命名空间与 Godot 官方 C# 保持一致（`using Godot;`）。
+
+### 3.1 节点生命周期与核心特性注解
+
+| 特性 / 基类 | 用途说明 | 示例 |
+| :--- | :--- | :--- |
+| `public partial class Foo : CharacterBody3D` | 继承任意 944 个 Godot 原生类（`Node` / `Node2D` / `Node3D` / `CharacterBody3D` / `Control` 等） | 覆写 `_EnterTree` / `_Ready` / `_Process(double delta)` / `_PhysicsProcess(double delta)` / `_Input(InputEvent)` / `_UnhandledInput(InputEvent)` / `_ExitTree` |
+| `[Export]` | 导出强类型属性到 Godot Inspector（支持 `int` / `float` / `bool` / `string` / `Vector2` / `Vector3` / `Color` / `Enum` / `PackedScene` / `Resource`） | `[Export] public PackedScene? MobScene { get; set; }` |
+| `[ExportRange(min, max, step)]` | 带范围滑条约束的数值导出 | `[ExportRange(1.0, 50.0, 0.5)] public float Speed { get; set; } = 14.0f;` |
+| `[Signal]` | 声明 Godot 原生自定义信号（委托名 `XxxEventHandler` 自动映射为 `snake_case` 信号名，如 `HitEventHandler` -> `"hit"`） | `[Signal] public delegate void SquashedEventHandler(int points);` |
+| `[GodotNode("Relative/Path")]` | 在 `_Ready()` 前与 HMR 热重载后自动按路径注入子节点引用 | `[GodotNode("Pivot")] private Node3D? _pivot = null;` |
+| `[PersistState]` | 标记需在 `--watch` 实时热重载（HMR）期间跨程序集无缝保留的运行期状态 | `[PersistState] public int CurrentScore { get; set; }` |
+| `[Tool]` | 标记编辑器工具类元数据 | `[Tool] public partial class LevelHelper : Node3D` |
+
+### 3.2 强类型场景节点代码生成（`codegen`）
+执行 `npm run godotcsx -- codegen --project <dir>` 会自动扫描工程内全部 `.tscn` 文件，在 `.godotcsx/generated/SceneNodes.g.cs` 生成强类型节点路径与访问器（例如 `SceneNodes.Main.GetPlayer(this)`），消除手写字符串路径拼写错误。
+
+### 3.3 对象身份往返（Object Identity Round-Trip）
+通过 `GetNode<T>()`、`GetSlideCollision(i).GetCollider()` 或信号参数回调取回的原生节点，若挂载了 C# 脚本，运行时会通过 `GCHandle` 直接返回**同一个托管脚本实例**（`ReferenceEquals(GetNode<Player>("Player"), _player) == true`），可直接模式匹配 `if (collider is Mob mob) mob.Squash(10);`。
+
+---
+
+## 4. `async / await ToSignal` 协程、异常处理与跨端 JSON 持久化
+
+Commercial v1.0 彻底解除旧版 `aot-strip` 语法限制，项目组可按最自然的 `.NET 10` 现代工程风格编写业务代码：
+
+### 4.1 生命周期安全的 `async Task` 与 `await ToSignal(...)`
+所有 `async` 续体均自动封送回 Godot 主线程（`GodotSynchronizationContext.IsOnMainThread == true`），并在源节点或当前节点被 `QueueFree()` 释放时自动取消，杜绝悬空指针崩溃：
+
+```csharp
+private async Task RunWaveRoutineAsync()
+{
+    try
+    {
+        _mobTimer!.OneShot = true;
+        _mobTimer.WaitTime = 0.5;
+        _mobTimer.Start();
+        await ToSignal(_mobTimer, "timeout");   // 自动在主线程恢复
+        await Task.Delay(50);                   // 同样自动回到 Godot 主线程
+        SpawnNextWave();
+    }
+    catch (OperationCanceledException)
+    {
+        // 节点被释放时的正常取消
+    }
+    catch (Exception ex)
+    {
+        GD.PrintErr($"Wave routine failed: {ex.Message}");
+    }
+}
+```
+
+### 4.2 `try / catch / finally` + `using` + `System.Text.Json` + `System.Linq`
+```csharp
+public sealed class SquashSaveData
+{
+    public int BestScore { get; set; }
+    public int TotalSquashed { get; set; }
+    public int RunsCompleted { get; set; }
+    public List<int> RecentRoundScores { get; set; } = new();
+}
+
+// 使用 using + try/catch/finally 安全读取 user://squash3d_save.json
+try
+{
+    string path = ProjectSettings.Singleton!.GlobalizePath("user://squash3d_save.json");
+    using FileStream fs = File.OpenRead(path);
+    using StreamReader reader = new(fs, Encoding.UTF8);
+    var save = JsonSerializer.Deserialize<SquashSaveData>(reader.ReadToEnd()) ?? new();
+    double avgTop3 = save.RecentRoundScores.OrderByDescending(x => x).Take(3).DefaultIfEmpty(0).Average();
+}
+catch (Exception ex)
+{
+    GD.PrintErr($"Fallback to fresh save: {ex.Message}");
+}
+```
+> **Web H5 与微信小游戏同步持久化提示**：在浏览器/微信端（`OperatingSystem.IsBrowser()`），`user://godotcsx_hotupdate/` 目录会在每帧变更时同步落盘至 `localStorage`（Web）或 `wxfile://usr/godotcsx_hotupdate/`（微信小游戏）。参考 `samples/squash-the-creeps-3d/scripts/Main.cs` 的 `SaveGameData()` 实现将存档镜像写入该目录，即可零配置实现跨浏览器刷新与跨小游戏冷启动的 100% 同步持久化。
+
+---
+
+## 5. VS Code `F5` CoreCLR 断点调试与 `--watch` 保状态 HMR
+
+### 5.1 编辑器零锁架构与 VS Code `F5` 断点调试
+- 在标准版 Godot 4.6.2 编辑器中打开场景时，`godotcsx_runtime` 仅读取 Roslyn 生成的 `.godotcsx/scripts-metadata.json` 注册类、属性与信号，**不加载 CoreCLR、不占用任何 `.dll` 文件句柄**，随时可外部编译。
+- `godotcsx-cli init` 自动生成的 `.vscode/launch.json` 与 `.vscode/tasks.json` 已预置：
+  - **`GodotCSX: Launch & Debug (F5)`**：自动执行 `godotcsx: build`（生成便携式 `.pdb` 符号），启动官方 Godot 4.6.2 并直接附加 `.NET 10` CoreCLR 调试器命中 C# 源码断点；
+  - **`GodotCSX: Attach to Running Godot`**：附加到已在运行中的 Godot 4.6.2 进程实时调试。
+
+### 5.2 运行期 `--watch` 保状态热重载（HMR）
+启动监听编译（命令行或点击 **GodotCSX Studio -> Watch HMR**）：
+```powershell
+npm run godotcsx -- build --project samples/squash-the-creeps-3d --configuration Debug --watch
+```
+游戏运行期间修改并保存任意 `.cs` 文件：
+1. `--watch` 自动增量编译 `<Game>.dll` + `.pdb`，更新元数据并原子写入 `.godotcsx/hmr-trigger.json`；
+2. 运行中的 `godotcsx_runtime` 检测到 `generation` 递增，自动快照所有存活脚本实例的 `[Export]` 与 `[PersistState]` 字段；
+3. 在新的可卸载 `AssemblyLoadContext` 中从内存字节流加载新程序集，热替换全部存活实例、恢复状态并重新绑定 `[GodotNode]`，调用可选回调 `OnAfterHotReload()`，最后卸载旧 `AssemblyLoadContext`。
+4. 在《Squash the Creeps 3D》实测中，同一 Godot PID 内实时修改 `Player.cs` 计分倍率仅需 **`1995.67 ms`**，玩家当前分数、连击与 3D 坐标 100% 保留。
+
+---
+
+## 6. 四大目标平台一键导出与部署
+
+详细参数见 [CLI 与 Studio 全参考](./cli-and-studio-reference.md)，以下为四端标准发布流程：
+
+### 6.1 PC（Windows x86_64 独立 `.exe`）
+```powershell
+npm run godotcsx -- export-windows --project samples/squash-the-creeps-3d --out dist/squash3d-windows --name SquashTheCreeps3D --write-report
+```
+自动使用官方 Godot 4.6.2 模板导出 `.exe` + `.pck`，并打包 `godotcsx_runtime.dll`、托管程序集与精简自包含 `.NET 10` 运行时（总计 `181.0876 MB`），目标机器无需预装 `.NET`。
+
+### 6.2 Web（WebGL2 流式 H5 · 5 大发行渠道）
+```powershell
+npm run godotcsx -- export-web-h5 --project samples/squash-the-creeps-3d --channel standard --compression br-gz --max-dpr 2 --scale-mode responsive --out dist/squash3d-web-h5 --zip
+```
+- 支持 `standard` / `itch` / `poki` / `discord` / `telegram` 5 种出海与自托管渠道容器；
+- 严格 CSP（零内联 `<script>`、零 `eval`）、首屏触控音频自动解锁、自动生成 `_headers`（Cloudflare Pages/Netlify）、`vercel.json` 与 `nginx-brotli.conf` 预压缩流式配置；
+- 完整引擎 `godot.wasm.br` 仅 **`7.1061 MB`**，`godot.pck.br` 为 **`7.3736 MB`**，业务改代码无需重编 WASM。
+
+### 6.3 Android（双架构 `arm64-v8a` + `x86_64` 签名 `.apk`）
+```powershell
+npm run godotcsx -- export-android --project samples/squash-the-creeps-3d --archs arm64,x86_64 --package-name com.godotcsx.squashthecreeps3d --out dist/squash3d-android/SquashTheCreeps3D.apk --write-report
+```
+- 基于官方未修改 `android_release.apk` 模板注入 NDK `28.1` `16 KB` 页对齐 `GDExtension`（`libgodotcsx_runtime.android.template_release.*.so`）与微软官方 `.NET 10` Mono Android 运行时；
+- 导出后自动执行 `apksigner` v2/v3 验签、ZIP `16 KB` `.so` 对齐与防泄漏审计（双架构签名 `.apk` 实测 `66.7646 MB`）。
+
+### 6.4 微信小游戏（本地分包 & `--remote-url` CDN 双模式）
+```powershell
+# 本地分包模式（主包 0.5280 MB / godot 分包 7.1061 MB / assets 分包 7.4482 MB / 总计 15.0822 MB）
+npm run godotcsx -- export-minigame --project samples/squash-the-creeps-3d --platform wechat --orientation landscape --out dist/squash3d-wechat
+
+# 远程 CDN 持久化缓存模式（本地总包仅 7.6340 MB，godot.pck 7.4482 MB 由 CDN 拉取并按 SHA-256 本地缓存）
+npm run godotcsx -- export-minigame --project samples/squash-the-creeps-3d --platform wechat --orientation landscape --remote-url https://cdn.example.com/squash3d/ --out dist/squash3d-wechat-remote
+
+# 发布前强制包体、PCK 归因与 ETC2/ASTC 贴图防黑块体检
+npm run godotcsx -- audit-minigame --project samples/squash-the-creeps-3d --minigame-dir dist/squash3d-wechat/wechat-minigame --platform wechat --fail-on-error --json
 ```
 
 ---
 
-## 2. 使用 CLI 初始化与维护商业工程
+## 7. 生产期双槽 `Godot.HotUpdate` C# 代码与资源热更新实战
 
-工具入口：[tools/godotcsx-cli.cjs](file:///E:/project/cocos/workspace/godot/GodotCSX/tools/godotcsx-cli.cjs) 提供 3 个正式子命令：
+`Godot.HotUpdate` 在 **Windows PC、Web H5、微信小游戏与 Android** 上提供完全一致的 C# API 与双槽状态机，**支持热更全新 C# 玩法类/方法与 `.pck` 资源补丁，且零 `.exe` 或 WASM 重编**。
 
-### 2.1 初始化新商业项目（`init`）
+### 7.1 构建 C# 代码 + 资源热更新补丁包
 ```powershell
-node tools/godotcsx-cli.cjs init --project-dir samples/my-2d-game --name MyGame
+npm run godotcsx -- hotupdate-build `
+  --project samples/squash-the-creeps-3d `
+  --version 1.1.0 `
+  --version-code 10100 `
+  --target all `
+  --patch-assets ./patch-assets-v110 `
+  --out dist/hotupdate-v110
 ```
-自动生成 `project.godot`（含 `commercial_mode=true`）、`godotcsx.project.json`、`MyGame.csproj`（自动引用 `sdk/GodotCSX.Runtime/GodotCSX.Runtime.props`）、引导 `main.tscn`、示例场景/脚本，并同步 `addons/godotcsx/` 插件。
+产出包含：
+- `SquashTheCreeps3D.dll`（`0.0483 MB`）
+- `patch.pck`（`0.0056 MB`，包含更新后的 `res://data/game-rules.json` 与 `.godotcsx/scripts-metadata.json`）
+- `hotupdate.manifest.json` 及四端目标清单（`windows` / `android` / `web` / `minigame`），内置 RFC 6234 SHA-256 哈希与单调 `versionCode`。
 
-### 2.2 同步编辑器插件（`sync-addon`）
-当仓库升级 `sdk/addons/godotcsx/` 后，运行以下命令将最新插件同步到你的商业工程：
-```powershell
-node tools/godotcsx-cli.cjs sync-addon --project-dir samples/my-2d-game
+### 7.2 客户端接入与自动崩溃回滚流程
+1. **启动前自动护航（宿主内置）**：每次启动在加载任何业务 `.dll` 之前，宿主自动调用 `BeginBootAttempt(maxFailures: 3)`：
+   - 若活跃槽位连续失败次数 `< 3`，计数器 `+1` 并持久化落盘，再按序挂载该槽位的 `patch.pck` 并从内存字节流加载 `<Game>.dll`；
+   - 若活跃槽位连续失败次数 `>= 3`，宿主在**加载坏包 `.dll` 之前**原子回滚至上一个健康槽位（`lastHealthySlot` 或基础包 `res://`），记录 `rolled_back=1` 与 `rollbackCount++`。
+2. **首帧健康确认**：业务入口场景完成首帧初始化后调用 `HotUpdate.MarkBootHealthy()`，清零崩溃计数并将当前槽位锁定为健康基准。
+3. **后台静默检查更新**：
+```csharp
+HotUpdateResult res = await HotUpdate.CheckAndUpdateAsync(new HotUpdateOptions
+{
+    ManifestUrl = "https://cdn.example.com/hotupdate/v1.1.0/hotupdate.manifest.json",
+    MaxBootFailures = 3,
+    HttpHostNode = this
+});
+// 校验 SHA-256 与单调 versionCode 通过后，原子写入空闲槽位（slot-a / slot-b）并切换 activeSlot，下次重启生效。
+// 若 SHA-256 篡改或版本降级，自动拒绝并保持当前活跃版本不变！
 ```
-
-### 2.3 校验工程结构与配置（`check-project`）
-```powershell
-node tools/godotcsx-cli.cjs check-project --project-dir samples/my-2d-game
-```
-核验 `project.godot` 的 `commercial_mode=true`、`entry_scene`、`managed_assembly`、`.csproj` 与 `addons/godotcsx/plugin.cfg` 完整性。
 
 ---
 
-## 3. 标准 Godot 4.6.2 编辑器插件与 `[Export]` 规范
+## 8. 平台边界与商业上线前核查清单
 
-### 3.1 编辑器工作流
-1. 首次创建或新增/修改 `[Export]` 字段后，运行一次构建并带上 `-UpdateEditorMetadata`（更新工程根目录 `script-exports.json`）：
-   ```powershell
-   pwsh -NoProfile -File tools/build-commercial-project.ps1 `
-     -ProjectDir samples/my-2d-game `
-     -OutputDir dist/my-2d-game `
-     -UpdateEditorMetadata
-   ```
-2. 直接使用官方原版 **Godot 4.6.2 编辑器**打开工程，`addons/godotcsx/csharp_loader.gd` 会自动将 `res://scripts/**/*.cs` 映射为带导出属性表的编辑器代理脚本。
-3. 在场景树中选择节点、挂载 `.cs` 脚本、在 Inspector 中编辑导出字段并保存 `.tscn`；打包阶段 `pack-project.gd` 会校验所有导出字段类型、基类兼容性，并将 `.cs` 引用转换为运行时 `GodotCSXScript`（最终 PCK 内 **`0` 个 `.cs` 源码**）。
-
-### 3.2 支持的 6 类强类型 `[Export]` 字段
-
-| C# 字段类型 | Godot Inspector 类型 | 示例 |
-| --- | --- | --- |
-| `int` | `int`（完整支持 `int.MinValue..int.MaxValue` 32 位边界） | `[Export] public int MaxHp = 100;` |
-| `bool` | `bool` | `[Export] public bool AutoAimEnabled = true;` |
-| `float` | `float`（有限实数校验） | `[Export] public float HeroMoveSpeed = 340.0f;` |
-| `string` | `String`（UTF-8 中文/Emoji 完整往返） | `[Export] public string TitleBannerText = "星陨先锋";` |
-| `Godot.Vector2` | `Vector2` | `[Export] public Vector2 ArenaCenter = new(480.0f, 270.0f);` |
-| `Godot.Color` | `Color` | `[Export] public Color HeroTint = new(0.24f, 0.82f, 1.0f, 1.0f);` |
-
-- 允许纯逻辑控制器声明 **0 个 `[Export]` 字段**（继承 `NodeScript` / `Node2DScript` / `ControlScript` 即可自动注册到多脚本静态桥）；
-- 普通 C# DTO / 静态状态类 / `JsonSerializerContext` 放在 `scripts/` 子目录下会被 `ExportGenerator --skip-non-scripts` 自动跳过。
-
----
-
-## 4. C# 脚本编写规范与 API 速查表
-
-### 4.1 支持的脚本基类
-- **`Godot.NodeScript`**：对应 Godot `Node`（纯逻辑控制器、场景协调器）
-- **`Godot.Node2DScript`**：对应 Godot `Node2D`（角色、敌人、战利品、战斗主控，提供 `GetPosition`/`SetPosition`/`SetRotation`/`SetScale`/`SetModulate`/`SetVisible`/`SetZIndex`）
-- **`Godot.ControlScript`**：对应 Godot `Control`（主菜单、HUD、结算页，提供 `GetSize`/`SetSize`/`GetGlobalRect`/`SetCustomMinimumSize`/`SetModulate`）
-
-> 严禁跨基类错配挂载（例如把 `ControlScript` 挂载到 `Node2D` 节点上），打包期与运行期均会严格拦截。
-
-### 4.2 核心运行时 API 速查（145 槽位原生绑定）
-
-| 能力领域 | 常用 API | 说明 |
-| --- | --- | --- |
-| 场景树与类型安全查找 | `GetLabel(path)`、`GetButton(path)`、`GetProgressBar(path)`、`GetHSlider(path)`、`GetCheckBox(path)`、`GetColorRect(path)`、`GetSprite2D(path)`、`GetAnimatedSprite2D(path)`、`GetCamera2D(path)`、`GetTimer(path)`、`GetAudioStreamPlayer(path)`、`GetCanvasLayer(path)` | 基于真实 `ClassDB.IsParentClass` 校验；路径不存在或类型不匹配安全返回 `null` |
-| 场景切换与预制体 | `PackedScene.Load("res://scenes/foo.tscn")?.Instantiate()`、`AddChild(node)`、`QueueFree()` | 旧场景全部节点、`GCHandle` 与 `DestroyCancellationToken` 于帧末自动释放 |
-| 信号与回调 | `AddUserSignal(name)`、`EmitSignal(name)`、`Callable.Create(Action)`、`ConnectNodeSignal(target, sig, callable)` | 必须在 `OnDisposing()` 中调用 `callable.Dispose()` 释放托管句柄 |
-| 2D 纹理与精灵 | `Image.CreateEmpty(w, h, false, ImageFormat.FORMAT_RGBA8)`、`img.Fill(color)`、`ImageTexture.CreateFromImage(img)`、`sprite.SetTexture(tex)`、`sprite.SetFlipH(bool)` | 推荐用于零 `.ctex` 导入依赖的运行时纹理或程序化 2D 贴图 |
-| 几何值类型 | `Vector2`、`Vector2I`、`Rect2`（`Intersects`/`HasPoint`）、`Color` | 栈值类型，稳态碰撞与移动判定 **`0.000000 MB/帧`** 托管分配 |
-| 跨端指针/触摸输入 | `RegisterPointerInput()` + 覆写 `_OnPointerInput(PointerInputEvent)` | 重入安全派发，支持回调内安全注销，零稳态堆分配 |
-| 前后台生命周期 | `RegisterAppLifecycle()` + 覆写 `_OnAppLifecycle(bool paused)` | 统一对接 Godot 窗口失焦/获焦与微信 `wx.onHide`/`wx.onShow` |
-| 跨端持久化存档 | `SaveStorage.WriteText` / `ReadText` / `TryReadText` / `Exists` / `Delete` | 槽位键严格限定 `^[A-Za-z0-9_-]{1,64}$`；Web 走 `localStorage`，微信走 `wx.storageSync` + `wxfile://usr/` 兜底 |
-| 只读/热更配置读取 | `GameConfig.ResFileExists("res://data/...")`、`GameConfig.ReadResText("res://data/...")` | 自动反映启动前挂载的 Ed25519 签名数据热更包覆盖 |
-| 跨端音效触发 | `PlatformAudio.PlaySfx(player)`、`PlatformAudio.StopSfx(player)` | 微信小游戏自动桥接至 `wx.createInnerAudioContext`，桌面 Web 走 `AudioStreamPlayer` |
-| 生命周期安全异步 | `CaptureLifetime()`、`IsAliveFor(token)`、`DestroyCancellationToken`、`WaitFramesAsync(frames, token)`、`MainLoopScheduler.TrackTask(task)` | 严格在主循环 `Pump` 中恢复，节点释放自动取消且无未观察异常 |
-
-### 4.3 保持 `aot-strip` 100% `0.000 MB` 业务 IL 的 4 条铁律
-1. **业务脚本方法内不写 `try` / `catch` / `finally` / `using`**：Mono WASM LLVM-only AOT 对含异常处理子句（EH Clause）的方法会保留解释器回退 IL；因此异常捕获由 `GodotCSX.Runtime.RuntimeExports` 边界层统一兜底，业务方法保持零 EH 子句即可确保 **100% `0.000 MB` 可执行 IL**。
-2. **用 `WaitFramesAsync` + `GetAwaiter().OnCompleted` 替代业务方法上的 `async` 关键字**：`async` 状态机会由编译器生成隐式 `try/catch`。采用如下零 EH 写法即可同时获得帧调度与生命周期自动取消：
-   ```csharp
-   _lifetimeToken = CaptureLifetime();
-   _waveTask = WaitFramesAsync(2, DestroyCancellationToken);
-   MainLoopScheduler.TrackTask(_waveTask);
-   _waveTask.GetAwaiter().OnCompleted(_onWaveDone);
-   // 在 _onWaveDone 内先校验: if (!IsAliveFor(_lifetimeToken) || !_waveTask.IsCompletedSuccessfully) return;
-   ```
-3. **JSON 序列化严格使用 `.NET 10` 源生成**：`GodotCSX.Runtime.props` 默认开启 `JsonSerializerIsReflectionEnabledByDefault=false`，请为所有存档/配置模型声明 `[JsonSerializable(typeof(MyDto))]` 与 `partial class GameJsonContext : JsonSerializerContext`，可保证 **`0` 条裁剪警告**。
-4. **`OnDisposing()` 析构安全纪律**：Godot 释放场景树时会先销毁子节点，再触发父节点的 `~GodotCSXScriptInstance()` → `OnDisposing()`。**严禁在 `OnDisposing()` 内访问子节点包装器**（如调用子 `Button`/`Timer` 的 `DisconnectNodeSignal`），只需调用自身持有的 `Callable?.Dispose()` 与清理静态注册表引用即可（Godot 析构子节点时已自动断开信号）。
-
----
-
-## 5. 一键构建、Ed25519 数据热更与自动化发布总门禁
-
-### 5.1 构建 H5 Web + 微信小游戏分包
-```powershell
-pwsh -NoProfile -File tools/build-commercial-project.ps1 `
-  -ProjectDir samples/commercial-2d-game `
-  -OutputDir dist/starfall-vanguard `
-  -Variant aot-strip `
-  -ModuleProfile slim-2d-v2 `
-  -UpdateEditorMetadata `
-  -MaxMainMB 4.0 `
-  -MaxGodotSubpackageMB 3.6 `
-  -MaxTotalMB 30.0
-```
-输出目录包含：
-- `dist/starfall-vanguard/web/`：可直接部署的 H5 Web 产物（`index.html`、`godot.js`、`godot.wasm`、`godot.pck`）
-- `dist/starfall-vanguard/wechat-minigame/`：微信小游戏标准分包目录（主包 `<= 4.00 MB`、`subpackage/godot/godot.wasm.br <= 3.60 MB`、`subpackage/assets/godot.pck.bin.txt`、全包 `<= 30.00 MB`）
-- `dist/starfall-vanguard/commercial-build-manifest.json`：含全部 `*MB` 体积、零 IL 审计与 WASM 扫描结果
-
-### 5.2 生成 Ed25519 签名 LiveOps 数据热更包
-> **密钥安全红线**：签名私钥只能保存在离线/CI 密管环境中，**严禁提交进代码仓库、打包进游戏包体或打印到日志**。
-
-```powershell
-# 1. 从已发布包体清单读取 runtimePayloadFingerprint（绑定基础包防错配）
-# 2. 使用 build-data-patch.cjs 打包纯数据目录（仅允许 .json/.tscn/.tres/.png/.wav 等白名单数据，严禁 .dll/.wasm/.js/.cs）
-node stage0/minigame/build-data-patch.cjs `
-  --source-dir ./liveops-v2-data `
-  --output-dir ./dist/data-patch-v2 `
-  --patch-version 2 `
-  --base-fingerprint <64位运行期指纹> `
-  --private-key <安全私钥PEM路径>
-```
-构建基础小游戏包时通过 `-DataPatchPublicKey <Base64公钥>` 将验签公钥嵌入主包；运行时宿主在加载 `godot.pck` 之后、加载业务场景之前验证签名与基础包指纹，验签通过则通过 `ProjectSettings.load_resource_pack` 优先挂载，任何网络中断、签名篡改、版本回滚或指纹错配均 `fail-closed` 回退至基础包。
-
-### 5.3 执行三端自动化发布总门禁
-```powershell
-pwsh -NoProfile -File tools/verify-commercial-release.ps1 `
-  -ProjectDir samples/commercial-2d-game `
-  -OutputDir .generated-checks/work-orders/stage2/stage2-003/rerun-01 `
-  -ModuleProfile slim-2d-v2 `
-  -Jobs 10 `
-  -DesktopRounds 30 `
-  -WorkerBaseRounds 15 `
-  -DevToolsRounds 5
-```
-自动完成：商业构建与零 IL/WASM 扫描 → 5 场景 Godot 4.6.2 编辑器保存重开 → 桌面 Web 30 轮长测与真实重载持久化 → Chrome 小游戏 Worker 15 轮 + LiveOps v2 热更 + 篡改签名与跨包指纹错配双负例 → 本机微信开发者工具 5 轮长测 → 宿主/扫描器回归与双时钟（真实时钟 + `+30d`）全量单元测试 → 临时目录/进程与控制台代码页卫生审计。
-
----
-
-## 6. 已知平台边界与上线前核查清单
-
-1. **服务端权威防作弊**：所有商业化货币结算、排行榜、抽卡/掉落概率与防篡改校验必须在服务端执行，客户端本地存档仅用于离线体验与快速恢复。
-2. **单线程与稳态分配预算**：`slim-2d-v2` + 单线程 WASM 下，每帧战斗逻辑应保持 **`0.000000 MB/帧`** 托管分配（复用数组/列表、避免每帧字符串拼接与 LINQ），避免触发高频 GC 抖动。
-3. **包体硬预算**：微信小游戏主包 **`<= 4.00 MB`**、单分包 **`<= 5.00 MB`**（建议 `godot.wasm.br <= 3.60 MB` 留足业务增量空间）、总包 **`<= 30.00 MB`**。
-4. **真机发版核验流程**：正式提审前，在微信开发者工具生成本地预览二维码，于目标 Android 与 iOS（高性能模式与普通模式）真机完成首次冷启、多点触控、切后台恢复、音频听感与热更回退核验后再提交审核。
+1. **服务端权威防作弊**：客户端本地存档与热更包不可替代服务端权威结算；涉及数值校验、排行榜、内购与联机状态的核心逻辑必须由服务端权威验算。
+2. **单线程 WebAssembly 与异步调度**：为保证微信小游戏与无 `COOP/COEP` 头的常规 Web 服务器零配置兼容，Web/小游戏端采用单线程 WASM（`threads=no`），异步请使用 `async/await ToSignal` 与 `Task.Delay`（主循环帧泵调度），避免在浏览器端依赖多线程 `Task.Run` 或 `System.Diagnostics.Process`。
+3. **移动端贴图防黑块**：工程 `project.godot` 必须开启 `textures/vram_compression/import_etc2_astc=true`（`init` 与 `audit-minigame` 均会自动强校验），防止 Android 与 iOS/微信移动端 VRAM 压缩贴图变黑。
+4. **真机发版核验**：自动化总验收已覆盖官方标准编辑器、Windows 独立 `.exe`、Chrome WebGL2、Android 签名 APK 审计、Chrome 小游戏 Worker 与本机微信开发者工具真实 IDE；正式提审上线前，仍请按团队常规流程在目标 Android / iOS 真机完成扫码预览、多点触控与听感复核。

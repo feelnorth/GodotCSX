@@ -474,9 +474,10 @@ async function run() {
   const startedMs = Date.now();
   const events = [];
   const fatalEvents = [];
-  const FATAL_RE = /GODOTCSX_\S*=FAIL|STAGE3_002_\S*=FAIL|Unsupported Mono import|RuntimeError:|WORKER_UNCAUGHT|WORKER_REJECTION/;
+  const FATAL_RE = /GODOTCSX_\S*=FAIL|STAGE3_002_\S*=FAIL|STAGE3_005_\S*=FAIL|SQUASH3D_\S*=FAIL|Unsupported Mono import|RuntimeError:|WORKER_UNCAUGHT|WORKER_REJECTION/;
   let matchedWait = false;
   let matchedCrash = false;
+  let firstFrameMs = null;
 
   try {
     let browserInfo = null;
@@ -513,6 +514,9 @@ async function run() {
         const line = vals.map(String).join(' ');
         const entry = { level: msg.params.type, text: line, elapsedMs: Date.now() - startedMs };
         events.push(entry);
+        if (firstFrameMs === null && line.includes('GODOTCSX_FIRST_FRAME=PASS')) {
+          firstFrameMs = entry.elapsedMs;
+        }
         if (opts.crashMarker && line.includes(opts.crashMarker)) {
           matchedCrash = true;
         }
@@ -586,6 +590,7 @@ async function run() {
       url: navUrl.href,
       browser: browserInfo.Browser,
       elapsedMs,
+      firstFrameMs,
       waitMarker: opts.waitMarker,
       crashMarker: opts.crashMarker || null,
       matchedWait,

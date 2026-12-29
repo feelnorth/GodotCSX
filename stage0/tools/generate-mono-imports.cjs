@@ -32,6 +32,7 @@ const implementations = [
     dependencies: miniGameHost ? ['$GodotCSXMiniGameTimers'] : ['mono_background_exec'],
   },
   { names: ['mono_wasm_asm_loaded'], body: 'function () {}' },
+  { names: ['mono_wasm_free_method_data'], body: 'function () {}' },
   {
     names: ['mono_wasm_trace_logger'],
     body: 'function (domain, level, message, fatal) { var text = UTF8ToString(message); if (fatal) { console.error(text); } else { console.log(text); } }',

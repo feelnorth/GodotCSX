@@ -168,6 +168,24 @@ function buildDesktopWebIndexHtml(projectTitle) {
     for (const key of ["hotupdate-url", "hotupdate-mode", "hotupdate-tamper-url", "hotupdate-crash-url", "hotupdate-expect-version"]) {
       if (params.has(key)) userArgs.push("--" + key + "=" + params.get(key));
     }
+    const envForwardKeys = [
+      ["auto-play-rounds", "GODOTCSX_AUTO_PLAY_ROUNDS"],
+      ["stress-mobs", "GODOTCSX_STRESS_MOBS"],
+      ["bench-frames", "GODOTCSX_BENCH_FRAMES"],
+      ["save-reset", "GODOTCSX_SAVE_RESET"],
+      ["expect-prev-save", "GODOTCSX_EXPECT_PREV_SAVE"],
+      ["touch-probe", "GODOTCSX_TOUCH_PROBE"],
+    ];
+    for (const [paramKey, envName] of envForwardKeys) {
+      if (params.has(paramKey)) {
+        const val = params.get(paramKey);
+        userArgs.push("--" + paramKey + "=" + val);
+        userArgs.push("--env:" + envName + "=" + val);
+      }
+    }
+    for (const [k, v] of params.entries()) {
+      if (k.startsWith("env:")) userArgs.push("--" + k + "=" + v);
+    }
     const engine = new Engine({
       args: userArgs.length ? ["--", ...userArgs] : [],
       canvasResizePolicy: 2,
@@ -394,8 +412,12 @@ function exportWebAndWeChatFull(options) {
   fs.mkdirSync(webDir, { recursive: true });
   fs.copyFileSync(path.join(tplSubDir, 'godot.wasm'), path.join(webDir, 'godot.wasm'));
   fs.copyFileSync(path.join(tplSubDir, 'godot.wasm.br'), path.join(webDir, 'godot.wasm.br'));
-  fs.copyFileSync(path.join(tplSubDir, 'godot.js'), path.join(webDir, 'godot.js'));
-  fs.copyFileSync(path.join(tplSubDir, 'godot.runtime.js'), path.join(webDir, 'godot.runtime.js'));
+  const patchMonoCleanupStub = jsText => jsText.replace(
+    /throw new Error\(["']Unsupported Mono import: mono_wasm_free_method_data["']\)/g,
+    'return'
+  );
+  fs.writeFileSync(path.join(webDir, 'godot.js'), patchMonoCleanupStub(fs.readFileSync(path.join(tplSubDir, 'godot.js'), 'utf8')), 'utf8');
+  fs.writeFileSync(path.join(webDir, 'godot.runtime.js'), patchMonoCleanupStub(fs.readFileSync(path.join(tplSubDir, 'godot.runtime.js'), 'utf8')), 'utf8');
   for (const worklet of ['godot.audio.worklet.js', 'godot.audio.position.worklet.js']) {
     const src = path.join(tplSubDir, worklet);
     if (fs.existsSync(src)) fs.copyFileSync(src, path.join(webDir, worklet));
@@ -426,7 +448,7 @@ function exportWebAndWeChatFull(options) {
   }
 
   // Transform godot.runtime.js factory for MiniGame CommonJS export
-  const rawRuntimeJs = fs.readFileSync(path.join(tplSubDir, 'godot.runtime.js'), 'utf8');
+  const rawRuntimeJs = patchMonoCleanupStub(fs.readFileSync(path.join(tplSubDir, 'godot.runtime.js'), 'utf8'));
   let runtimeTransformed = rawRuntimeJs.replace(/^var Godot=/, 'globalThis.GodotCSXCreateModule=');
   if (runtimeTransformed === rawRuntimeJs) {
     throw new Error('Template godot.runtime.js did not contain expected "var Godot=" declaration');

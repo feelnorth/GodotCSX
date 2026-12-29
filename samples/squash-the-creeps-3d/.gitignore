@@ -1,0 +1,23 @@
+# GodotCSX project ignores
+.godot/
+.godotcsx/
+bin/
+obj/
+build/
+dist/
+export_templates/
+godotcsx_android/
+tools_check/
+*.pdb
+*.keystore
+*.jks
+*.key
+*.idsig
+*.apk
+*.exe
+*.pck
+*.dll
+*.so
+*.dylib
+addons/godotcsx_runtime/bin/
+addons/godotcsx_editor/godotcsx_cli_hint.json

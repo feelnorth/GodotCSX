@@ -1,0 +1,112 @@
+[gd_scene load_steps=13 format=3]
+
+[ext_resource type="Script" path="res://scripts/Mob.cs" id="1_mob"]
+
+[sub_resource type="StandardMaterial3D" id="Mat_carapace"]
+albedo_color = Color(0.84, 0.22, 0.36, 1)
+metallic = 0.12
+roughness = 0.42
+
+[sub_resource type="StandardMaterial3D" id="Mat_spine"]
+albedo_color = Color(0.36, 0.12, 0.48, 1)
+roughness = 0.35
+
+[sub_resource type="StandardMaterial3D" id="Mat_eye"]
+albedo_color = Color(1, 0.86, 0.2, 1)
+emission_enabled = true
+emission = Color(1, 0.72, 0.12, 1)
+emission_energy_multiplier = 0.8
+
+[sub_resource type="BoxMesh" id="Mesh_shell"]
+material = SubResource("Mat_carapace")
+size = Vector3(1.42, 0.76, 1.64)
+
+[sub_resource type="PrismMesh" id="Mesh_horn"]
+material = SubResource("Mat_spine")
+size = Vector3(0.54, 0.56, 0.68)
+
+[sub_resource type="SphereMesh" id="Mesh_eye"]
+material = SubResource("Mat_eye")
+radius = 0.17
+height = 0.34
+
+[sub_resource type="BoxMesh" id="Mesh_claw"]
+material = SubResource("Mat_spine")
+size = Vector3(0.28, 0.28, 0.62)
+
+[sub_resource type="BoxShape3D" id="Shape_mob"]
+size = Vector3(1.6, 1.0, 1.8)
+
+[sub_resource type="Animation" id="Anim_mob_float"]
+resource_name = "float"
+length = 1.0
+loop_mode = 1
+tracks/0/type = "value"
+tracks/0/imported = false
+tracks/0/enabled = true
+tracks/0/path = NodePath("Pivot:position")
+tracks/0/interp = 1
+tracks/0/loop_wrap = true
+tracks/0/keys = {
+"times": PackedFloat32Array(0, 0.5, 1),
+"transitions": PackedFloat32Array(0.7, 1.3, 1),
+"update": 0,
+"values": [Vector3(0, 0, 0), Vector3(0, 0.16, 0), Vector3(0, 0, 0)]
+}
+tracks/1/type = "value"
+tracks/1/imported = false
+tracks/1/enabled = true
+tracks/1/path = NodePath("Pivot:rotation")
+tracks/1/interp = 1
+tracks/1/loop_wrap = true
+tracks/1/keys = {
+"times": PackedFloat32Array(0, 0.25, 0.75, 1),
+"transitions": PackedFloat32Array(1, 1, 1, 1),
+"update": 0,
+"values": [Vector3(0, 0, 0), Vector3(0, 0, 0.12), Vector3(0, 0, -0.12), Vector3(0, 0, 0)]
+}
+
+[sub_resource type="AnimationLibrary" id="AnimLib_mob"]
+_data = {
+&"float": SubResource("Anim_mob_float")
+}
+
+[node name="Mob" type="CharacterBody3D"]
+collision_layer = 2
+collision_mask = 4
+script = ExtResource("1_mob")
+
+[node name="Pivot" type="Node3D" parent="."]
+
+[node name="ShellMesh" type="MeshInstance3D" parent="Pivot"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.04, 0)
+mesh = SubResource("Mesh_shell")
+
+[node name="HornMesh" type="MeshInstance3D" parent="Pivot"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.62, 0.08)
+mesh = SubResource("Mesh_horn")
+
+[node name="LeftEye" type="MeshInstance3D" parent="Pivot"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.34, 0.14, -0.78)
+mesh = SubResource("Mesh_eye")
+
+[node name="RightEye" type="MeshInstance3D" parent="Pivot"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.34, 0.14, -0.78)
+mesh = SubResource("Mesh_eye")
+
+[node name="LeftClaw" type="MeshInstance3D" parent="Pivot"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.78, -0.16, -0.42)
+mesh = SubResource("Mesh_claw")
+
+[node name="RightClaw" type="MeshInstance3D" parent="Pivot"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.78, -0.16, -0.42)
+mesh = SubResource("Mesh_claw")
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="."]
+shape = SubResource("Shape_mob")
+
+[node name="AnimationPlayer" type="AnimationPlayer" parent="."]
+libraries = {
+&"": SubResource("AnimLib_mob")
+}
+autoplay = "float"

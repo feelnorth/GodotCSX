@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "unitStandard": "MB (1 MB = 1,048,576 bytes)",
+  "wechat": {
+    "appId": "touristappid",
+    "orientation": "landscape",
+    "remoteUrl": "",
+    "budgetsMB": {
+      "maxMainPackageMB": 4.0,
+      "maxSubpackageMB": 20.0,
+      "maxTotalPackageMB": 30.0
+    }
+  }
+}

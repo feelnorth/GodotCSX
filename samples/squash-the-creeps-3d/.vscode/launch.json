@@ -1,0 +1,30 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "GodotCSX: Launch & Debug (F5)",
+      "type": "coreclr",
+      "request": "launch",
+      "preLaunchTask": "godotcsx: build",
+      "program": "${env:GODOT_EDITOR}",
+      "args": [
+        "--path",
+        "${workspaceFolder}"
+      ],
+      "cwd": "${workspaceFolder}",
+      "stopAtEntry": false,
+      "justMyCode": false,
+      "console": "internalConsole",
+      "env": {
+        "GODOTCSX_DOTNET_ROOT": "${env:GODOTCSX_DOTNET_ROOT}"
+      }
+    },
+    {
+      "name": "GodotCSX: Attach to Running Godot",
+      "type": "coreclr",
+      "request": "attach",
+      "processId": "${command:pickProcess}",
+      "justMyCode": false
+    }
+  ]
+}

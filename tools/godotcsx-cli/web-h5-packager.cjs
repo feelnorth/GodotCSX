@@ -422,6 +422,26 @@ function buildStrictCspBootJs() {
     for (const key of ['hotupdate-url', 'hotupdate-mode', 'hotupdate-tamper-url', 'hotupdate-crash-url', 'hotupdate-expect-version']) {
       if (params.has(key)) userArgs.push('--' + key + '=' + params.get(key));
     }
+    const envForwardKeys = [
+      ['auto-play-rounds', 'GODOTCSX_AUTO_PLAY_ROUNDS'],
+      ['stress-mobs', 'GODOTCSX_STRESS_MOBS'],
+      ['bench-frames', 'GODOTCSX_BENCH_FRAMES'],
+      ['save-reset', 'GODOTCSX_SAVE_RESET'],
+      ['expect-prev-save', 'GODOTCSX_EXPECT_PREV_SAVE'],
+      ['touch-probe', 'GODOTCSX_TOUCH_PROBE'],
+    ];
+    for (const [paramKey, envName] of envForwardKeys) {
+      if (params.has(paramKey)) {
+        const val = params.get(paramKey);
+        userArgs.push('--' + paramKey + '=' + val);
+        userArgs.push('--env:' + envName + '=' + val);
+      }
+    }
+    for (const [k, v] of params.entries()) {
+      if (k.startsWith('env:')) {
+        userArgs.push('--' + k + '=' + v);
+      }
+    }
 
     const engine = new window.Engine({
       args: userArgs.length ? ['--', ...userArgs] : [],

@@ -1,0 +1,141 @@
+[gd_scene load_steps=16 format=3]
+
+[ext_resource type="Script" path="res://scripts/Player.cs" id="1_player"]
+
+[sub_resource type="StandardMaterial3D" id="Mat_body"]
+albedo_color = Color(0.16, 0.78, 0.94, 1)
+metallic = 0.15
+roughness = 0.35
+
+[sub_resource type="StandardMaterial3D" id="Mat_visor"]
+albedo_color = Color(0.08, 0.14, 0.24, 1)
+metallic = 0.65
+roughness = 0.18
+emission_enabled = true
+emission = Color(0.18, 0.72, 1, 1)
+emission_energy_multiplier = 0.45
+
+[sub_resource type="StandardMaterial3D" id="Mat_accent"]
+albedo_color = Color(0.98, 0.76, 0.18, 1)
+metallic = 0.35
+roughness = 0.25
+
+[sub_resource type="StandardMaterial3D" id="Mat_ring"]
+albedo_color = Color(0.96, 0.38, 0.24, 1)
+roughness = 0.3
+
+[sub_resource type="SphereMesh" id="Mesh_body"]
+material = SubResource("Mat_body")
+radius = 0.72
+height = 1.24
+
+[sub_resource type="BoxMesh" id="Mesh_visor"]
+material = SubResource("Mat_visor")
+size = Vector3(0.86, 0.32, 0.38)
+
+[sub_resource type="CapsuleMesh" id="Mesh_wing"]
+material = SubResource("Mat_accent")
+radius = 0.18
+height = 0.76
+
+[sub_resource type="CylinderMesh" id="Mesh_crown"]
+material = SubResource("Mat_accent")
+top_radius = 0.12
+bottom_radius = 0.24
+height = 0.36
+
+[sub_resource type="CylinderMesh" id="Mesh_base_ring"]
+material = SubResource("Mat_ring")
+top_radius = 0.62
+bottom_radius = 0.68
+height = 0.22
+
+[sub_resource type="SphereShape3D" id="Shape_player"]
+radius = 0.8
+
+[sub_resource type="CylinderShape3D" id="Shape_detector"]
+height = 0.32
+radius = 0.76
+
+[sub_resource type="Animation" id="Anim_float"]
+resource_name = "float"
+length = 1.2
+loop_mode = 1
+tracks/0/type = "value"
+tracks/0/imported = false
+tracks/0/enabled = true
+tracks/0/path = NodePath("Pivot:position")
+tracks/0/interp = 1
+tracks/0/loop_wrap = true
+tracks/0/keys = {
+"times": PackedFloat32Array(0, 0.4, 0.9, 1.2),
+"transitions": PackedFloat32Array(0.6, 1.4, 0.7, 1),
+"update": 0,
+"values": [Vector3(0, 0, 0), Vector3(0, 0.28, 0), Vector3(0, 0.06, 0), Vector3(0, 0, 0)]
+}
+tracks/1/type = "value"
+tracks/1/imported = false
+tracks/1/enabled = true
+tracks/1/path = NodePath("Pivot:rotation")
+tracks/1/interp = 1
+tracks/1/loop_wrap = true
+tracks/1/keys = {
+"times": PackedFloat32Array(0, 0.4, 0.9, 1.2),
+"transitions": PackedFloat32Array(0.6, 1.4, 0.7, 1),
+"update": 0,
+"values": [Vector3(0, 0, 0), Vector3(0.14, 0, 0), Vector3(-0.1, 0, 0), Vector3(0, 0, 0)]
+}
+
+[sub_resource type="AnimationLibrary" id="AnimLib_player"]
+_data = {
+&"float": SubResource("Anim_float")
+}
+
+[node name="Player" type="CharacterBody3D"]
+collision_layer = 1
+collision_mask = 6
+script = ExtResource("1_player")
+
+[node name="Pivot" type="Node3D" parent="."]
+
+[node name="BodyMesh" type="MeshInstance3D" parent="Pivot"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.12, 0)
+mesh = SubResource("Mesh_body")
+
+[node name="VisorMesh" type="MeshInstance3D" parent="Pivot"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.26, -0.58)
+mesh = SubResource("Mesh_visor")
+
+[node name="LeftThruster" type="MeshInstance3D" parent="Pivot"]
+transform = Transform3D(1, 0, 0, 0, 0.866025, -0.5, 0, 0.5, 0.866025, -0.66, 0.18, 0.18)
+mesh = SubResource("Mesh_wing")
+
+[node name="RightThruster" type="MeshInstance3D" parent="Pivot"]
+transform = Transform3D(1, 0, 0, 0, 0.866025, -0.5, 0, 0.5, 0.866025, 0.66, 0.18, 0.18)
+mesh = SubResource("Mesh_wing")
+
+[node name="CrownMesh" type="MeshInstance3D" parent="Pivot"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.84, 0)
+mesh = SubResource("Mesh_crown")
+
+[node name="HoverRing" type="MeshInstance3D" parent="Pivot"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.52, 0)
+mesh = SubResource("Mesh_base_ring")
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="."]
+shape = SubResource("Shape_player")
+
+[node name="MobDetector" type="Area3D" parent="."]
+collision_layer = 0
+collision_mask = 2
+monitorable = false
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="MobDetector"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.05, 0)
+shape = SubResource("Shape_detector")
+
+[node name="AnimationPlayer" type="AnimationPlayer" parent="."]
+libraries = {
+&"": SubResource("AnimLib_player")
+}
+autoplay = "float"

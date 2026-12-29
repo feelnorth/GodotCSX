@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>SquashTheCreeps3D</AssemblyName>
+    <RootNamespace>SquashTheCreeps3D</RootNamespace>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <LangVersion>13.0</LangVersion>
+    <DebugType>portable</DebugType>
+    <DefaultItemExcludes>$(DefaultItemExcludes);addons\**;build\**;dist\**;export_templates\**;.godot\**;.godotcsx\**;tools_check\**</DefaultItemExcludes>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\sdk\GodotCSX.Runtime\FullEngine\GodotCSX.FullRuntime.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include=".godotcsx\generated\**\*.g.cs" Condition="Exists('.godotcsx\generated')" />
+  </ItemGroup>
+</Project>

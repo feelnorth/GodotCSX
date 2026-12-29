@@ -21,6 +21,7 @@ function parseArgs(argv) {
     appIdConfig: null,
     cliPath: null,
     waitMarker: 'STAGE3_002_RUN=PASS',
+    extraArgs: [],
     timeoutMs: 90000,
   };
   for (let i = 0; i < argv.length; i++) {
@@ -31,6 +32,7 @@ function parseArgs(argv) {
     else if (a === '--appid-config') opts.appIdConfig = argv[++i];
     else if (a === '--cli-path') opts.cliPath = argv[++i];
     else if (a === '--wait-marker') opts.waitMarker = argv[++i];
+    else if (a === '--arg') opts.extraArgs.push(argv[++i]);
     else if (a === '--timeout-ms') opts.timeoutMs = Number(argv[++i]);
     else throw new Error(`Unknown option: ${a}`);
   }
@@ -125,12 +127,15 @@ async function main() {
 
   const gameJsPath = path.join(stagedDir, 'game.js');
   const origGameJs = fs.readFileSync(gameJsPath, 'utf8');
-  const wrapped = buildDiagnosticGameJsWrapper(origGameJs, diagFileName, runToken, null);
+  const extraArgsPrelude = opts.extraArgs.length > 0
+    ? `globalThis.__GODOTCSX_EXTRA_ARGS__ = ${JSON.stringify(opts.extraArgs)};\n`
+    : '';
+  const wrapped = buildDiagnosticGameJsWrapper(extraArgsPrelude + origGameJs, diagFileName, runToken, null);
   fs.writeFileSync(gameJsPath, wrapped, 'utf8');
 
   let projectOpened = false;
   let diagPayload = null;
-  const FATAL_RE = /GODOTCSX_\S*=FAIL|STAGE3_002_\S*=FAIL|Unsupported Mono import|RuntimeError:|WebAssembly\.(?:CompileError|LinkError|RuntimeError)/;
+  const FATAL_RE = /GODOTCSX_\S*=FAIL|STAGE3_002_\S*=FAIL|STAGE3_005_\S*=FAIL|SQUASH3D_\S*=FAIL|Unsupported Mono import|RuntimeError:|WebAssembly\.(?:CompileError|LinkError|RuntimeError)/;
 
   try {
     const isLogin = runDevToolsCli(devtools.cliPath, ['islogin'], { timeoutMs: 30000, secrets });
