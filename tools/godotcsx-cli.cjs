@@ -451,24 +451,41 @@ function parseCliArgs(argv) {
 }
 
 if (require.main === module) {
-  try {
-    const { command, opts } = parseCliArgs(process.argv.slice(2));
-    if (command === 'init') {
-      const res = initCommercialProject(opts);
-      console.log(JSON.stringify(res, null, 2));
-    } else if (command === 'sync-addon') {
-      const res = syncAddon(opts.projectDir);
-      console.log(JSON.stringify(res, null, 2));
-    } else if (command === 'check-project') {
-      const res = checkCommercialProject(opts.projectDir);
-      console.log(JSON.stringify(res, null, 2));
-    } else {
-      console.error('Usage: node tools/godotcsx-cli.cjs <init|sync-addon|check-project> --project-dir <dir> [--name <GameName>] [--app-id <id>] [--force]');
-      process.exit(2);
+  const rawArgv = process.argv.slice(2);
+  const firstCmd = rawArgv[0] || '';
+  const hasLegacyProjectDir = rawArgv.includes('--project-dir');
+  const isLegacyOnlyCmd = firstCmd === 'sync-addon' || firstCmd === 'check-project' || (firstCmd === 'init' && hasLegacyProjectDir);
+
+  if (!isLegacyOnlyCmd) {
+    const stage3Cli = require('./godotcsx-cli/godotcsx-cli.cjs');
+    stage3Cli.runCli(rawArgv).catch(err => {
+      if (err && err.buildResult) {
+        console.error(JSON.stringify(err.buildResult, null, 2));
+      } else {
+        console.error(`GODOTCSX_CLI=FAIL ${err.message || err}`);
+      }
+      process.exit(1);
+    });
+  } else {
+    try {
+      const { command, opts } = parseCliArgs(rawArgv);
+      if (command === 'init') {
+        const res = initCommercialProject(opts);
+        console.log(JSON.stringify(res, null, 2));
+      } else if (command === 'sync-addon') {
+        const res = syncAddon(opts.projectDir);
+        console.log(JSON.stringify(res, null, 2));
+      } else if (command === 'check-project') {
+        const res = checkCommercialProject(opts.projectDir);
+        console.log(JSON.stringify(res, null, 2));
+      } else {
+        console.error('Usage: node tools/godotcsx-cli.cjs <init|sync-addon|check-project> --project-dir <dir> [--name <GameName>] [--app-id <id>] [--force]');
+        process.exit(2);
+      }
+    } catch (err) {
+      console.error(`GODOTCSX_CLI=FAIL ${err.message || err}`);
+      process.exit(1);
     }
-  } catch (err) {
-    console.error(`GODOTCSX_CLI=FAIL ${err.message || err}`);
-    process.exit(1);
   }
 }
 
