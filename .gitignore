@@ -14,6 +14,9 @@
 build/
 dist/
 artifacts/
+.godotcsx/
+**/.godotcsx/
+**/addons/godotcsx_runtime/bin/**
 *.pck
 *.wasm
 *.a
@@ -21,6 +24,14 @@ artifacts/
 *.dll
 *.so
 *.dylib
+*.exe
+*.apk
+*.zip
+*.pdb
+*.obj
+*.exp
+*.ilk
+.sconsign.dblite
 *.framework/
 *.xcframework/
 

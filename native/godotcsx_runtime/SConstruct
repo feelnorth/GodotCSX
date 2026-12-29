@@ -1,0 +1,35 @@
+#!/usr/bin/env python
+import os
+import sys
+
+repo_root = os.path.abspath(os.path.join(os.getcwd(), "..", ".."))
+godot_cpp_dir = ARGUMENTS.get("godot_cpp_dir", os.path.join(repo_root, ".tools", "godot-cpp"))
+custom_api_file = ARGUMENTS.get("custom_api_file", os.path.join(repo_root, "stage0", "web", "project", "extension_api.json"))
+
+env = SConscript(os.path.join(godot_cpp_dir, "SConstruct"), exports=[])
+env["custom_api_file"] = custom_api_file
+
+target = env["target"]
+arch = env["arch"]
+platform = env["platform"]
+
+env.Append(CPPPATH=["src"])
+
+if platform == "windows":
+    if env.get("use_mingw", False):
+        env.Append(CXXFLAGS=["-std=c++17"])
+    else:
+        env.Append(CXXFLAGS=["/std:c++17", "/EHsc", "/utf-8", "/bigobj"])
+        env.Append(CPPDEFINES=["WIN32_LEAN_AND_MEAN", "NOMINMAX"])
+
+sources = Glob("src/*.cpp")
+
+out_dir = os.path.join("bin")
+os.makedirs(out_dir, exist_ok=True)
+lib_name = f"godotcsx_runtime.{platform}.{target}.{arch}{env['SHLIBSUFFIX']}"
+library = env.SharedLibrary(
+    target=os.path.join(out_dir, lib_name),
+    source=sources,
+)
+
+Default(library)
