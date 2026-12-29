@@ -18,6 +18,29 @@ const miniGamePackagePath = option('--mini-game-package-path');
 const miniGameGodotRuntimePath = option('--mini-game-godot-runtime-path');
 const miniGameMonoRuntimePath = option('--mini-game-mono-runtime-path');
 const outputRoot = path.resolve(option('--output-root', root));
+const cacheProfile = option('--cache-profile', '');
+const cacheControlHeader = option(
+  '--cache-control',
+  cacheProfile === 'immutable' ? 'public, max-age=3600, immutable' : 'no-store'
+);
+const enableEtag = process.argv.includes('--enable-etag') || cacheProfile === 'immutable' || cacheControlHeader.toLowerCase() !== 'no-store';
+const timingLogPath = option('--timing-log');
+let requestSeq = 0;
+
+if (timingLogPath) {
+  fs.mkdirSync(path.dirname(path.resolve(timingLogPath)), { recursive: true });
+}
+
+function appendTimingLog(entry) {
+  if (!timingLogPath) return;
+  try {
+    fs.appendFileSync(timingLogPath, `${JSON.stringify(entry)}\n`, 'utf8');
+  } catch {}
+}
+
+function makeWeakEtag(stat) {
+  return `W/"${stat.size.toString(16)}-${Math.trunc(stat.mtimeMs).toString(16)}"`;
+}
 const types = new Map([
   ['.html', 'text/html; charset=utf-8'],
   ['.js', 'text/javascript; charset=utf-8'],
@@ -38,9 +61,13 @@ function resolveWithinRoot(relativePath, baseRoot = root) {
 }
 
 const server = http.createServer(async (request, response) => {
+  const reqSeq = ++requestSeq;
+  const reqReceivedAtIso = new Date().toISOString();
+  const reqStartHr = process.hrtime.bigint();
+  const elapsedMsFrom = startHr => Number((Number(process.hrtime.bigint() - startHr) / 1e6).toFixed(3));
   try {
     const url = new URL(request.url, `http://127.0.0.1:${port}`);
-    response.setHeader('Cache-Control', 'no-store');
+    response.setHeader('Cache-Control', cacheControlHeader);
     if (request.method === 'GET' && url.pathname === '/godot.runtime.js' && miniGameGodotRuntimePath) {
       response.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8', 'Content-Length': fs.statSync(miniGameGodotRuntimePath).size });
       fs.createReadStream(miniGameGodotRuntimePath).pipe(response);
@@ -115,17 +142,115 @@ const server = http.createServer(async (request, response) => {
     const sourceRoot = path.resolve(scriptDirectory, '..', 'minigame');
     const fileRoot = miniGameWasmPath && smokeSources.includes(route) ? sourceRoot : root;
     const filename = resolveWithinRoot(route, fileRoot);
+    const statStartHr = process.hrtime.bigint();
     const stat = fs.statSync(filename);
+    const fsStatMs = elapsedMsFrom(statStartHr);
     if (!stat.isFile()) throw new Error('The requested path is not a file.');
-    response.writeHead(200, {
-      'Content-Type': types.get(path.extname(filename)) ?? 'application/octet-stream',
+    const contentType = types.get(path.extname(filename)) ?? 'application/octet-stream';
+    const etag = enableEtag ? makeWeakEtag(stat) : null;
+    const ifNoneMatch = request.headers['if-none-match'] || null;
+    if (enableEtag && etag && ifNoneMatch && ifNoneMatch === etag) {
+      response.writeHead(304, {
+        ETag: etag,
+        'Cache-Control': cacheControlHeader,
+      });
+      appendTimingLog({
+        reqSeq,
+        receivedAtIso: reqReceivedAtIso,
+        method: request.method,
+        pathname: url.pathname,
+        search: url.search || '',
+        status: 304,
+        notModified304: true,
+        fileSizeBytes: stat.size,
+        fileSizeMB: Number((stat.size / 1048576).toFixed(4)),
+        bytesSent: 0,
+        bytesSentMB: 0,
+        contentType,
+        contentEncoding: 'identity',
+        cacheControl: cacheControlHeader,
+        etag,
+        ifNoneMatch,
+        fsStatMs,
+        responseFinishMs: elapsedMsFrom(reqStartHr),
+      });
+      response.end();
+      return;
+    }
+    const headers = {
+      'Content-Type': contentType,
       'Content-Length': stat.size,
-    });
-    if (request.method === 'HEAD') response.end();
-    else fs.createReadStream(filename).pipe(response);
+    };
+    if (etag) headers.ETag = etag;
+    response.writeHead(200, headers);
+    if (request.method === 'HEAD') {
+      appendTimingLog({
+        reqSeq,
+        receivedAtIso: reqReceivedAtIso,
+        method: request.method,
+        pathname: url.pathname,
+        search: url.search || '',
+        status: 200,
+        notModified304: false,
+        fileSizeBytes: stat.size,
+        fileSizeMB: Number((stat.size / 1048576).toFixed(4)),
+        bytesSent: 0,
+        bytesSentMB: 0,
+        contentType,
+        contentEncoding: 'identity',
+        cacheControl: cacheControlHeader,
+        etag,
+        ifNoneMatch,
+        fsStatMs,
+        responseFinishMs: elapsedMsFrom(reqStartHr),
+      });
+      response.end();
+    } else {
+      const readStartHr = process.hrtime.bigint();
+      let firstChunkMs = null;
+      const stream = fs.createReadStream(filename);
+      stream.once('data', () => {
+        firstChunkMs = elapsedMsFrom(readStartHr);
+      });
+      response.once('finish', () => {
+        appendTimingLog({
+          reqSeq,
+          receivedAtIso: reqReceivedAtIso,
+          method: request.method,
+          pathname: url.pathname,
+          search: url.search || '',
+          status: 200,
+          notModified304: false,
+          fileSizeBytes: stat.size,
+          fileSizeMB: Number((stat.size / 1048576).toFixed(4)),
+          bytesSent: stat.size,
+          bytesSentMB: Number((stat.size / 1048576).toFixed(4)),
+          contentType,
+          contentEncoding: 'identity',
+          cacheControl: cacheControlHeader,
+          etag,
+          ifNoneMatch,
+          fsStatMs,
+          firstChunkMs,
+          streamDurationMs: elapsedMsFrom(readStartHr),
+          responseFinishMs: elapsedMsFrom(reqStartHr),
+        });
+      });
+      stream.pipe(response);
+    }
   } catch (error) {
-    response.writeHead(error.code === 'ENOENT' ? 404 : 400, { 'Content-Type': 'text/plain' });
+    const errStatus = error.code === 'ENOENT' ? 404 : 400;
+    response.writeHead(errStatus, { 'Content-Type': 'text/plain' });
     response.end(error.message);
+    appendTimingLog({
+      reqSeq,
+      receivedAtIso: reqReceivedAtIso,
+      method: request.method,
+      pathname: request.url,
+      status: errStatus,
+      error: error.message,
+      responseFinishMs: elapsedMsFrom(reqStartHr),
+    });
   }
 });
 server.listen(port, '127.0.0.1', () => {
