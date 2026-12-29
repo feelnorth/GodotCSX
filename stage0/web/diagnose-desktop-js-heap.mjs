@@ -44,6 +44,11 @@ const {
   isSha256Hex,
   evaluateDiagnosticCheckpoints,
 } = require('./memory-diagnostic-lib.cjs');
+const {
+  createOwnedTempDir,
+  createOwnedProcessTracker,
+  removeOwnedTempDir,
+} = require('./runner-hygiene-lib.cjs');
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -120,6 +125,9 @@ async function runDiagnostic() {
   const webDirArg = readArg('--web-dir');
   const packageDirArg = readArg('--package-dir');
   const outputArg = readArg('--output');
+  const linkedBatchId = readArg('--linked-batch-id', null);
+  const linkedEvidenceRunId = readArg('--linked-evidence-run-id', null);
+  const linkedSummaryPath = readArg('--linked-summary', null);
   const chromePath = findChromeExecutable(readArg('--chrome-path'));
   const rounds = Math.max(10, Number(readArg('--rounds', mode === 'desktop-web' ? '180' : '60')));
   const minSeconds = Math.max(0, Number(readArg('--min-seconds', mode === 'desktop-web' ? '0' : '120')));
@@ -148,6 +156,7 @@ async function runDiagnostic() {
 
   const wasmPath = path.join(webDir, 'godot.wasm');
   const pckPath = path.join(webDir, 'godot.pck');
+  const godotJsPath = path.join(webDir, 'godot.js');
   if (!fs.existsSync(wasmPath) || !fs.existsSync(pckPath)) {
     throw new Error(`Missing godot.wasm or godot.pck in --web-dir: ${webDir}`);
   }
@@ -155,6 +164,9 @@ async function runDiagnostic() {
     wasmSha256: sha256File(wasmPath),
     pckSha256: sha256File(pckPath),
   };
+  if (fs.existsSync(godotJsPath)) {
+    buildHashes.godotJsSha256 = sha256File(godotJsPath);
+  }
   if (mode === 'worker-main-page') {
     const manifestPath = path.join(packageDir, 'package-manifest.json');
     if (!fs.existsSync(manifestPath)) {
@@ -176,14 +188,26 @@ async function runDiagnostic() {
     }
   }
 
+  const ownerRunId = `diag-${crypto.randomUUID()}`;
   const port = await getFreePort();
-  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'godotcsx-016-v8diag-'));
-  const workerOutDir = mode === 'worker-main-page' ? fs.mkdtempSync(path.join(os.tmpdir(), 'godotcsx-016-v8diag-out-')) : null;
+  let profile = null;
+  let profileTracker = null;
+  let workerOutDir = null;
   let server = null;
   let chrome = null;
   let ws = null;
+  let result = null;
+  let failureError = null;
 
   try {
+    const profileOwned = createOwnedTempDir({ prefix: 'godotcsx-017-v8diag-', ownerRunId, purpose: `diagnostic-${mode}` });
+    profile = profileOwned.dirPath;
+    profileTracker = createOwnedProcessTracker({ dirPath: profile, expectedOwnerRunId: ownerRunId });
+    if (mode === 'worker-main-page') {
+      const workerOutOwned = createOwnedTempDir({ prefix: 'godotcsx-017-v8diag-out-', ownerRunId, purpose: `diagnostic-${mode}-out` });
+      workerOutDir = workerOutOwned.dirPath;
+    }
+
     const serverArgs = [SERVE_SCRIPT, '--port', String(port)];
     if (mode === 'desktop-web') {
       serverArgs.push('--root', webDir);
@@ -200,6 +224,15 @@ async function runDiagnostic() {
       );
     }
     server = cp.spawn(process.execPath, serverArgs, { stdio: 'ignore', windowsHide: true });
+    if (server.pid) {
+      profileTracker.trackAndRegister({
+        child: server,
+        pid: server.pid,
+        role: 'http-server',
+        executableName: path.basename(process.execPath),
+        requiredCommandLineSubstrings: [SERVE_SCRIPT, String(port)],
+      });
+    }
     chrome = cp.spawn(chromePath, [
       '--headless=new',
       '--no-first-run',
@@ -214,6 +247,15 @@ async function runDiagnostic() {
       `--user-data-dir=${profile}`,
       'about:blank',
     ], { stdio: 'ignore', windowsHide: true });
+    if (chrome.pid) {
+      profileTracker.trackAndRegister({
+        child: chrome,
+        pid: chrome.pid,
+        role: 'chrome',
+        executableName: path.basename(chromePath),
+        requiredCommandLineSubstrings: [profile],
+      });
+    }
 
     const portFile = path.join(profile, 'DevToolsActivePort');
     const bootDeadline = Date.now() + 30000;
@@ -338,19 +380,60 @@ async function runDiagnostic() {
 
     const firstCp = checkpoints[0];
     const lastCp = checkpoints[checkpoints.length - 1];
-    const evaluated = evaluateDiagnosticCheckpoints(mode, checkpoints);
+    const evaluated = evaluateDiagnosticCheckpoints(mode, checkpoints, {
+      roundsConfigured: rounds,
+      requireObservedRound: true,
+    });
     if (!evaluated.valid) {
       throw new Error(`Invalid diagnostic checkpoints: ${evaluated.reason}`);
     }
     const {
+      roundAxisSource,
+      sampleRounds,
+      totalRoundSpan,
       deltaAfterGcFirstToLastMB: totalAfterGcDeltaMB,
+      overallSlopeMBPerRound,
       afterGcRangeMB,
       stepDeltasAfterGcMB: stepDeltas,
+      segmentMetrics,
+      maxEarlierSlopeMBPerRound,
+      tailSlopeMBPerRound,
+      decelerationRatio,
       sbrkDeltaFirstToLastMB: sbrkDeltaMB,
+      sbrkOverallSlopeMBPerRound,
+      sbrkTailSlopeMBPerRound,
+      sbrkClassification,
+      sbrkSegmentMetrics,
+      jsHeapEvaluation,
+      sbrkEvaluation,
       objectsFlat,
       cacheFlat,
+      classification,
+      decisionBasis,
       boundedOrConverging,
+      rules,
     } = evaluated;
+
+    let linkedFormalRun = null;
+    if (linkedBatchId || linkedEvidenceRunId || linkedSummaryPath) {
+      let summaryNdjsonSha256 = null;
+      let summaryHostBootId = null;
+      if (linkedSummaryPath && fs.existsSync(linkedSummaryPath)) {
+        try {
+          const sObj = JSON.parse(fs.readFileSync(linkedSummaryPath, 'utf8').replace(/^\uFEFF/, ''));
+          summaryNdjsonSha256 = sObj.evidenceBinding?.ndjsonSha256 || null;
+          summaryHostBootId = sObj.evidenceBinding?.hostBootId || sObj.soakConfig?.host_boot_id || null;
+        } catch {}
+      }
+      linkedFormalRun = {
+        collectedSeparately: true,
+        batchId: linkedBatchId,
+        evidenceRunId: linkedEvidenceRunId,
+        hostBootId: summaryHostBootId,
+        summaryNdjsonSha256,
+        linkedAt: new Date().toISOString(),
+      };
+    }
 
     let topGrowthCategories = [];
     let jitMetadataSharePct = null;
@@ -381,8 +464,8 @@ async function runDiagnostic() {
       coversMetrics.map(m => [m, VERIFIER_MAX_EXPLAINED_NET_MB[m]])
     );
 
-    const result = {
-      schema: 2,
+    result = {
+      schema: 3,
       kind: DIAGNOSTIC_KIND,
       mode,
       script: 'stage0/web/diagnose-desktop-js-heap.mjs',
@@ -396,46 +479,95 @@ async function runDiagnostic() {
       webDir: path.relative(REPO_ROOT, webDir).split(path.sep).join('/'),
       packageDir: packageDir ? path.relative(REPO_ROOT, packageDir).split(path.sep).join('/') : null,
       buildHashes,
+      linkedFormalRun,
       roundsConfigured: rounds,
       minSecondsConfigured: minSeconds,
       coversMetrics,
       maxExplainedNetMB,
       boundedOrConverging,
+      classification,
+      decisionBasis,
+      convergenceRules: rules,
       checkpoints,
+      roundAxisSource,
+      sampleRounds,
+      totalRoundSpan,
       deltaAfterGcFirstToLastMB: totalAfterGcDeltaMB,
+      overallSlopeMBPerRound,
       afterGcRangeMB,
       stepDeltasAfterGcMB: stepDeltas,
+      segmentMetrics,
+      maxEarlierSlopeMBPerRound,
+      tailSlopeMBPerRound,
+      decelerationRatio,
       sbrkDeltaFirstToLastMB: sbrkDeltaMB,
+      sbrkOverallSlopeMBPerRound,
+      sbrkTailSlopeMBPerRound,
+      sbrkClassification,
+      sbrkSegmentMetrics,
+      jsHeapEvaluation,
+      sbrkEvaluation,
       objectsFlatAcrossCheckpoints: objectsFlat,
       resourceCacheFlatAcrossCheckpoints: cacheFlat,
       jitMetadataSharePct,
       topGrowthCategories,
       conclusion: mode === 'desktop-web'
-        ? `Post-GC V8 heap grew +${totalAfterGcDeltaMB} MB from round ${firstCp.targetRound} to ${lastCp.targetRound} with converging steps (${stepDeltas.join(' -> ')} MB); ${jitMetadataSharePct}% of positive snapshot delta is V8 internal JIT/code metadata with zero leaked app objects; sbrk plateaued (delta +${sbrkDeltaMB} MB) with flat Godot objects/cache.`
-        : `Post-GC Chrome main-page V8 heap stayed flat across ${checkpoints.length} checkpoints (range ${afterGcRangeMB} MB around ${firstCp.afterGcUsedMB} MB), confirming pre-GC growth is reclaimable console-forwarding garbage on the main page only (does NOT represent DedicatedWorker JS heap).`,
+        ? `Post-GC V8 heap grew +${totalAfterGcDeltaMB} MB across ${totalRoundSpan} observed rounds (overall ${overallSlopeMBPerRound} MB/round, tail slope ${tailSlopeMBPerRound} MB/round, deceleration ratio ${decelerationRatio ?? 0}, classification=${classification}); ${jitMetadataSharePct}% of positive snapshot delta is V8 internal JIT/code metadata with zero leaked app objects; sbrk=${sbrkClassification} (delta +${sbrkDeltaMB} MB, tailSlope=${sbrkTailSlopeMBPerRound} MB/round) with flat Godot objects/cache.`
+        : `Post-GC Chrome main-page V8 heap stayed bounded across ${checkpoints.length} checkpoints (range ${afterGcRangeMB} MB around ${firstCp.afterGcUsedMB} MB, classification=${classification}, sbrk=${sbrkClassification}), confirming pre-GC growth is reclaimable console-forwarding garbage on the main page only (does NOT represent DedicatedWorker JS heap).`,
     };
 
-    await fsp.writeFile(outPath, `${JSON.stringify(result, null, 2)}\n`, 'utf8');
-    console.log(JSON.stringify(result, null, 2));
     if (!boundedOrConverging) {
+      await fsp.writeFile(outPath, `${JSON.stringify(result, null, 2)}\n`, 'utf8');
       throw new Error(`Diagnostic did not confirm bounded/converging memory: ${result.conclusion}`);
     }
+  } catch (err) {
+    failureError = err;
+    throw err;
   } finally {
     if (ws) try { ws.close(); } catch {}
-    if (chrome) {
-      try {
-        if (process.platform === 'win32' && chrome.pid) {
-          cp.spawnSync('taskkill', ['/F', '/T', '/PID', String(chrome.pid)], { stdio: 'ignore', windowsHide: true });
-        } else {
-          chrome.kill();
-        }
-      } catch {}
+    const profileCleanup = profileTracker
+      ? profileTracker.cleanup()
+      : (profile
+        ? removeOwnedTempDir({ dirPath: profile, expectedOwnerRunId: ownerRunId })
+        : { dirPath: null, removed: true, cleanupSucceeded: true, leftoverExists: false, survivingProcessCount: 0, unverifiedPidCount: 0, attempts: 0, processTermination: [], refusedReason: null, error: null });
+    const workerOutCleanup = workerOutDir
+      ? removeOwnedTempDir({ dirPath: workerOutDir, expectedOwnerRunId: ownerRunId })
+      : null;
+    const tempHygiene = {
+      ownerRunId,
+      dirPath: profileCleanup.dirPath,
+      cleanupSucceeded: Boolean(profileCleanup.cleanupSucceeded && (!workerOutCleanup || workerOutCleanup.cleanupSucceeded)),
+      removed: Boolean(profileCleanup.removed && (!workerOutCleanup || workerOutCleanup.removed)),
+      leftoverExists: Boolean(profileCleanup.leftoverExists || (workerOutCleanup && workerOutCleanup.leftoverExists)),
+      survivingProcessCount: (profileCleanup.survivingProcessCount || 0) + (workerOutCleanup?.survivingProcessCount || 0),
+      unverifiedPidCount: (profileCleanup.unverifiedPidCount || 0) + (workerOutCleanup?.unverifiedPidCount || 0),
+      attempts: profileCleanup.attempts,
+      processTermination: profileCleanup.processTermination || [],
+      refusedReason: profileCleanup.refusedReason || workerOutCleanup?.refusedReason || null,
+      error: profileCleanup.error || workerOutCleanup?.error || null,
+      profileCleanup,
+      workerOutCleanup,
+      leftoverCount: (profileCleanup.leftoverExists ? 1 : 0) + (workerOutCleanup?.leftoverExists ? 1 : 0),
+    };
+    if (result) {
+      result.tempHygiene = tempHygiene;
+      await fsp.writeFile(outPath, `${JSON.stringify(result, null, 2)}\n`, 'utf8');
+      console.log(JSON.stringify(result, null, 2));
+    } else if (failureError) {
+      const failDoc = {
+        schema: 3,
+        kind: DIAGNOSTIC_KIND,
+        mode,
+        status: 'failed',
+        generatedAt: new Date().toISOString(),
+        error: failureError.message || String(failureError),
+        buildHashes,
+        tempHygiene,
+      };
+      await fsp.writeFile(outPath, `${JSON.stringify(failDoc, null, 2)}\n`, 'utf8');
     }
-    if (server) try { server.kill(); } catch {}
-    await new Promise(r => setTimeout(r, 500));
-    try { fs.rmSync(profile, { recursive: true, force: true, maxRetries: 6, retryDelay: 250 }); } catch {}
-    if (workerOutDir) {
-      try { fs.rmSync(workerOutDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 250 }); } catch {}
+    if (!tempHygiene.cleanupSucceeded && !failureError) {
+      throw new Error(`Diagnostic temporary hygiene failed: ${tempHygiene.refusedReason || tempHygiene.error || 'leftover_or_surviving_process'}`);
     }
   }
 }

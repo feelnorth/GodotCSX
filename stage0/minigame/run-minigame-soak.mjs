@@ -32,6 +32,8 @@ const maxTimeoutMs = Math.max(
   (minSeconds + 150) * 1000,
   Number(readArgument('--timeout-ms', String(Math.max(300000, (minSeconds + 180) * 1000))))
 );
+const batchId = readArgument('--batch-id', `worker-soak-${new Date().toISOString().replace(/[:.]/g, '-')}`);
+const evidenceRunId = readArgument('--evidence-run-id', crypto.randomUUID());
 
 if (!testUrl || !outputDir || !packageDirectory || !webDirectory) {
   throw new Error('Usage: node run-minigame-soak.mjs --url <url> --output-dir <dir> --package-directory <pkg> --web-directory <web> [--rounds 60] [--min-seconds 120]');
@@ -47,7 +49,102 @@ const ndjsonPath = path.join(resolvedOutDir, 'worker-soak-rounds.ndjson');
 const summaryPath = path.join(resolvedOutDir, 'worker-soak-summary.json');
 fs.writeFileSync(ndjsonPath, '', 'utf8');
 
+// Compute package & build identity BEFORE starting soak so GODOTCSX_SOAK_RUN_HEADER at seq=0 binds the stream!
+const pkgWasmBrPath = path.join(resolvedPackageDir, 'subpackage', 'godot', 'godot.wasm.br');
+const webWasmPath = path.join(resolvedWebDir, 'godot.wasm');
+const pkgPckCandidate = path.join(resolvedPackageDir, 'subpackage', 'assets', 'godot.pck.bin.txt');
+const pkgPckPath = await fsp.access(pkgPckCandidate).then(() => pkgPckCandidate, () => path.join(resolvedPackageDir, 'subpackage', 'assets', 'godot.pck'));
+const webPckPath = path.join(resolvedWebDir, 'godot.pck');
+const pkgHostRuntimeJsPath = path.join(resolvedPackageDir, 'code', 'runtime.js');
+
+const pkgWasmBrBytes = await fsp.readFile(pkgWasmBrPath);
+const pkgWasmDecompressed = zlib.brotliDecompressSync(pkgWasmBrBytes);
+const webWasmBytes = await fsp.readFile(webWasmPath);
+const pkgPckBytes = await fsp.readFile(pkgPckPath);
+const webPckBytes = await fsp.readFile(webPckPath);
+const pkgHostRuntimeJsBytes = await fsp.readFile(pkgHostRuntimeJsPath);
+
+const excludedFiles = new Set(['package-manifest.json', 'README.md', 'chrome-host.raw.json', 'chrome-minigame.raw.json', 'project.private.config.json']);
+const enumeratedPkgFiles = [];
+async function walkPackage(dir) {
+  for (const entry of await fsp.readdir(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) await walkPackage(full);
+    else {
+      const rel = path.relative(resolvedPackageDir, full).split(path.sep).join('/');
+      if (!excludedFiles.has(rel)) {
+        const bytes = await fsp.readFile(full);
+        enumeratedPkgFiles.push({ path: rel, rawBytes: bytes.length, sha256: sha256(bytes) });
+      }
+    }
+  }
+}
+await walkPackage(resolvedPackageDir);
+enumeratedPkgFiles.sort((a, b) => a.path.localeCompare(b.path));
+const packageFingerprint = sha256(
+  Buffer.from(enumeratedPkgFiles.map(item => `${item.path}:${item.rawBytes}:${item.sha256.toLowerCase()}`).join('\n'), 'utf8')
+);
+let runtimePayloadFingerprint = null;
+const manifestFile = path.join(resolvedPackageDir, 'package-manifest.json');
+if (fs.existsSync(manifestFile)) {
+  try {
+    const mObj = JSON.parse(fs.readFileSync(manifestFile, 'utf8').replace(/^\uFEFF/, ''));
+    if (typeof mObj.runtimePayloadFingerprint === 'string') runtimePayloadFingerprint = mObj.runtimePayloadFingerprint.toLowerCase();
+  } catch {}
+}
+const wasmDecompressedSha256 = sha256(pkgWasmDecompressed);
+const pckSha256 = sha256(pkgPckBytes);
+const packageHostRuntimeJsSha256 = sha256(pkgHostRuntimeJsBytes);
+const packageVerification = {
+  packageFingerprint,
+  runtimePayloadFingerprint,
+  wasmDecompressedSha256,
+  pckSha256,
+  packageHostRuntimeJsSha256,
+  packageWasmBrMB: toMB(pkgWasmBrBytes.length),
+  wasmDecompressedMatchesWeb: wasmDecompressedSha256 === sha256(webWasmBytes),
+  pckMatchesWeb: pckSha256 === sha256(webPckBytes),
+};
+const buildIdentity = {
+  packageFingerprint,
+  runtimePayloadFingerprint,
+  wasmSha256: wasmDecompressedSha256,
+  pckSha256,
+  hostRuntimeJsSha256: packageHostRuntimeJsSha256,
+};
+
 const startedAt = new Date().toISOString();
+let nextSeq = 0;
+let ndjsonLineCount = 0;
+const canonicalHash = crypto.createHash('sha256');
+const rawFileHash = crypto.createHash('sha256');
+
+function appendNdjson(obj) {
+  const stamped = {
+    seq: nextSeq++,
+    evidenceRunId,
+    ...obj,
+  };
+  const line = `${JSON.stringify(stamped)}\n`;
+  fs.appendFileSync(ndjsonPath, line, 'utf8');
+  ndjsonLineCount++;
+  rawFileHash.update(line, 'utf8');
+  canonicalHash.update(JSON.stringify(stamped) + '\n', 'utf8');
+}
+
+appendNdjson({
+  type: 'GODOTCSX_SOAK_RUN_HEADER',
+  wallIso: startedAt,
+  payload: {
+    schema: 3,
+    evidenceRunId,
+    batchId,
+    environment: 'chrome-dedicated-worker-minigame',
+    route,
+    startedAt,
+    buildIdentity,
+  },
+});
 const target = await fetch(`${chromeEndpoint}/json/new?about:blank`, { method: 'PUT' });
 if (!target.ok) throw new Error(`Chrome target creation failed with HTTP ${target.status}`);
 const page = await target.json();
@@ -100,10 +197,6 @@ const SOAK_PREFIXES = [
   'GODOTCSX_CHECK_SCENE_SOAK=',
 ];
 const FATAL_RE = /GODOTCSX_\S*=FAIL|Unsupported Mono import|RuntimeError:|out of sync|GODOTCSX_MINIGAME_WORKER_ERROR=/;
-
-function appendNdjson(obj) {
-  fs.appendFileSync(ndjsonPath, `${JSON.stringify(obj)}\n`, 'utf8');
-}
 
 async function sampleMainPageJsHeapViaCdp(samplingPoint, isStablePoint) {
   const heapRes = await call('Runtime.getHeapUsage', {}, 5000).catch(() => null);
@@ -309,49 +402,6 @@ try {
     try { workerRecord = JSON.parse(await fsp.readFile(workerRecordPath, 'utf8')); } catch {}
   }
 
-  // Package integrity verification linking packaged mini-game files directly to web build outputs.
-  const pkgWasmBrPath = path.join(resolvedPackageDir, 'subpackage', 'godot', 'godot.wasm.br');
-  const webWasmPath = path.join(resolvedWebDir, 'godot.wasm');
-  const pkgPckCandidate = path.join(resolvedPackageDir, 'subpackage', 'assets', 'godot.pck.bin.txt');
-  const pkgPckPath = await fsp.access(pkgPckCandidate).then(() => pkgPckCandidate, () => path.join(resolvedPackageDir, 'subpackage', 'assets', 'godot.pck'));
-  const webPckPath = path.join(resolvedWebDir, 'godot.pck');
-  const pkgHostRuntimeJsPath = path.join(resolvedPackageDir, 'code', 'runtime.js');
-
-  const pkgWasmBrBytes = await fsp.readFile(pkgWasmBrPath);
-  const pkgWasmDecompressed = zlib.brotliDecompressSync(pkgWasmBrBytes);
-  const webWasmBytes = await fsp.readFile(webWasmPath);
-  const pkgPckBytes = await fsp.readFile(pkgPckPath);
-  const webPckBytes = await fsp.readFile(webPckPath);
-  const pkgHostRuntimeJsBytes = await fsp.readFile(pkgHostRuntimeJsPath);
-
-  const excludedFiles = new Set(['package-manifest.json', 'README.md', 'chrome-host.raw.json', 'chrome-minigame.raw.json', 'project.private.config.json']);
-  const enumeratedPkgFiles = [];
-  async function walkPackage(dir) {
-    for (const entry of await fsp.readdir(dir, { withFileTypes: true })) {
-      const full = path.join(dir, entry.name);
-      if (entry.isDirectory()) await walkPackage(full);
-      else {
-        const rel = path.relative(resolvedPackageDir, full).split(path.sep).join('/');
-        if (!excludedFiles.has(rel)) {
-          const bytes = await fsp.readFile(full);
-          enumeratedPkgFiles.push({ path: rel, rawBytes: bytes.length, sha256: sha256(bytes) });
-        }
-      }
-    }
-  }
-  await walkPackage(resolvedPackageDir);
-  enumeratedPkgFiles.sort((a, b) => a.path.localeCompare(b.path));
-  const packageFingerprint = sha256(
-    Buffer.from(enumeratedPkgFiles.map(item => `${item.path}:${item.rawBytes}:${item.sha256.toLowerCase()}`).join('\n'), 'utf8')
-  );
-  const packageVerification = {
-    packageFingerprint,
-    packageHostRuntimeJsSha256: sha256(pkgHostRuntimeJsBytes),
-    packageWasmBrMB: toMB(pkgWasmBrBytes.length),
-    wasmDecompressedMatchesWeb: sha256(pkgWasmDecompressed) === sha256(webWasmBytes),
-    pckMatchesWeb: sha256(pkgPckBytes) === sha256(webPckBytes),
-  };
-
   const browser = await (await fetch(`${chromeEndpoint}/json/version`)).json();
   const failedRequests = requests.filter(r => {
     if (!r.error && (r.status === null || r.status < 400)) return false;
@@ -376,8 +426,25 @@ try {
     && Object.values(workerRecord.checks).every(v => v === true)
   );
 
+  const ndjsonByteLength = fs.statSync(ndjsonPath).size;
+  const evidenceBinding = {
+    schema: 3,
+    evidenceRunId,
+    batchId,
+    environment: 'chrome-dedicated-worker-minigame',
+    hostBootId: soakConfig?.host_boot_id || soakBaseline?.host_boot_id || null,
+    buildIdentity,
+    ndjsonFileName: path.basename(ndjsonPath),
+    ndjsonLineCount,
+    ndjsonByteLength,
+    ndjsonSha256: rawFileHash.digest('hex'),
+    canonicalRecordsSha256: canonicalHash.digest('hex'),
+    recordSequenceStart: 0,
+    recordSequenceEnd: nextSeq - 1,
+  };
+
   const summary = {
-    schema: 1,
+    schema: 3,
     environment: 'chrome-dedicated-worker-minigame',
     unitStandard: 'MB (1 MB = 1,048,576 bytes)',
     route,
@@ -387,6 +454,7 @@ try {
     finishedAt: new Date().toISOString(),
     wallDurationSec: Number(((Date.now() - Date.parse(startedAt)) / 1000).toFixed(3)),
     requested: { rounds, minSeconds, warmupRounds, postGc, stallTimeoutMs },
+    evidenceBinding,
     browser,
     host: {
       platform: os.platform(),

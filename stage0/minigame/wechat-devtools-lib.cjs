@@ -2672,16 +2672,27 @@ function detectWeChatDevTools(explicitPath = null) {
   };
 }
 
+const { captureConsoleCodePage, restoreConsoleCodePage } = require('../web/runner-hygiene-lib.cjs');
+
 function runDevToolsCli(cliPath, args, { timeoutMs = 45000, secrets = [] } = {}) {
   assert(cliPath && fs.existsSync(cliPath), `WeChat DevTools CLI not found: ${cliPath}`);
   const startedAt = new Date().toISOString();
   const t0 = Date.now();
-  const result = spawnSync('cmd.exe', ['/d', '/s', '/c', cliPath, ...args], {
-    encoding: 'utf8',
-    timeout: timeoutMs,
-    windowsHide: true,
-    maxBuffer: 8 * 1024 * 1024,
-  });
+  const cpBefore = captureConsoleCodePage();
+  let result;
+  let cpAfterCli = null;
+  let cpRestore = null;
+  try {
+    result = spawnSync('cmd.exe', ['/d', '/s', '/c', cliPath, ...args], {
+      encoding: 'utf8',
+      timeout: timeoutMs,
+      windowsHide: true,
+      maxBuffer: 8 * 1024 * 1024,
+    });
+  } finally {
+    cpAfterCli = captureConsoleCodePage();
+    cpRestore = restoreConsoleCodePage(cpBefore);
+  }
   const durationMs = Date.now() - t0;
   const rawCombined = `${result.stdout || ''}\n${result.stderr || ''}`.trim();
   const redactedOutput = redactSensitiveText(rawCombined, secrets);
@@ -2699,6 +2710,11 @@ function runDevToolsCli(cliPath, args, { timeoutMs = 45000, secrets = [] } = {})
     servicePort: portMatch ? Number(portMatch[1]) : null,
     servicePortBlocked: parsedError.servicePortBlocked,
     cliError: parsedError,
+    consoleCodePageState: {
+      before: cpBefore,
+      afterCli: cpAfterCli,
+      restore: cpRestore,
+    },
     output: redactedOutput,
   };
 }

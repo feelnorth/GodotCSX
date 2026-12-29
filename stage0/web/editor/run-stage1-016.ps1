@@ -1,5 +1,6 @@
 ﻿[CmdletBinding()]
 param(
+    [ValidateSet("stage1-016", "stage1-017")][string]$WorkOrder = "stage1-016",
     [string]$OutputDir = ".generated-checks/work-orders/stage1/stage1-016/implementation-04",
     [ValidateSet("slim-2d-v2", "slim-2d")][string]$ModuleProfile = "slim-2d-v2",
     [string]$GodotEditor = $env:GODOT_EDITOR,
@@ -70,19 +71,24 @@ function Test-PathWithinOrEqual([string]$BaseDir, [string]$CandidatePath) {
     return $c.StartsWith($b + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)
 }
 
-function Get-Stage1016ProtectedDirs([string]$CanonRepo) {
+function Get-Stage1016ProtectedDirs([string]$CanonRepo, [string]$ActiveWorkOrder = "stage1-016") {
     $stage1Root = Join-Path $CanonRepo ".generated-checks\work-orders\stage1"
     $protectedDirs = [System.Collections.Generic.List[string]]::new()
-    foreach ($archived in @("stage1-007", "stage1-008", "stage1-009", "stage1-010", "stage1-011", "stage1-012", "stage1-013", "stage1-014", "stage1-015")) {
+    $archivedList = @("stage1-007", "stage1-008", "stage1-009", "stage1-010", "stage1-011", "stage1-012", "stage1-013", "stage1-014", "stage1-015")
+    if ($ActiveWorkOrder -eq "stage1-017") { $archivedList += "stage1-016" }
+    foreach ($archived in $archivedList) {
         $protectedDirs.Add((Join-Path $stage1Root $archived))
     }
     $s016Root = Join-Path $stage1Root "stage1-016"
-    foreach ($archived016 in @("implementation-01", "implementation-02", "implementation-03", "rerun-01", "rerun-02", "rerun-03", "rerun-04", "rerun-05", "rerun-06", "review-01", "review-02", "review-03")) {
+    foreach ($archived016 in @("implementation-01", "implementation-02", "implementation-03", "implementation-04", "rerun-01", "rerun-02", "rerun-03", "rerun-04", "rerun-05", "rerun-06", "rerun-07", "rerun-08", "review-01", "review-02", "review-03", "review-04", "release-016")) {
         $p016 = Join-Path $s016Root $archived016
-        if (Test-Path -LiteralPath $p016) { $protectedDirs.Add($p016) }
+        if (Test-Path -LiteralPath $p016) {
+            if (-not $protectedDirs.Contains($p016)) { $protectedDirs.Add($p016) }
+        }
     }
-    if (Test-Path -LiteralPath $s016Root -PathType Container) {
-        foreach ($d in (Get-ChildItem -LiteralPath $s016Root -Directory -ErrorAction SilentlyContinue)) {
+    $activeWoRoot = Join-Path $stage1Root $ActiveWorkOrder
+    if (Test-Path -LiteralPath $activeWoRoot -PathType Container) {
+        foreach ($d in (Get-ChildItem -LiteralPath $activeWoRoot -Directory -ErrorAction SilentlyContinue)) {
             $hasAcceptance = Test-Path -LiteralPath (Join-Path $d.FullName "acceptance.json") -PathType Leaf
             if ($hasAcceptance -or $d.Name -match '^(?:review|recheck|verification|release)-') {
                 if (-not $protectedDirs.Contains($d.FullName)) { $protectedDirs.Add($d.FullName) }
@@ -168,6 +174,7 @@ function Assert-SafeStage1016OutputDir([string]$CandidateOutRoot, [string]$RepoR
             "diagnostic-runs",
             "imported-evidence",
             "chrome-worker-regression",
+            "chrome-worker-016-legacy",
             "chrome-worker-015-legacy",
             "chrome-worker-014-legacy",
             "chrome-worker-013-legacy",
@@ -182,6 +189,8 @@ function Assert-SafeStage1016OutputDir([string]$CandidateOutRoot, [string]$RepoR
             "devtools-data-patch-fallback-verified.json",
             "devtools-acceptance-panel-imported.json",
             "evidence-summary.json",
+            "chrome-temp-hygiene.json",
+            "console-hygiene.json",
             "probe-replay.json",
             "probe-012-replay.json",
             "devtools-launch.log",
@@ -190,6 +199,7 @@ function Assert-SafeStage1016OutputDir([string]$CandidateOutRoot, [string]$RepoR
             "tests-regression.log",
             "unit-tests-plus30d-clock.log",
             "git-bash-rerun01.log",
+            "git-bash-rerun02.log",
             "git-bash-rerun03.log",
             "git-bash-rerun05.log",
             "git-bash-rerun07.log",
@@ -207,7 +217,7 @@ function Assert-SafeStage1016OutputDir([string]$CandidateOutRoot, [string]$RepoR
     }
 }
 
-$protectedSnapshotAtStart = Get-Stage1016ProtectedDirs -CanonRepo (Get-CanonicalPath $repo)
+$protectedSnapshotAtStart = Get-Stage1016ProtectedDirs -CanonRepo (Get-CanonicalPath $repo) -ActiveWorkOrder $WorkOrder
 
 $outRoot = [IO.Path]::GetFullPath($OutputDir, $repo)
 if (-not $PSBoundParameters.ContainsKey('OutputDir') -and (Test-Path -LiteralPath (Join-Path $outRoot 'acceptance.json'))) {
@@ -225,23 +235,266 @@ if ($useExistingRun) {
 }
 Assert-SafeStage1016OutputDir -CandidateOutRoot $outRoot -RepoRoot $repo -ProtectedSnapshot $protectedSnapshotAtStart
 
+# STAGE1-017 Item 7: Save Windows console input/output code pages & encodings (handles no-console gracefully; never alters user/system registry).
+if (-not ([System.Management.Automation.PSTypeName]'GodotCsxConsoleCpNative').Type) {
+    Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public static class GodotCsxConsoleCpNative {
+    [DllImport("kernel32.dll")] public static extern IntPtr GetConsoleWindow();
+    [DllImport("kernel32.dll")] public static extern uint GetConsoleCP();
+    [DllImport("kernel32.dll")] public static extern uint GetConsoleOutputCP();
+    [DllImport("kernel32.dll")] public static extern bool SetConsoleCP(uint wCodePageID);
+    [DllImport("kernel32.dll")] public static extern bool SetConsoleOutputCP(uint wCodePageID);
+}
+"@
+}
+function Get-ConsoleHygieneSnapshot {
+    $hwnd = [IntPtr]::Zero
+    $inCp = [uint32]0
+    $outCp = [uint32]0
+    try {
+        $hwnd = [GodotCsxConsoleCpNative]::GetConsoleWindow()
+        $inCp = [GodotCsxConsoleCpNative]::GetConsoleCP()
+        $outCp = [GodotCsxConsoleCpNative]::GetConsoleOutputCP()
+    } catch {}
+    $hasConsole = ($inCp -gt 0) -or ($outCp -gt 0)
+    $conInEncCp = $null
+    $conOutEncCp = $null
+    try { $conInEncCp = [Console]::InputEncoding.CodePage } catch {}
+    try { $conOutEncCp = [Console]::OutputEncoding.CodePage } catch {}
+    return [ordered]@{
+        capturedAt = [DateTime]::UtcNow.ToString("o")
+        shellHost = if ($env:MSYSTEM) { "GitBash($($env:MSYSTEM))->pwsh" } else { "pwsh" }
+        hasConsole = [bool]$hasConsole
+        hasConsoleWindow = ($hwnd -ne [IntPtr]::Zero)
+        consoleInputCodePage = [int]$inCp
+        consoleOutputCodePage = [int]$outCp
+        dotNetConsoleInputEncodingCodePage = $conInEncCp
+        dotNetConsoleOutputEncodingCodePage = $conOutEncCp
+        psOutputEncodingCodePage = if ($OutputEncoding) { $OutputEncoding.CodePage } else { $null }
+    }
+}
+
+$consoleBeforeSnapshot = Get-ConsoleHygieneSnapshot
 $prevActiveWo = $env:GODOTCSX_ACTIVE_WORK_ORDER
 $prevProtSnap = $env:GODOTCSX_PROTECTED_DIRS_SNAPSHOT
 $prevDotnetFirstTime = $env:DOTNET_SKIP_FIRST_TIME_EXPERIENCE
 $prevDotnetTelemetry = $env:DOTNET_CLI_TELEMETRY_OPTOUT
 $prevOutputEncoding = $OutputEncoding
+$prevConsoleInputEncoding = $null
 $prevConsoleOutputEncoding = $null
+try { $prevConsoleInputEncoding = [Console]::InputEncoding } catch {}
 try { $prevConsoleOutputEncoding = [Console]::OutputEncoding } catch {}
 $utf8NoBomEnc = [System.Text.UTF8Encoding]::new($false)
 $OutputEncoding = $utf8NoBomEnc
 try { [Console]::OutputEncoding = $utf8NoBomEnc } catch {}
 
-$env:GODOTCSX_ACTIVE_WORK_ORDER = "stage1-016"
+$env:GODOTCSX_ACTIVE_WORK_ORDER = $WorkOrder
 $env:GODOTCSX_PROTECTED_DIRS_SNAPSHOT = (ConvertTo-Json -InputObject @($protectedSnapshotAtStart) -Compress)
 $env:DOTNET_SKIP_FIRST_TIME_EXPERIENCE = "1"
 $env:DOTNET_CLI_TELEMETRY_OPTOUT = "1"
 
-$ephemeralKeyDir = Join-Path $env:TEMP ("godotcsx-016-ephemeral-key-" + [guid]::NewGuid().ToString("N"))
+$runnerOwnerRunId = "$WorkOrder-" + [guid]::NewGuid().ToString("N")
+$runnerHygieneScript = Join-Path $repo "stage0\web\runner-hygiene-lib.cjs"
+$chromeTempHygieneRecords = [System.Collections.Generic.List[object]]::new()
+$activeOwnedChromeProfiles = [System.Collections.Generic.Dictionary[string, string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+$script:activeOwnedProcessRecords = [System.Collections.Generic.Dictionary[string, System.Collections.Generic.List[object]]]::new([System.StringComparer]::OrdinalIgnoreCase)
+$chromeTempHygienePath = Join-Path $outRoot "chrome-temp-hygiene.json"
+$consoleHygienePath = Join-Path $outRoot "console-hygiene.json"
+$ephemeralKeyDir = Join-Path $env:TEMP ("godotcsx-017-ephemeral-key-" + [guid]::NewGuid().ToString("N"))
+
+function New-OwnedChromeProfileDir([string]$Purpose) {
+    if (-not (Get-Variable -Name activeOwnedProcessRecords -Scope Script -ErrorAction SilentlyContinue) -or $null -eq $script:activeOwnedProcessRecords) {
+        $script:activeOwnedProcessRecords = [System.Collections.Generic.Dictionary[string, System.Collections.Generic.List[object]]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    }
+    $raw = & $node $runnerHygieneScript create-temp --prefix "godotcsx-017-chrome-" --owner-run-id $runnerOwnerRunId --purpose $Purpose
+    if ($LASTEXITCODE -ne 0) { throw "Failed to create owned Chrome temp profile ($Purpose)" }
+    $createdDir = (($raw -join "`n") | ConvertFrom-Json).dirPath
+    $activeOwnedChromeProfiles[$createdDir] = $Purpose
+    $script:activeOwnedProcessRecords[$createdDir] = [System.Collections.Generic.List[object]]::new()
+    return $createdDir
+}
+
+function Register-OwnedProcess {
+    param(
+        [Parameter(Mandatory)][string]$ProfileDir,
+        [Parameter(Mandatory)]$Process,
+        [Parameter(Mandatory)][string]$Role,
+        [Parameter(Mandatory)][string]$ExecutableName,
+        [Parameter(Mandatory)][string[]]$RequiredTokens
+    )
+    if ($null -eq $Process -or $Process.Id -le 0) { return }
+    if (-not (Get-Variable -Name activeOwnedProcessRecords -Scope Script -ErrorAction SilentlyContinue) -or $null -eq $script:activeOwnedProcessRecords) {
+        $script:activeOwnedProcessRecords = [System.Collections.Generic.Dictionary[string, System.Collections.Generic.List[object]]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    }
+    if (-not $script:activeOwnedProcessRecords.ContainsKey($ProfileDir)) {
+        $script:activeOwnedProcessRecords[$ProfileDir] = [System.Collections.Generic.List[object]]::new()
+    }
+    # Hold OS process handle open immediately upon spawn to prevent PID reuse while tracked,
+    # and retain full trusted creation identity in memory BEFORE attempting marker persistence.
+    try { [void]$Process.Handle } catch {}
+    $startMs = $null
+    try { $startMs = [DateTimeOffset]::new($Process.StartTime.ToUniversalTime()).ToUnixTimeMilliseconds() } catch {
+        $startMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+    }
+    $cleanTokens = @($RequiredTokens | Where-Object { -not [string]::IsNullOrEmpty($_) })
+    $trackedEntry = [ordered]@{
+        pid = [int]$Process.Id
+        role = $Role
+        executableName = $ExecutableName
+        startTimeUtcMs = [long]$startMs
+        requiredCommandLineSubstrings = @($cleanTokens)
+        process = $Process
+        registrationStatus = "pending"
+        registrationError = $null
+    }
+    $script:activeOwnedProcessRecords[$ProfileDir].Add($trackedEntry)
+
+    $regArgs = @(
+        $runnerHygieneScript, "register-proc",
+        "--dir", $ProfileDir,
+        "--owner-run-id", $runnerOwnerRunId,
+        "--pid", "$($Process.Id)",
+        "--role", $Role,
+        "--exe", $ExecutableName
+    )
+    if ($null -ne $startMs) { $regArgs += @("--start-time-ms", "$startMs") }
+    foreach ($tok in $cleanTokens) {
+        $regArgs += @("--cmdline-token", $tok)
+    }
+    $regRaw = & $node @regArgs
+    if ($LASTEXITCODE -ne 0) {
+        $trackedEntry.registrationStatus = "failed"
+        $trackedEntry.registrationError = "register_proc_exit_$LASTEXITCODE"
+        throw "Failed to register owned process ($Role pid=$($Process.Id)) into $ProfileDir"
+    }
+    $trackedEntry.registrationStatus = "registered"
+}
+
+function Remove-OwnedChromeProfileDir([string]$ProfileDir, [string]$Purpose) {
+    if ([string]::IsNullOrWhiteSpace($ProfileDir)) { return }
+    if (-not (Get-Variable -Name activeOwnedProcessRecords -Scope Script -ErrorAction SilentlyContinue) -or $null -eq $script:activeOwnedProcessRecords) {
+        $script:activeOwnedProcessRecords = [System.Collections.Generic.Dictionary[string, System.Collections.Generic.List[object]]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    }
+    $trackedList = if ($script:activeOwnedProcessRecords.ContainsKey($ProfileDir)) { @($script:activeOwnedProcessRecords[$ProfileDir]) } else { @() }
+    $fallbackPayload = [System.Collections.Generic.List[object]]::new()
+    foreach ($entry in $trackedList) {
+        $fallbackPayload.Add([ordered]@{
+            pid = [int]$entry.pid
+            role = [string]$entry.role
+            executableName = [string]$entry.executableName
+            startTimeUtcMs = [long]$entry.startTimeUtcMs
+            requiredCommandLineSubstrings = @($entry.requiredCommandLineSubstrings)
+        })
+    }
+
+    if ($fallbackPayload.Count -gt 0) {
+        $fallbackJson = ConvertTo-Json -InputObject @($fallbackPayload) -Compress -Depth 6
+        $raw = $fallbackJson | & $node $runnerHygieneScript cleanup-temp --dir $ProfileDir --owner-run-id $runnerOwnerRunId --fallback-processes-stdin
+    } else {
+        $raw = & $node $runnerHygieneScript cleanup-temp --dir $ProfileDir --owner-run-id $runnerOwnerRunId
+    }
+    $cleanExit = $LASTEXITCODE
+    $obj = $null
+    try { $obj = (($raw -join "`n") | ConvertFrom-Json) } catch {}
+    $dirStillExists = Test-Path -LiteralPath $ProfileDir
+    $termList = [System.Collections.Generic.List[object]]::new()
+    if ($obj -and $null -ne $obj.processTermination) {
+        foreach ($t in @($obj.processTermination)) { if ($null -ne $t) { $termList.Add($t) } }
+    }
+    $survivingCount = if ($obj -and $null -ne $obj.survivingProcessCount) { [int]$obj.survivingProcessCount } else { 0 }
+    $unverifiedCount = if ($obj -and $null -ne $obj.unverifiedPidCount) { [int]$obj.unverifiedPidCount } else { 0 }
+    $succeeded = if ($obj -and $null -ne $obj.cleanupSucceeded) { [bool]$obj.cleanupSucceeded } else { ($cleanExit -eq 0 -and (-not $dirStillExists)) }
+    $refusedReason = if ($obj) { $obj.refusedReason } else { $null }
+    $errText = if ($obj) { $obj.error } else { if ($cleanExit -ne 0) { "cleanup_exit_$cleanExit" } else { $null } }
+
+    # Cross-check every held .NET Process handle so a still-alive spawned child can NEVER be reported as cleaned up!
+    foreach ($entry in $trackedList) {
+        $procObj = $entry.process
+        if ($null -eq $procObj) { continue }
+        $isStillAlive = $false
+        try {
+            $procObj.Refresh()
+            $isStillAlive = (-not $procObj.HasExited)
+        } catch {}
+        if ($isStillAlive) {
+            $existing = $null
+            foreach ($t in $termList) { if ($t.pid -eq $entry.pid) { $existing = $t; break } }
+            if ($null -eq $existing) {
+                $termList.Add([ordered]@{
+                    pid = [int]$entry.pid
+                    role = [string]$entry.role
+                    markerRegistered = ($entry.registrationStatus -eq "registered")
+                    registrationFallback = ($entry.registrationStatus -ne "registered")
+                    attempted = $false
+                    alreadyExited = $false
+                    verified = $false
+                    terminated = $false
+                    stillAlive = $true
+                    timedOut = $false
+                    refusedReason = "held_process_handle_still_alive"
+                    error = $entry.registrationError
+                })
+                $survivingCount++
+            } elseif (-not $existing.stillAlive) {
+                $existing.stillAlive = $true
+                $existing.terminated = $false
+                if (-not $existing.refusedReason) { $existing.refusedReason = "held_process_handle_still_alive" }
+                $survivingCount++
+            }
+            $succeeded = $false
+            if (-not $refusedReason) { $refusedReason = "held_process_handle_still_alive" }
+            if (-not $errText) { $errText = "held_process_handle_still_alive" }
+        }
+        try { $procObj.Dispose() } catch {}
+    }
+
+    $chromeTempHygieneRecords.Add([ordered]@{
+        purpose = $Purpose
+        profileDir = $ProfileDir
+        cleanupExitCode = $cleanExit
+        ownershipVerified = if ($obj) { [bool]$obj.ownershipVerified } else { $false }
+        cleanupSucceeded = $succeeded
+        removed = if ($obj) { [bool]$obj.removed } else { -not $dirStillExists }
+        attempts = if ($obj) { [int]$obj.attempts } else { 0 }
+        leftoverExists = if ($obj) { [bool]$obj.leftoverExists } else { $dirStillExists }
+        survivingProcessCount = $survivingCount
+        unverifiedPidCount = $unverifiedCount
+        processTermination = $termList.ToArray()
+        refusedReason = $refusedReason
+        error = $errText
+    })
+    [void]$activeOwnedChromeProfiles.Remove($ProfileDir)
+    [void]$script:activeOwnedProcessRecords.Remove($ProfileDir)
+}
+
+function Write-ChromeTempHygieneReport([bool]$ThrowOnWriteError = $true) {
+    if (-not (Test-Path -LiteralPath $outRoot -PathType Container)) { return $null }
+    $failedEntries = @($chromeTempHygieneRecords | Where-Object { (-not $_.cleanupSucceeded) -or $_.leftoverExists -or (-not $_.removed) -or ($_.survivingProcessCount -gt 0) -or ($_.unverifiedPidCount -gt 0) })
+    $leftoverEntries = @($chromeTempHygieneRecords | Where-Object { $_.leftoverExists -or (-not $_.removed) })
+    $survivingTotal = 0
+    foreach ($r in $chromeTempHygieneRecords) { if ($r.survivingProcessCount) { $survivingTotal += [int]$r.survivingProcessCount } }
+    $summary = [ordered]@{
+        generatedAt = [DateTime]::UtcNow.ToString("o")
+        workOrder = $WorkOrder.ToUpperInvariant()
+        ownerRunId = $runnerOwnerRunId
+        totalManagedProfiles = $chromeTempHygieneRecords.Count
+        removedCount = (@($chromeTempHygieneRecords | Where-Object { $_.cleanupSucceeded -and $_.removed -and (-not $_.leftoverExists) })).Count
+        leftoverCount = $leftoverEntries.Count
+        cleanupFailedCount = $failedEntries.Count
+        survivingProcessTotal = $survivingTotal
+        allCleanupSucceeded = ($failedEntries.Count -eq 0 -and $leftoverEntries.Count -eq 0 -and $survivingTotal -eq 0)
+        records = @($chromeTempHygieneRecords)
+    }
+    try {
+        $summary | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $chromeTempHygienePath -Encoding utf8
+    } catch {
+        if ($ThrowOnWriteError) { throw }
+        [Console]::Error.WriteLine("ERROR writing chrome-temp-hygiene.json: $($_.Exception.Message)")
+    }
+    return $summary
+}
 
 try {
     $buildRoot = Join-Path $outRoot "build"
@@ -258,6 +511,7 @@ try {
     $diagDir = Join-Path $outRoot "diagnostic-runs"
     $importDir = Join-Path $outRoot "imported-evidence"
     $cwDir = Join-Path $outRoot "chrome-worker-regression"
+    $cw016Dir = Join-Path $outRoot "chrome-worker-016-legacy"
     $cw015Dir = Join-Path $outRoot "chrome-worker-015-legacy"
     $cw014Dir = Join-Path $outRoot "chrome-worker-014-legacy"
     $cw013Dir = Join-Path $outRoot "chrome-worker-013-legacy"
@@ -294,6 +548,7 @@ try {
     $abRawPairsPath = Join-Path $abDir "raw-pairs.json"
     $abSummaryPath = Join-Path $abDir "performance-ab.json"
     $chromeWorkerVerifiedPath = Join-Path $cwDir "minigame-verified.json"
+    $chromeWorker016VerifiedPath = Join-Path $cw016Dir "minigame-verified.json"
     $chromeWorker015VerifiedPath = Join-Path $cw015Dir "minigame-verified.json"
     $chromeWorker014VerifiedPath = Join-Path $cw014Dir "minigame-verified.json"
     $chromeWorker013VerifiedPath = Join-Path $cw013Dir "minigame-verified.json"
@@ -340,6 +595,25 @@ try {
         Add-Content -LiteralPath $sessionLogPath -Value $entry -Encoding utf8
     }
 
+    function Wait-ChromeDevToolsEndpoint([string]$ProfileDir, [string]$ContextLabel, [int]$TimeoutSeconds = 30) {
+        $portFile = Join-Path $ProfileDir "DevToolsActivePort"
+        $until = (Get-Date).AddSeconds($TimeoutSeconds)
+        while ((Get-Date) -lt $until) {
+            if (Test-Path -LiteralPath $portFile) {
+                try {
+                    $firstLine = (Get-Content -LiteralPath $portFile -First 1 -ErrorAction Stop)
+                    if ($firstLine -and $firstLine.Trim() -match '^\d+$') {
+                        return "http://127.0.0.1:" + $firstLine.Trim()
+                    }
+                } catch {
+                    # Chrome may still hold a brief write lock while flushing DevToolsActivePort; retry until readable.
+                }
+            }
+            Start-Sleep -Milliseconds 200
+        }
+        throw "Chrome did not publish readable DevToolsActivePort for $ContextLabel within ${TimeoutSeconds}s."
+    }
+
     function Invoke-ChromeScriptBenchmark {
         param(
             [Parameter(Mandatory)][string]$TargetWebDir,
@@ -352,21 +626,22 @@ try {
         $benchVerifiedPath = Join-Path $WorkOutDir "script-benchmark-verified.json"
         $allocVerifiedPath = Join-Path $WorkOutDir "stage1-015-allocation-verified.json"
         $benchLog = Join-Path $WorkOutDir "chrome-script-benchmark.log"
-        $profile = Join-Path $env:TEMP ("godotcsx-016-bench-" + [guid]::NewGuid().ToString("N"))
-        $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
-        $listener.Start(); $port = $listener.LocalEndpoint.Port; $listener.Stop()
+        $benchPurpose = "script-benchmark:" + (Split-Path -Leaf $WorkOutDir)
+        $profile = $null
         $server = $null; $chrome = $null
         try {
+            $profile = New-OwnedChromeProfileDir -Purpose $benchPurpose
+            $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+            $listener.Start(); $port = $listener.LocalEndpoint.Port; $listener.Stop()
             $server = Start-Process -WindowStyle Hidden -FilePath $node `
                 -ArgumentList @("`"$repo/stage0/web/serve-stage0.mjs`"", "--root", "`"$TargetWebDir`"", "--port", "$port") `
                 -PassThru -RedirectStandardOutput (Join-Path $WorkOutDir "bench-http.log") -RedirectStandardError (Join-Path $WorkOutDir "bench-http.err")
+            Register-OwnedProcess -ProfileDir $profile -Process $server -Role "http-server" -ExecutableName "node.exe" -RequiredTokens @("serve-stage0.mjs", "$port")
             $chromeArgs = @($chromeCommonFlags) + @("--user-data-dir=`"$profile`"", "about:blank")
             $chrome = Start-Process -WindowStyle Hidden -FilePath "C:\Program Files\Google\Chrome\Application\chrome.exe" `
                 -ArgumentList $chromeArgs -PassThru
-            $until = (Get-Date).AddSeconds(30)
-            while (-not (Test-Path (Join-Path $profile "DevToolsActivePort")) -and (Get-Date) -lt $until) { Start-Sleep -Milliseconds 200 }
-            if (-not (Test-Path (Join-Path $profile "DevToolsActivePort"))) { throw "Chrome did not start for 1000-node script benchmark." }
-            $endpoint = "http://127.0.0.1:" + (Get-Content (Join-Path $profile "DevToolsActivePort") -First 1)
+            Register-OwnedProcess -ProfileDir $profile -Process $chrome -Role "chrome" -ExecutableName "chrome.exe" -RequiredTokens @($profile)
+            $endpoint = Wait-ChromeDevToolsEndpoint -ProfileDir $profile -ContextLabel "1000-node script benchmark"
             & $node (Join-Path $repo "stage0/web/run-chrome-checks.mjs") `
                 --route "net10-aot-strip-eh-js" `
                 --url "http://127.0.0.1:$port/index.html" `
@@ -378,10 +653,7 @@ try {
                 --script-benchmark *> $benchLog
             if ($LASTEXITCODE -ne 0) { throw "Chrome 1000-node script benchmark failed; see $benchLog" }
         } finally {
-            if ($server -and -not $server.HasExited) { Stop-Process -Id $server.Id -ErrorAction SilentlyContinue }
-            if ($chrome -and -not $chrome.HasExited) { Stop-Process -Id $chrome.Id -ErrorAction SilentlyContinue }
-            Start-Sleep -Milliseconds 300
-            if (Test-Path -LiteralPath $profile) { Remove-Item -LiteralPath $profile -Recurse -Force -ErrorAction SilentlyContinue }
+            if ($profile) { Remove-OwnedChromeProfileDir -ProfileDir $profile -Purpose $benchPurpose }
         }
         $verifiedJson = & $node $benchVerifier $benchOutput "net10-aot-strip-eh-js" "$ExpectedAotCount"
         if ($LASTEXITCODE -ne 0) { throw "verify-script-benchmark.cjs failed" }
@@ -426,27 +698,31 @@ try {
         New-Item -ItemType Directory -Force -Path $WorkOutDir | Out-Null
         $soakLog = Join-Path $WorkOutDir "desktop-soak.log"
         $soakVerifiedPath = Join-Path $WorkOutDir "desktop-soak-verified.json"
-        $profile = Join-Path $env:TEMP ("godotcsx-016-dsoak-" + [guid]::NewGuid().ToString("N"))
-        $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
-        $listener.Start(); $port = $listener.LocalEndpoint.Port; $listener.Stop()
+        $desktopBatchId = "$WorkOrder/" + (Split-Path -Leaf $outRoot)
+        $desktopEvidenceRunId = [guid]::NewGuid().ToString()
+        $profile = $null
         $server = $null; $chrome = $null
         try {
+            $profile = New-OwnedChromeProfileDir -Purpose "desktop-web-soak"
+            $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+            $listener.Start(); $port = $listener.LocalEndpoint.Port; $listener.Stop()
             $server = Start-Process -WindowStyle Hidden -FilePath $node `
                 -ArgumentList @("`"$repo/stage0/web/serve-stage0.mjs`"", "--root", "`"$TargetWebDir`"", "--port", "$port") `
                 -PassThru -RedirectStandardOutput (Join-Path $WorkOutDir "soak-http.log") -RedirectStandardError (Join-Path $WorkOutDir "soak-http.err")
+            Register-OwnedProcess -ProfileDir $profile -Process $server -Role "http-server" -ExecutableName "node.exe" -RequiredTokens @("serve-stage0.mjs", "$port")
             $chromeArgs = @($chromeCommonFlags) + @("--user-data-dir=`"$profile`"", "about:blank")
             $chrome = Start-Process -WindowStyle Hidden -FilePath "C:\Program Files\Google\Chrome\Application\chrome.exe" `
                 -ArgumentList $chromeArgs -PassThru
-            $until = (Get-Date).AddSeconds(30)
-            while (-not (Test-Path (Join-Path $profile "DevToolsActivePort")) -and (Get-Date) -lt $until) { Start-Sleep -Milliseconds 200 }
-            if (-not (Test-Path (Join-Path $profile "DevToolsActivePort"))) { throw "Chrome did not start for Desktop Web scene soak." }
-            $endpoint = "http://127.0.0.1:" + (Get-Content (Join-Path $profile "DevToolsActivePort") -First 1)
+            Register-OwnedProcess -ProfileDir $profile -Process $chrome -Role "chrome" -ExecutableName "chrome.exe" -RequiredTokens @($profile)
+            $endpoint = Wait-ChromeDevToolsEndpoint -ProfileDir $profile -ContextLabel "Desktop Web scene soak"
             & $node $desktopSoakRunner `
                 --route "net10-aot-strip-eh-js" `
                 --url "http://127.0.0.1:$port/index.html" `
                 --output-dir $WorkOutDir `
                 --artifact-directory $TargetWebDir `
                 --chrome-endpoint $endpoint `
+                --batch-id $desktopBatchId `
+                --evidence-run-id $desktopEvidenceRunId `
                 --rounds "$Rounds" `
                 --min-seconds "$MinSeconds" `
                 --warmup-rounds "2" `
@@ -454,10 +730,7 @@ try {
                 --stall-timeout-ms "45000" *> $soakLog
             if ($LASTEXITCODE -ne 0) { throw "Desktop Web scene soak failed; see $soakLog" }
         } finally {
-            if ($server -and -not $server.HasExited) { Stop-Process -Id $server.Id -ErrorAction SilentlyContinue }
-            if ($chrome -and -not $chrome.HasExited) { Stop-Process -Id $chrome.Id -ErrorAction SilentlyContinue }
-            Start-Sleep -Milliseconds 300
-            if (Test-Path -LiteralPath $profile) { Remove-Item -LiteralPath $profile -Recurse -Force -ErrorAction SilentlyContinue }
+            if ($profile) { Remove-OwnedChromeProfileDir -ProfileDir $profile -Purpose "desktop-web-soak" }
         }
         $ndjsonPath = Join-Path $WorkOutDir "soak-rounds.ndjson"
         $summaryPath = Join-Path $WorkOutDir "chrome-soak-summary.json"
@@ -466,21 +739,35 @@ try {
         & $node $heapDiagRunner `
             --mode "desktop-web" `
             --web-dir $TargetWebDir `
+            --linked-batch-id $desktopBatchId `
+            --linked-evidence-run-id $desktopEvidenceRunId `
+            --linked-summary $summaryPath `
             --rounds "180" `
             --min-seconds "0" `
             --checkpoints "20,60,120,175" `
             --output $diagOutPath *> $diagLogPath
-        if ($LASTEXITCODE -ne 0) { throw "diagnose-desktop-js-heap.mjs (desktop-web) failed; see $diagLogPath" }
+        $diagExit = $LASTEXITCODE
+        if (Test-Path -LiteralPath $diagOutPath) {
+            try {
+                $diagParsed = Get-Content -LiteralPath $diagOutPath -Raw | ConvertFrom-Json
+                if ($diagParsed.tempHygiene) {
+                    $chromeTempHygieneRecords.Add([ordered]@{ purpose = "diagnostic-desktop-web"; profileDir = $diagParsed.tempHygiene.dirPath; cleanupSucceeded = [bool]$diagParsed.tempHygiene.cleanupSucceeded; removed = [bool]$diagParsed.tempHygiene.removed; leftoverExists = [bool]$diagParsed.tempHygiene.leftoverExists; survivingProcessCount = [int]($diagParsed.tempHygiene.survivingProcessCount ?? 0); unverifiedPidCount = [int]($diagParsed.tempHygiene.unverifiedPidCount ?? 0); attempts = [int]$diagParsed.tempHygiene.attempts; processTermination = @($diagParsed.tempHygiene.processTermination); refusedReason = $diagParsed.tempHygiene.refusedReason; error = $diagParsed.tempHygiene.error })
+                }
+            } catch {}
+        }
+        if ($diagExit -ne 0) { throw "diagnose-desktop-js-heap.mjs (desktop-web) failed; see $diagLogPath" }
         $vRaw = & $node $stage1016Verifier soak $ndjsonPath `
             --label "desktop-web-soak" `
             --env "desktop-web-chrome" `
             --min-rounds "$Rounds" `
             --min-seconds "$MinSeconds" `
             --summary $summaryPath `
+            --web-dir $TargetWebDir `
             --memory-diagnostic $diagOutPath `
             --require-js-heap `
             --require-dual-script `
-            --require-tail-reconcile
+            --require-tail-reconcile `
+            --require-evidence-binding
         if ($LASTEXITCODE -ne 0) { throw "verify-stage1-016.cjs soak failed for Desktop Web soak" }
         $vRaw | Set-Content -LiteralPath $soakVerifiedPath -Encoding utf8
         return [pscustomobject]@{
@@ -503,11 +790,14 @@ try {
         New-Item -ItemType Directory -Force -Path $WorkOutDir | Out-Null
         $soakLog = Join-Path $WorkOutDir "worker-soak.log"
         $soakVerifiedPath = Join-Path $WorkOutDir "worker-soak-verified.json"
-        $profile = Join-Path $env:TEMP ("godotcsx-016-wsoak-" + [guid]::NewGuid().ToString("N"))
-        $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
-        $listener.Start(); $port = $listener.LocalEndpoint.Port; $listener.Stop()
+        $workerBatchId = "$WorkOrder/" + (Split-Path -Leaf $outRoot)
+        $workerEvidenceRunId = [guid]::NewGuid().ToString()
+        $profile = $null
         $server = $null; $chrome = $null
         try {
+            $profile = New-OwnedChromeProfileDir -Purpose "chrome-worker-soak"
+            $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+            $listener.Start(); $port = $listener.LocalEndpoint.Port; $listener.Stop()
             $pckTxt = Join-Path $TargetPackageDir "subpackage\assets\godot.pck.bin.txt"
             $pckPath = if (Test-Path -LiteralPath $pckTxt) { $pckTxt } else { Join-Path $TargetPackageDir "subpackage\assets\godot.pck" }
             $serverArgs = @(
@@ -522,13 +812,12 @@ try {
             )
             $server = Start-Process -WindowStyle Hidden -FilePath $node -ArgumentList $serverArgs `
                 -PassThru -RedirectStandardOutput (Join-Path $WorkOutDir "soak-http.log") -RedirectStandardError (Join-Path $WorkOutDir "soak-http.err")
+            Register-OwnedProcess -ProfileDir $profile -Process $server -Role "http-server" -ExecutableName "node.exe" -RequiredTokens @("serve-stage0.mjs", "$port")
             $chromeArgs = @($chromeCommonFlags) + @("--user-data-dir=`"$profile`"", "about:blank")
             $chrome = Start-Process -WindowStyle Hidden -FilePath "C:\Program Files\Google\Chrome\Application\chrome.exe" `
                 -ArgumentList $chromeArgs -PassThru
-            $until = (Get-Date).AddSeconds(30)
-            while (-not (Test-Path (Join-Path $profile "DevToolsActivePort")) -and (Get-Date) -lt $until) { Start-Sleep -Milliseconds 200 }
-            if (-not (Test-Path (Join-Path $profile "DevToolsActivePort"))) { throw "Chrome did not start for Worker scene soak." }
-            $endpoint = "http://127.0.0.1:" + (Get-Content (Join-Path $profile "DevToolsActivePort") -First 1)
+            Register-OwnedProcess -ProfileDir $profile -Process $chrome -Role "chrome" -ExecutableName "chrome.exe" -RequiredTokens @($profile)
+            $endpoint = Wait-ChromeDevToolsEndpoint -ProfileDir $profile -ContextLabel "Worker scene soak"
             & $node $miniGameSoakRunner `
                 --route "net10-aot-strip-eh-js" `
                 --url "http://127.0.0.1:$port/chrome-host-smoke.html" `
@@ -537,6 +826,8 @@ try {
                 --package-directory $TargetPackageDir `
                 --web-directory $TargetWebDir `
                 --chrome-endpoint $endpoint `
+                --batch-id $workerBatchId `
+                --evidence-run-id $workerEvidenceRunId `
                 --aot-strip `
                 --rounds "$Rounds" `
                 --min-seconds "$MinSeconds" `
@@ -545,10 +836,7 @@ try {
                 --stall-timeout-ms "45000" *> $soakLog
             if ($LASTEXITCODE -ne 0) { throw "Chrome Dedicated Worker scene soak failed; see $soakLog" }
         } finally {
-            if ($server -and -not $server.HasExited) { Stop-Process -Id $server.Id -ErrorAction SilentlyContinue }
-            if ($chrome -and -not $chrome.HasExited) { Stop-Process -Id $chrome.Id -ErrorAction SilentlyContinue }
-            Start-Sleep -Milliseconds 300
-            if (Test-Path -LiteralPath $profile) { Remove-Item -LiteralPath $profile -Recurse -Force -ErrorAction SilentlyContinue }
+            if ($profile) { Remove-OwnedChromeProfileDir -ProfileDir $profile -Purpose "chrome-worker-soak" }
         }
         $ndjsonPath = Join-Path $WorkOutDir "worker-soak-rounds.ndjson"
         $summaryPath = Join-Path $WorkOutDir "worker-soak-summary.json"
@@ -558,20 +846,34 @@ try {
             --mode "worker-main-page" `
             --package-dir $TargetPackageDir `
             --web-dir $TargetWebDir `
+            --linked-batch-id $workerBatchId `
+            --linked-evidence-run-id $workerEvidenceRunId `
+            --linked-summary $summaryPath `
             --rounds "60" `
             --min-seconds "0" `
             --checkpoints "4,16,30,44,59" `
             --output $diagOutPath *> $diagLogPath
-        if ($LASTEXITCODE -ne 0) { throw "diagnose-desktop-js-heap.mjs (worker-main-page) failed; see $diagLogPath" }
+        $diagExit = $LASTEXITCODE
+        if (Test-Path -LiteralPath $diagOutPath) {
+            try {
+                $diagParsed = Get-Content -LiteralPath $diagOutPath -Raw | ConvertFrom-Json
+                if ($diagParsed.tempHygiene) {
+                    $chromeTempHygieneRecords.Add([ordered]@{ purpose = "diagnostic-worker-main-page"; profileDir = $diagParsed.tempHygiene.dirPath; cleanupSucceeded = [bool]$diagParsed.tempHygiene.cleanupSucceeded; removed = [bool]$diagParsed.tempHygiene.removed; leftoverExists = [bool]$diagParsed.tempHygiene.leftoverExists; survivingProcessCount = [int]($diagParsed.tempHygiene.survivingProcessCount ?? 0); unverifiedPidCount = [int]($diagParsed.tempHygiene.unverifiedPidCount ?? 0); attempts = [int]$diagParsed.tempHygiene.attempts; processTermination = @($diagParsed.tempHygiene.processTermination); refusedReason = $diagParsed.tempHygiene.refusedReason; error = $diagParsed.tempHygiene.error })
+                }
+            } catch {}
+        }
+        if ($diagExit -ne 0) { throw "diagnose-desktop-js-heap.mjs (worker-main-page) failed; see $diagLogPath" }
         $vRaw = & $node $stage1016Verifier soak $ndjsonPath `
             --label "chrome-worker-soak" `
             --env "chrome-dedicated-worker-minigame" `
             --min-rounds "$Rounds" `
             --min-seconds "$MinSeconds" `
             --summary $summaryPath `
+            --preflight $preflightPath `
             --memory-diagnostic $diagOutPath `
             --require-dual-script `
-            --require-tail-reconcile
+            --require-tail-reconcile `
+            --require-evidence-binding
         if ($LASTEXITCODE -ne 0) { throw "verify-stage1-016.cjs soak failed for Chrome Worker soak" }
         $vRaw | Set-Content -LiteralPath $soakVerifiedPath -Encoding utf8
         return [pscustomobject]@{
@@ -592,21 +894,21 @@ try {
         $fiOutput = Join-Path $WorkOutDir "chrome-fault-injection.json"
         $fiVerifiedPath = Join-Path $WorkOutDir "fault-injection-verified.json"
         $fiLog = Join-Path $WorkOutDir "chrome-fault-injection.log"
-        $profile = Join-Path $env:TEMP ("godotcsx-016-fid-" + [guid]::NewGuid().ToString("N"))
-        $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
-        $listener.Start(); $port = $listener.LocalEndpoint.Port; $listener.Stop()
+        $profile = $null
         $server = $null; $chrome = $null
         try {
+            $profile = New-OwnedChromeProfileDir -Purpose "desktop-fault-injection"
+            $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+            $listener.Start(); $port = $listener.LocalEndpoint.Port; $listener.Stop()
             $server = Start-Process -WindowStyle Hidden -FilePath $node `
                 -ArgumentList @("`"$repo/stage0/web/serve-stage0.mjs`"", "--root", "`"$TargetWebDir`"", "--port", "$port") `
                 -PassThru -RedirectStandardOutput (Join-Path $WorkOutDir "fi-http.log") -RedirectStandardError (Join-Path $WorkOutDir "fi-http.err")
+            Register-OwnedProcess -ProfileDir $profile -Process $server -Role "http-server" -ExecutableName "node.exe" -RequiredTokens @("serve-stage0.mjs", "$port")
             $chromeArgs = @($chromeCommonFlags) + @("--user-data-dir=`"$profile`"", "about:blank")
             $chrome = Start-Process -WindowStyle Hidden -FilePath "C:\Program Files\Google\Chrome\Application\chrome.exe" `
                 -ArgumentList $chromeArgs -PassThru
-            $until = (Get-Date).AddSeconds(30)
-            while (-not (Test-Path (Join-Path $profile "DevToolsActivePort")) -and (Get-Date) -lt $until) { Start-Sleep -Milliseconds 200 }
-            if (-not (Test-Path (Join-Path $profile "DevToolsActivePort"))) { throw "Chrome did not start for Desktop Web fault-injection." }
-            $endpoint = "http://127.0.0.1:" + (Get-Content (Join-Path $profile "DevToolsActivePort") -First 1)
+            Register-OwnedProcess -ProfileDir $profile -Process $chrome -Role "chrome" -ExecutableName "chrome.exe" -RequiredTokens @($profile)
+            $endpoint = Wait-ChromeDevToolsEndpoint -ProfileDir $profile -ContextLabel "Desktop Web fault-injection"
             & $node (Join-Path $repo "stage0/web/run-chrome-checks.mjs") `
                 --route "net10-aot-strip-eh-js" `
                 --url "http://127.0.0.1:$port/index.html" `
@@ -618,10 +920,7 @@ try {
                 --fault-injection *> $fiLog
             if ($LASTEXITCODE -ne 0) { throw "Desktop Web isolated fault-injection run failed; see $fiLog" }
         } finally {
-            if ($server -and -not $server.HasExited) { Stop-Process -Id $server.Id -ErrorAction SilentlyContinue }
-            if ($chrome -and -not $chrome.HasExited) { Stop-Process -Id $chrome.Id -ErrorAction SilentlyContinue }
-            Start-Sleep -Milliseconds 300
-            if (Test-Path -LiteralPath $profile) { Remove-Item -LiteralPath $profile -Recurse -Force -ErrorAction SilentlyContinue }
+            if ($profile) { Remove-OwnedChromeProfileDir -ProfileDir $profile -Purpose "desktop-fault-injection" }
         }
         $verifiedRaw = & $node $stage1015Verifier fault-injection $fiOutput "desktop-web-fault-injection"
         if ($LASTEXITCODE -ne 0) { throw "verify-stage1-015.cjs fault-injection failed on Desktop Web" }
@@ -650,11 +949,13 @@ try {
         $smokeOutput = Join-Path $WorkOutDir $(if ($FaultInjection) { "chrome-minigame-fault-injection.raw.json" } else { "chrome-minigame.raw.json" })
         $smokeLog = Join-Path $WorkOutDir "minigame-chrome.log"
         $verifiedOut = Join-Path $WorkOutDir $(if ($FaultInjection) { "fault-injection-verified.json" } else { "minigame-verified.json" })
-        $profile = Join-Path $env:TEMP ("godotcsx-016-mg-" + [guid]::NewGuid().ToString("N"))
-        $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
-        $listener.Start(); $port = $listener.LocalEndpoint.Port; $listener.Stop()
+        $mgPurpose = "minigame-worker:" + (Split-Path -Leaf $WorkOutDir) + $(if ($FaultInjection) { ":fault" } else { "" })
+        $profile = $null
         $server = $null; $chrome = $null
         try {
+            $profile = New-OwnedChromeProfileDir -Purpose $mgPurpose
+            $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+            $listener.Start(); $port = $listener.LocalEndpoint.Port; $listener.Stop()
             $pckTxt = Join-Path $TargetPackageDir "subpackage\assets\godot.pck.bin.txt"
             $pckPath = if (Test-Path -LiteralPath $pckTxt) { $pckTxt } else { Join-Path $TargetPackageDir "subpackage\assets\godot.pck" }
             $serverArgs = @(
@@ -669,13 +970,12 @@ try {
             )
             $server = Start-Process -WindowStyle Hidden -FilePath $node -ArgumentList $serverArgs `
                 -PassThru -RedirectStandardOutput (Join-Path $WorkOutDir "minigame-http.log") -RedirectStandardError (Join-Path $WorkOutDir "minigame-http.err")
+            Register-OwnedProcess -ProfileDir $profile -Process $server -Role "http-server" -ExecutableName "node.exe" -RequiredTokens @("serve-stage0.mjs", "$port")
             $chromeArgs = @($chromeCommonFlags) + @("--user-data-dir=`"$profile`"", "about:blank")
             $chrome = Start-Process -WindowStyle Hidden -FilePath "C:\Program Files\Google\Chrome\Application\chrome.exe" `
                 -ArgumentList $chromeArgs -PassThru
-            $until = (Get-Date).AddSeconds(30)
-            while (-not (Test-Path (Join-Path $profile "DevToolsActivePort")) -and (Get-Date) -lt $until) { Start-Sleep -Milliseconds 200 }
-            if (-not (Test-Path (Join-Path $profile "DevToolsActivePort"))) { throw "Chrome did not start for mini-game smoke ($HostProfile)." }
-            $endpoint = "http://127.0.0.1:" + (Get-Content (Join-Path $profile "DevToolsActivePort") -First 1)
+            Register-OwnedProcess -ProfileDir $profile -Process $chrome -Role "chrome" -ExecutableName "chrome.exe" -RequiredTokens @($profile)
+            $endpoint = Wait-ChromeDevToolsEndpoint -ProfileDir $profile -ContextLabel "mini-game smoke ($HostProfile)"
 
             $runnerArgs = @(
                 $miniGameChromeRunner,
@@ -696,10 +996,7 @@ try {
             & $node @runnerArgs *> $smokeLog
             if ($LASTEXITCODE -ne 0) { throw "Chrome Worker smoke ($HostProfile, fault=$FaultInjection) failed; see $smokeLog" }
         } finally {
-            if ($server -and -not $server.HasExited) { Stop-Process -Id $server.Id -ErrorAction SilentlyContinue }
-            if ($chrome -and -not $chrome.HasExited) { Stop-Process -Id $chrome.Id -ErrorAction SilentlyContinue }
-            Start-Sleep -Milliseconds 300
-            if (Test-Path -LiteralPath $profile) { Remove-Item -LiteralPath $profile -Recurse -Force -ErrorAction SilentlyContinue }
+            if ($profile) { Remove-OwnedChromeProfileDir -ProfileDir $profile -Purpose $mgPurpose }
         }
         if ($FaultInjection) {
             $fiRaw = & $node $stage1015Verifier fault-injection $smokeOutput "chrome-worker-fault-injection"
@@ -723,7 +1020,7 @@ try {
 
     if (Test-Path -LiteralPath $accOut) { throw "Refusing to overwrite completed acceptance.json: $accOut" }
     if (Test-Path -LiteralPath $sessionLogPath) { Remove-Item -LiteralPath $sessionLogPath -Force }
-    New-Item -ItemType Directory -Force -Path $outRoot, $buildRoot, $benchDir, $abDir, $soakDesktopDir, $soakWorkerDir, $soakIdeDir, $fiDesktopDir, $fiWorkerDir, $patchV2Dir, $cleanProbeDir, $diagDir, $importDir, $cwDir, $cw015Dir, $cw014Dir, $cw013Dir, $cw012Dir, $cw011Dir, $cw010Dir, $cw009Dir, $templatesDir, $ephemeralKeyDir | Out-Null
+    New-Item -ItemType Directory -Force -Path $outRoot, $buildRoot, $benchDir, $abDir, $soakDesktopDir, $soakWorkerDir, $soakIdeDir, $fiDesktopDir, $fiWorkerDir, $patchV2Dir, $cleanProbeDir, $diagDir, $importDir, $cwDir, $cw016Dir, $cw015Dir, $cw014Dir, $cw013Dir, $cw012Dir, $cw011Dir, $cw010Dir, $cw009Dir, $templatesDir, $ephemeralKeyDir | Out-Null
 
     # 1. Build new slim-2d-v2 aot-strip Web build (or read-only re-verify ExistingRunDir).
     $desktopEvidencePath = $null
@@ -861,12 +1158,12 @@ try {
                     frameDeltaP99Ms = $r.base.frameDeltaMs.p99
                     peakWasmMB = $r.base.peakWasmHeapMB
                     steadyAllocTotalMB = $r.alloc.steadyStateManagedAllocation.totalMB
-                    rawFile = ([IO.Path]::GetRelativePath($repo, $r.rawPath)).Replace('\', '/')
+                    rawFile = ([IO.Path]::GetRelativePath($abDir, $r.rawPath)).Replace('\', '/')
                 }
             } else {
                 $r = Invoke-ChromeScriptBenchmark -TargetWebDir $webDir -ExpectedAotCount $expectedAotCount -WorkOutDir $slotDir -VerifyStage1015Allocation
                 $candRec = [ordered]@{
-                    version = "stage1-016"
+                    version = $WorkOrder
                     beforeEngineMs = $r.beforeEngineMs
                     engineToFrameMs = $r.engineToFrameMs
                     firstFrameMs = $r.base.firstFrameMs
@@ -878,7 +1175,7 @@ try {
                     frameDeltaP99Ms = $r.base.frameDeltaMs.p99
                     peakWasmMB = $r.base.peakWasmHeapMB
                     steadyAllocTotalMB = $r.alloc.steadyStateManagedAllocation.totalMB
-                    rawFile = ([IO.Path]::GetRelativePath($repo, $r.rawPath)).Replace('\', '/')
+                    rawFile = ([IO.Path]::GetRelativePath($abDir, $r.rawPath)).Replace('\', '/')
                 }
             }
         }
@@ -894,7 +1191,7 @@ try {
         })
     }
     (@{ pairs = @($abPairsList) } | ConvertTo-Json -Depth 10) | Set-Content -LiteralPath $abRawPairsPath -Encoding utf8
-    $abVerifiedRaw = & $node $stage1016Verifier paired-ab $abRawPairsPath "$AbPairs" --baseline-web-dir $web015Dir --candidate-web-dir $webDir
+    $abVerifiedRaw = & $node $stage1016Verifier paired-ab $abRawPairsPath "$AbPairs" --evidence-root $abDir --baseline-web-dir $web015Dir --candidate-web-dir $webDir
     if ($LASTEXITCODE -ne 0) { throw "Fixed-cadence paired A/B analysis failed (see $abRawPairsPath)" }
     $abVerifiedRaw | Set-Content -LiteralPath $abSummaryPath -Encoding utf8
     $abSummaryObj = ($abVerifiedRaw -join "`n") | ConvertFrom-Json
@@ -1010,6 +1307,23 @@ fs.writeFileSync(path.join(process.argv[3], "data", "stage1-config.json"), JSON.
         -HostProfile "stage1-011" `
         -FaultInjection
 
+    $cw016VerifiedObj = $null
+    if ($WorkOrder -eq "stage1-017") {
+        $acc016 = Get-Content -LiteralPath (Join-Path $repo ".generated-checks\work-orders\stage1\stage1-016\implementation-02\acceptance.json") -Raw | ConvertFrom-Json
+        $pkg016 = $acc016.deliveredAcceptancePackage
+        $pkg016Dir = [IO.Path]::GetFullPath($pkg016.packageDirectory, $repo)
+        $run016Dir = [IO.Path]::GetFullPath($pkg016.buildRunDirectory, $repo)
+        $cw016VerifiedObj = Invoke-MiniGameWorkerSmoke `
+            -TargetPackageDir $pkg016Dir `
+            -TargetWebDir (Join-Path $run016Dir "web") `
+            -TargetBuildManifestPath (Join-Path $run016Dir "build-manifest.json") `
+            -TargetTemplateHashesPath (Join-Path $run016Dir "template-hashes.json") `
+            -WorkOutDir $cw016Dir `
+            -HostProfile "stage1-011" `
+            -RequireStage1011 `
+            -RequireStage1015
+    }
+
     $cw015VerifiedObj = Invoke-MiniGameWorkerSmoke `
         -TargetPackageDir $pkg015Dir `
         -TargetWebDir $web015Dir `
@@ -1103,6 +1417,7 @@ fs.writeFileSync(path.join(process.argv[3], "data", "stage1-config.json"), JSON.
     $devtoolsSoakVerified = $null
     $devtoolsSoakVerifiedPath = Join-Path $soakIdeDir "devtools-soak-verified.json"
     $devtoolsSoakNdjsonPath = $null
+    $devtoolsSoakSummaryPath = $null
     $devtoolsSoakCapturePath = $null
     $sessionStabilityRecords = [System.Collections.Generic.List[object]]::new()
 
@@ -1169,7 +1484,9 @@ fs.writeFileSync(path.join(process.argv[3], "data", "stage1-config.json"), JSON.
             if ($LASTEXITCODE -ne 0) { throw "WeChat DevTools data-patch capture script exited $LASTEXITCODE ($Label)" }
             return (($capRaw -join "`n") | ConvertFrom-Json)
         } finally {
-            if ($srvProc -and -not $srvProc.HasExited) { Stop-Process -Id $srvProc.Id -ErrorAction SilentlyContinue }
+            if ($srvProc -and -not $srvProc.HasExited) {
+                try { $srvProc.Kill($true); [void]$srvProc.WaitForExit(3000) } catch {}
+            }
         }
     }
 
@@ -1269,12 +1586,15 @@ fs.writeFileSync(path.join(process.argv[3], "data", "stage1-config.json"), JSON.
         if ($LASTEXITCODE -ne 0) { throw "Exported acceptance-panel vConsole log failed zero-edit importer verification" }
         $panelWalkthroughImported = Get-Content -LiteralPath $devtoolsPanelImportedPath -Raw | ConvertFrom-Json
 
-        # 6th Session: STAGE1-016 WeChat DevTools 10-round continuous scene soak + post-switch touch!
+        # 6th Session: STAGE1-016/017 WeChat DevTools 10-round continuous scene soak + post-switch touch with strict evidence binding!
+        $ideBatchId = "$WorkOrder/" + (Split-Path -Leaf $outRoot)
+        $ideEvidenceRunId = [guid]::NewGuid().ToString()
         $ideSoakRun = Invoke-DevToolsSessionWithSingleRetry -Label "stage1-016-scene-soak-10-rounds" -CaptureAction {
             $soakArgs = @(
                 $diagScript, "--package-dir", $pkgDir, "--run-dir", $runDir, "--module-profile", $ModuleProfile,
                 "--output-dir", $soakIdeDir, "--scene-soak", "--soak-rounds", "$DevToolsSoakRounds",
                 "--soak-min-seconds", "0", "--soak-warmup-rounds", "1",
+                "--batch-id", $ideBatchId, "--evidence-run-id", $ideEvidenceRunId,
                 "--label", "stage1-016-scene-soak-10-rounds", "--timeout-ms", "90000"
             )
             if ($DevToolsCli) { $soakArgs += @("--cli-path", $DevToolsCli) }
@@ -1286,18 +1606,29 @@ fs.writeFileSync(path.join(process.argv[3], "data", "stage1-config.json"), JSON.
         $ideSoakInfo = $ideSoakRun.info
         $devtoolsSoakCapturePath = $ideSoakInfo.outPath
         $devtoolsSoakNdjsonPath = $ideSoakInfo.soakNdjsonPath
+        $devtoolsSoakSummaryPath = $ideSoakInfo.soakSummaryPath
+        if (-not $devtoolsSoakSummaryPath -or -not (Test-Path -LiteralPath $devtoolsSoakSummaryPath)) {
+            throw "WeChat DevTools scene soak did not emit required soak-summary.json for strict binding"
+        }
         $ideSoakV = & $node $stage1016Verifier soak $devtoolsSoakNdjsonPath `
             --label "wechat-devtools-soak" `
             --env "wechat-devtools" `
             --min-rounds "$DevToolsSoakRounds" `
             --min-seconds "0" `
+            --summary $devtoolsSoakSummaryPath `
+            --preflight $preflightPath `
+            --raw-capture $devtoolsSoakCapturePath `
             --require-post-touch `
             --require-dual-script `
-            --require-tail-reconcile
+            --require-tail-reconcile `
+            --require-evidence-binding
         if ($LASTEXITCODE -ne 0) { throw "verify-stage1-016.cjs soak failed for WeChat DevTools 10-round scene soak" }
         $ideSoakV | Set-Content -LiteralPath $devtoolsSoakVerifiedPath -Encoding utf8
         $devtoolsSoakVerified = ($ideSoakV -join "`n") | ConvertFrom-Json
-        Write-Output ("STAGE1_016_DEVTOOLS_SOAK=PASS rounds=$($devtoolsSoakVerified.completedRounds) postTouch=$($devtoolsSoakVerified.postTouch.verified) peakWasmMB=$($devtoolsSoakVerified.peakWasmHeapMB)")
+        if ($devtoolsSoakVerified.evidenceBindingStatus.mode -ne "strict_stream_bound" -or $devtoolsSoakVerified.evidenceBindingStatus.cannotPassStrictStage1017Acceptance) {
+            throw "WeChat DevTools soak did not achieve strict_stream_bound mode (got $($devtoolsSoakVerified.evidenceBindingStatus.mode))"
+        }
+        Write-Output ("STAGE1_016_DEVTOOLS_SOAK=PASS rounds=$($devtoolsSoakVerified.completedRounds) postTouch=$($devtoolsSoakVerified.postTouch.verified) binding=$($devtoolsSoakVerified.evidenceBindingStatus.mode) peakWasmMB=$($devtoolsSoakVerified.peakWasmHeapMB)")
     }
 
     # 13. Line-by-line startup log comparison across Desktop Web, Chrome Worker, and WeChat DevTools against STAGE1-015 baseline!
@@ -1383,17 +1714,31 @@ fs.writeFileSync(path.join(process.argv[3], "data", "stage1-config.json"), JSON.
         throw "Inconsistent test pass counts (real time $unitPassCount, +30 days $futurePassCount)"
     }
 
-    # 15. Assemble comprehensive MB-only acceptance.json.
+    # 15. Write Chrome temp hygiene audit & assert zero leftovers/surviving processes before writing acceptance.json.
+    $chromeTempHygieneSummary = Write-ChromeTempHygieneReport -ThrowOnWriteError $true
+    if (-not $chromeTempHygieneSummary.allCleanupSucceeded) {
+        throw "Chrome temporary profile hygiene check failed (leftovers=$($chromeTempHygieneSummary.leftoverCount), cleanupFailed=$($chromeTempHygieneSummary.cleanupFailedCount), survivingProcesses=$($chromeTempHygieneSummary.survivingProcessTotal)); see $chromeTempHygienePath"
+    }
+
+    # 16. Assemble comprehensive MB-only acceptance.json (enforce strict_stream_bound on ALL 3 soak environments!).
     $relPath = { param($p) if ($p) { ([IO.Path]::GetRelativePath($repo, $p)).Replace('\', '/') } else { $null } }
+    $desktopStrictOk = [bool]($desktopSoakRes.verified.passed -and $desktopSoakRes.verified.evidenceBindingStatus.mode -eq "strict_stream_bound" -and (-not $desktopSoakRes.verified.evidenceBindingStatus.cannotPassStrictStage1017Acceptance))
+    $workerStrictOk = [bool]($workerSoakRes.verified.passed -and $workerSoakRes.verified.evidenceBindingStatus.mode -eq "strict_stream_bound" -and (-not $workerSoakRes.verified.evidenceBindingStatus.cannotPassStrictStage1017Acceptance))
+    $ideStrictOk = [bool]($devtoolsSoakVerified -and $devtoolsSoakVerified.passed -and $devtoolsSoakVerified.postTouch.verified -and $devtoolsSoakVerified.evidenceBindingStatus.mode -eq "strict_stream_bound" -and (-not $devtoolsSoakVerified.evidenceBindingStatus.cannotPassStrictStage1017Acceptance))
+    if ($WorkOrder -eq "stage1-017") {
+        if (-not $desktopStrictOk) { throw "STAGE1-017 forbids non-strict Desktop Web soak acceptance" }
+        if (-not $workerStrictOk) { throw "STAGE1-017 forbids non-strict Chrome Worker soak acceptance" }
+        if ($devtoolsSoakVerified -and (-not $ideStrictOk)) { throw "STAGE1-017 forbids legacy_read_only WeChat DevTools soak acceptance" }
+    }
     $ideBootPassed = [bool]($devtoolsRuntimeVerified -and $devtoolsRuntimeVerified.status -eq "passed" -and $devtoolsStage1015Obj -and $devtoolsStage1015Obj.status -eq "passed")
     $ideInjPassed = [bool]($audioInjVerified -and $audioInjVerified.status -eq "passed" -and $audioInjVerified.touchChain.status -eq "passed" -and $audioInjVerified.resumeChain.status -eq "passed" -and $audioInjVerified.hostAudioChain.status -eq "passed" -and $audioInjVerified.wechatHostAudioProgressStatus -eq "passed")
     $idePatchAppliedPassed = [bool]($patchAppliedVerified -and $patchAppliedVerified.status -eq "passed" -and $patchAppliedParsed -and $patchAppliedParsed.status -eq "APPLIED")
     $idePatchFallbackPassed = [bool]($patchFallbackVerified -and $patchFallbackVerified.status -eq "passed" -and $patchFallbackParsed -and $patchFallbackParsed.status -eq "FALLBACK_BASE")
     $idePanelPassed = [bool]($panelWalkthroughImported -and $panelWalkthroughImported.verified.status -eq "passed" -and $panelWalkthroughImported.importInfo.rawInputFormat -eq "chunked-compressed" -and $panelWalkthroughImported.sourceEnvelope.naclSelfTest -and $panelWalkthroughImported.sourceEnvelope.naclSelfTest.ok)
-    $ideSoakPassed = [bool]($devtoolsSoakVerified -and $devtoolsSoakVerified.passed -and $devtoolsSoakVerified.postTouch.verified)
+    $ideSoakPassed = $ideStrictOk
 
     $acceptance = [ordered]@{
-        workOrder = "STAGE1-016"
+        workOrder = $WorkOrder.ToUpperInvariant()
         deliveryRound = (Split-Path -Leaf $outRoot)
         unitStandard = "MB (1 MB = 1,048,576 bytes)"
         generatedAt = [DateTime]::UtcNow.ToString("o")
@@ -1470,7 +1815,9 @@ fs.writeFileSync(path.join(process.argv[3], "data", "stage1-config.json"), JSON.
                 jsHeapPeakAllSamplesMB = $desktopSoakRes.verified.jsHeapPeakAllSamplesMB
                 jsHeapPeakRoundPointsMB = $desktopSoakRes.verified.jsHeapPeakRoundPointsMB
                 strictlyRisingMetrics = @($desktopSoakRes.verified.strictlyRisingMetrics)
+                evidenceBindingStatus = $desktopSoakRes.verified.evidenceBindingStatus
                 clockAlignment = $desktopSoakRes.verified.clockAlignment
+                frameRateObservability = $desktopSoakRes.verified.frameRateObservability
                 trends = $desktopSoakRes.verified.trends
                 frameTiming = $desktopSoakRes.verified.frameTiming
                 postGc = $desktopSoakRes.verified.postGc
@@ -1489,7 +1836,9 @@ fs.writeFileSync(path.join(process.argv[3], "data", "stage1-config.json"), JSON.
                 peakWasmHeapMB = $workerSoakRes.verified.peakWasmHeapMB
                 workerJsHeapAvailability = $workerSoakRes.verified.workerJsHeapAvailability
                 strictlyRisingMetrics = @($workerSoakRes.verified.strictlyRisingMetrics)
+                evidenceBindingStatus = $workerSoakRes.verified.evidenceBindingStatus
                 clockAlignment = $workerSoakRes.verified.clockAlignment
+                frameRateObservability = $workerSoakRes.verified.frameRateObservability
                 trends = $workerSoakRes.verified.trends
                 frameTiming = $workerSoakRes.verified.frameTiming
                 postGc = $workerSoakRes.verified.postGc
@@ -1507,11 +1856,14 @@ fs.writeFileSync(path.join(process.argv[3], "data", "stage1-config.json"), JSON.
                 peakWasmHeapMB = if ($devtoolsSoakVerified) { $devtoolsSoakVerified.peakWasmHeapMB } else { $null }
                 postTouch = if ($devtoolsSoakVerified) { $devtoolsSoakVerified.postTouch } else { $null }
                 strictlyRisingMetrics = if ($devtoolsSoakVerified) { @($devtoolsSoakVerified.strictlyRisingMetrics) } else { @() }
+                evidenceBindingStatus = if ($devtoolsSoakVerified) { $devtoolsSoakVerified.evidenceBindingStatus } else { $null }
                 clockAlignment = if ($devtoolsSoakVerified) { $devtoolsSoakVerified.clockAlignment } else { $null }
+                frameRateObservability = if ($devtoolsSoakVerified) { $devtoolsSoakVerified.frameRateObservability } else { $null }
                 trends = if ($devtoolsSoakVerified) { $devtoolsSoakVerified.trends } else { $null }
                 frameTiming = if ($devtoolsSoakVerified) { $devtoolsSoakVerified.frameTiming } else { $null }
                 postGc = if ($devtoolsSoakVerified) { $devtoolsSoakVerified.postGc } else { $null }
                 ndjsonEvidence = if ($devtoolsSoakNdjsonPath) { (& $relPath $devtoolsSoakNdjsonPath) } else { $null }
+                summaryEvidence = if ($devtoolsSoakSummaryPath) { (& $relPath $devtoolsSoakSummaryPath) } else { $null }
                 rawCapture = if ($devtoolsSoakCapturePath) { (& $relPath $devtoolsSoakCapturePath) } else { $null }
                 verifiedEvidence = if ($devtoolsSoakVerified) { (& $relPath $devtoolsSoakVerifiedPath) } else { $null }
             }
@@ -1579,6 +1931,16 @@ fs.writeFileSync(path.join(process.argv[3], "data", "stage1-config.json"), JSON.
             sessions = @($sessionStabilityRecords)
             totalRetries = (@($sessionStabilityRecords | Where-Object { $_.retried })).Count
         }
+        runnerHygiene = [ordered]@{
+            chromeTempHygiene = [ordered]@{
+                status = "passed"
+                totalManagedProfiles = $chromeTempHygieneSummary.totalManagedProfiles
+                removedCount = $chromeTempHygieneSummary.removedCount
+                leftoverCount = $chromeTempHygieneSummary.leftoverCount
+                evidence = (& $relPath $chromeTempHygienePath)
+            }
+            consoleHygieneEvidence = (& $relPath $consoleHygienePath)
+        }
         environmentAccounting = [ordered]@{
             automatedTestsAndRegressions = [ordered]@{
                 status = "passed"
@@ -1587,7 +1949,8 @@ fs.writeFileSync(path.join(process.argv[3], "data", "stage1-config.json"), JSON.
                 evidencePlus30Days = (& $relPath $futureLogPath)
                 evidence = (& $relPath $testLogPath)
             }
-            chromeWorkerStage1016Regression = [ordered]@{ status = if ($cwVerifiedObj -and $cwVerifiedObj.fatalCount -eq 0 -and $workerStage1015Obj.status -eq "passed") { "passed" } else { "failed" }; packageFingerprint = $cwVerifiedObj.packageFingerprint; fatalCount = $cwVerifiedObj.fatalCount; peakWasmMemoryMB = $cwVerifiedObj.peakWasmMemoryMB; evidence = (& $relPath $chromeWorkerVerifiedPath) }
+            chromeWorkerCurrentRegression = [ordered]@{ status = if ($cwVerifiedObj -and $cwVerifiedObj.fatalCount -eq 0 -and $workerStage1015Obj.status -eq "passed") { "passed" } else { "failed" }; packageFingerprint = $cwVerifiedObj.packageFingerprint; fatalCount = $cwVerifiedObj.fatalCount; peakWasmMemoryMB = $cwVerifiedObj.peakWasmMemoryMB; evidence = (& $relPath $chromeWorkerVerifiedPath) }
+            chromeWorkerStage1016Regression = if ($WorkOrder -eq "stage1-017") { [ordered]@{ status = if ($cw016VerifiedObj -and $cw016VerifiedObj.fatalCount -eq 0) { "passed" } else { "failed" }; packageFingerprint = $cw016VerifiedObj.packageFingerprint; fatalCount = $cw016VerifiedObj.fatalCount; evidence = (& $relPath $chromeWorker016VerifiedPath) } } else { [ordered]@{ status = if ($cwVerifiedObj -and $cwVerifiedObj.fatalCount -eq 0 -and $workerStage1015Obj.status -eq "passed") { "passed" } else { "failed" }; packageFingerprint = $cwVerifiedObj.packageFingerprint; fatalCount = $cwVerifiedObj.fatalCount; peakWasmMemoryMB = $cwVerifiedObj.peakWasmMemoryMB; evidence = (& $relPath $chromeWorkerVerifiedPath) } }
             chromeWorkerLegacy015Regression = [ordered]@{ status = if ($cw015VerifiedObj -and $cw015VerifiedObj.fatalCount -eq 0) { "passed" } else { "failed" }; packageFingerprint = $cw015VerifiedObj.packageFingerprint; fatalCount = $cw015VerifiedObj.fatalCount; evidence = (& $relPath $chromeWorker015VerifiedPath) }
             chromeWorkerLegacy014Regression = [ordered]@{ status = if ($cw014VerifiedObj -and $cw014VerifiedObj.fatalCount -eq 0) { "passed" } else { "failed" }; packageFingerprint = $cw014VerifiedObj.packageFingerprint; fatalCount = $cw014VerifiedObj.fatalCount; evidence = (& $relPath $chromeWorker014VerifiedPath) }
             chromeWorkerLegacy013Regression = [ordered]@{ status = if ($cw013VerifiedObj -and $cw013VerifiedObj.fatalCount -eq 0) { "passed" } else { "failed" }; packageFingerprint = $cw013VerifiedObj.packageFingerprint; fatalCount = $cw013VerifiedObj.fatalCount; evidence = (& $relPath $chromeWorker013VerifiedPath) }
@@ -1604,7 +1967,7 @@ fs.writeFileSync(path.join(process.argv[3], "data", "stage1-config.json"), JSON.
             wechatDevToolsSceneSoak10Rounds = [ordered]@{ status = if ($ideSoakPassed) { "passed" } else { "blocked" }; completedRounds = if ($devtoolsSoakVerified) { $devtoolsSoakVerified.completedRounds } else { $null }; postTouchVerified = if ($devtoolsSoakVerified) { $devtoolsSoakVerified.postTouch.verified } else { $null }; evidence = if ($devtoolsSoakVerified) { (& $relPath $devtoolsSoakVerifiedPath) } else { $null } }
             androidDevice = [ordered]@{
                 status = "blocked"
-                blockingReasons = @("No preview QR generated and no physical Android device run performed within STAGE1-016 scope.")
+                blockingReasons = @("No preview QR generated and no physical Android device run performed within $($WorkOrder.ToUpperInvariant()) scope.")
                 captureTemplate = (& $relPath (Join-Path $templatesDir "android-device-capture-template.json"))
             }
             iosHighPerfOn = [ordered]@{
@@ -1623,6 +1986,19 @@ fs.writeFileSync(path.join(process.argv[3], "data", "stage1-config.json"), JSON.
     $acceptance | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $accOut -Encoding utf8
     Write-Output "STAGE1_016_ACCEPTANCE_WRITTEN=$accOut"
 } finally {
+    # Clean up any active owned Chrome profiles that were not already cleaned by local finally blocks (e.g. failure between create and local try)
+    if ($activeOwnedChromeProfiles.Count -gt 0) {
+        $remainingPairs = @($activeOwnedChromeProfiles.GetEnumerator() | ForEach-Object { [pscustomobject]@{ Dir = $_.Key; Purpose = $_.Value } })
+        foreach ($item in $remainingPairs) {
+            try { Remove-OwnedChromeProfileDir -ProfileDir $item.Dir -Purpose ($item.Purpose + ":finally-fallback") } catch {
+                [Console]::Error.WriteLine("ERROR in finally-fallback cleanup for $($item.Dir): $($_.Exception.Message)")
+            }
+        }
+    }
+    if (Test-Path -LiteralPath $outRoot -PathType Container) {
+        # Always write chrome-temp-hygiene.json even on failure/abort so every created temp resource & leftover is recorded!
+        [void](Write-ChromeTempHygieneReport -ThrowOnWriteError $false)
+    }
     if (Test-Path -LiteralPath $ephemeralKeyDir) {
         Remove-Item -LiteralPath $ephemeralKeyDir -Recurse -Force -ErrorAction SilentlyContinue
     }
@@ -1631,5 +2007,36 @@ fs.writeFileSync(path.join(process.argv[3], "data", "stage1-config.json"), JSON.
     if ($null -ne $prevDotnetFirstTime) { $env:DOTNET_SKIP_FIRST_TIME_EXPERIENCE = $prevDotnetFirstTime } else { Remove-Item Env:DOTNET_SKIP_FIRST_TIME_EXPERIENCE -ErrorAction SilentlyContinue }
     if ($null -ne $prevDotnetTelemetry) { $env:DOTNET_CLI_TELEMETRY_OPTOUT = $prevDotnetTelemetry } else { Remove-Item Env:DOTNET_CLI_TELEMETRY_OPTOUT -ErrorAction SilentlyContinue }
     $OutputEncoding = $prevOutputEncoding
+    try { if ($null -ne $prevConsoleInputEncoding) { [Console]::InputEncoding = $prevConsoleInputEncoding } } catch {}
     try { if ($null -ne $prevConsoleOutputEncoding) { [Console]::OutputEncoding = $prevConsoleOutputEncoding } } catch {}
+    if ($consoleBeforeSnapshot.hasConsole) {
+        try {
+            if ($consoleBeforeSnapshot.consoleInputCodePage -gt 0) { [void][GodotCsxConsoleCpNative]::SetConsoleCP([uint32]$consoleBeforeSnapshot.consoleInputCodePage) }
+            if ($consoleBeforeSnapshot.consoleOutputCodePage -gt 0) { [void][GodotCsxConsoleCpNative]::SetConsoleOutputCP([uint32]$consoleBeforeSnapshot.consoleOutputCodePage) }
+        } catch {}
+    }
+    $consoleAfterSnapshot = Get-ConsoleHygieneSnapshot
+    if (Test-Path -LiteralPath $outRoot -PathType Container) {
+        $consoleHygieneReport = [ordered]@{
+            workOrder = $WorkOrder.ToUpperInvariant()
+            before = $consoleBeforeSnapshot
+            after = $consoleAfterSnapshot
+            restoredExactMatch = if ($consoleBeforeSnapshot.hasConsole) {
+                ($consoleAfterSnapshot.consoleInputCodePage -eq $consoleBeforeSnapshot.consoleInputCodePage) -and
+                ($consoleAfterSnapshot.consoleOutputCodePage -eq $consoleBeforeSnapshot.consoleOutputCodePage) -and
+                ($consoleAfterSnapshot.dotNetConsoleInputEncodingCodePage -eq $consoleBeforeSnapshot.dotNetConsoleInputEncodingCodePage) -and
+                ($consoleAfterSnapshot.dotNetConsoleOutputEncodingCodePage -eq $consoleBeforeSnapshot.dotNetConsoleOutputEncodingCodePage) -and
+                ($consoleAfterSnapshot.psOutputEncodingCodePage -eq $consoleBeforeSnapshot.psOutputEncodingCodePage)
+            } else {
+                (-not $consoleAfterSnapshot.hasConsole) -and
+                ($consoleAfterSnapshot.psOutputEncodingCodePage -eq $consoleBeforeSnapshot.psOutputEncodingCodePage)
+            }
+            note = "Session-only console code page & encoding restoration; user and system registry settings are never modified."
+        }
+        try {
+            $consoleHygieneReport | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $consoleHygienePath -Encoding utf8
+        } catch {
+            [Console]::Error.WriteLine("ERROR writing console-hygiene.json: $($_.Exception.Message)")
+        }
+    }
 }

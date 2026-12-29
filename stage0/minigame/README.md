@@ -235,3 +235,29 @@ node stage0/minigame/import-wechat-evidence.cjs summarize `
   --inputs <dir>/devtools-manual.json <dir>/android-imported.json <dir>/ios-on-imported.json <dir>/ios-off-imported.json `
   --output <dir>/multi-env-summary.json
 ```
+
+---
+
+## 5. STAGE1-017 Soak Evidence Hardening & Runner Hygiene
+
+`stage0/web/editor/run-stage1-017.ps1` reuses the verified `slim-2d-v2` Web build read-only (defaulting to `stage1-016/implementation-02`) and runs the full STAGE1-016/017 acceptance matrix with strict evidence binding and runner hygiene:
+
+```powershell
+# Full STAGE1-017 verification (PowerShell 7; auto-selects rerun-01, rerun-02... if implementation-01/acceptance.json exists)
+pwsh -NoProfile -File stage0/web/editor/run-stage1-017.ps1 `
+  -AppIdConfig "<path-to-authorized-public-project.config.json>"
+```
+
+Key guarantees enforced by `stage0/web/memory-diagnostic-lib.cjs`, `stage0/web/runner-hygiene-lib.cjs`, and `stage0/web/editor/verify-stage1-016.cjs`:
+1. **Per-round slope memory convergence**: `evaluateDiagnosticCheckpoints` computes per-segment `slopeMBPerRound` across arbitrary (including unequal) checkpoint intervals, rejecting slow uniform linear growth (`insufficient_convergence_evidence`) as well as hard-ceiling breaches (`confirmed_growth`).
+2. **Stream integrity & anti-cross-batch binding (`--require-evidence-binding`)**: Soak runners emit `GODOTCSX_SOAK_RUN_HEADER` (`seq: 0`) plus per-record `seq`/`evidenceRunId`, SHA-256 digests (`ndjsonSha256`, `canonicalRecordsSha256`), and diagnostic `linkedFormalRun`; legacy 016 records remain readable read-only without `--require-evidence-binding` with `evidenceBindingStatus.mode = "legacy_read_only"` and `cannotPassStrictStage1017Acceptance = true`.
+3. **WeChat DevTools tight clocks**: `max(0.10 s, 25%)` per round step, `max(0.25 s, 8%)` full span, wall vs monotonic coherence, and `BASELINE -> FINAL` span reconciliation.
+4. **Paired A/B path containment (`--evidence-root`)**: Every `rawFile` must canonically resolve strictly inside `--evidence-root` (rejecting absolute escapes, `..` traversal, sibling-prefix paths, symlinks/NTFS junctions, and external copies) while keeping normal directory relocation working via relative paths.
+5. **Frame rate observability**: `frameRateObservability` reports measured FPS, implied refresh Hz, and throttling assessment; soak pass/fail never depends on raw FPS, while performance comparisons rely exclusively on cadence-matched alternating A/B pairs.
+6. **Owned Chrome temp hygiene (`chrome-temp-hygiene.json`)**: Every Chrome profile directory carries `.godotcsx-owned-temp.json`; only owned process trees are terminated (`taskkill /F /T /PID`), canonical containment inside `os.tmpdir()` and ownership are verified, symlinks/junctions are never followed, and historical directories or unrelated processes are never touched.
+7. **Console code page restoration (`console-hygiene.json`)**: Session-only capture/restore of Windows console input/output code pages across PowerShell 7, Git Bash, and `runDevToolsCli` (`cli.bat`) on success, failure, and timeout without altering user or system registry settings.
+
+Self-contained verification suite (zero `.generated-checks/` dependency):
+```powershell
+node --test stage0/web/editor/verify-stage1-017.test.cjs
+```

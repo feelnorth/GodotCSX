@@ -28,6 +28,8 @@ const maxTimeoutMs = Math.max(
 );
 const artifactDirectory = readArgument('--artifact-directory');
 const viewport = readArgument('--viewport', '1280x800').split('x').map(Number);
+const batchId = readArgument('--batch-id', `desktop-soak-${new Date().toISOString().replace(/[:.]/g, '-')}`);
+const evidenceRunId = readArgument('--evidence-run-id', crypto.randomUUID());
 
 if (!testUrl || !outputDir) {
   throw new Error('Usage: node run-chrome-soak.mjs --url <url> --output-dir <dir> [--rounds 300] [--min-seconds 600] [--chrome-endpoint http://127.0.0.1:9223]');
@@ -40,19 +42,55 @@ const summaryPath = path.join(resolvedOutDir, 'chrome-soak-summary.json');
 fs.writeFileSync(ndjsonPath, '', 'utf8');
 
 const artifacts = [];
+const buildIdentity = {};
 if (artifactDirectory) {
   for (const name of ['godot.wasm', 'godot.pck', 'godot.js']) {
     const bytes = await fsp.readFile(path.join(artifactDirectory, name));
+    const hash = crypto.createHash('sha256').update(bytes).digest('hex');
     artifacts.push({
       name,
       bytes: bytes.length,
       mb: toMB(bytes.length),
-      sha256: crypto.createHash('sha256').update(bytes).digest('hex'),
+      sha256: hash,
     });
+    if (name === 'godot.wasm') buildIdentity.wasmSha256 = hash;
+    else if (name === 'godot.pck') buildIdentity.pckSha256 = hash;
+    else if (name === 'godot.js') buildIdentity.godotJsSha256 = hash;
   }
 }
 
 const startedAt = new Date().toISOString();
+let nextSeq = 0;
+let ndjsonLineCount = 0;
+const canonicalHash = crypto.createHash('sha256');
+const rawFileHash = crypto.createHash('sha256');
+
+function appendNdjson(obj) {
+  const stamped = {
+    seq: nextSeq++,
+    evidenceRunId,
+    ...obj,
+  };
+  const line = `${JSON.stringify(stamped)}\n`;
+  fs.appendFileSync(ndjsonPath, line, 'utf8');
+  ndjsonLineCount++;
+  rawFileHash.update(line, 'utf8');
+  canonicalHash.update(JSON.stringify(stamped) + '\n', 'utf8');
+}
+
+appendNdjson({
+  type: 'GODOTCSX_SOAK_RUN_HEADER',
+  wallIso: startedAt,
+  payload: {
+    schema: 3,
+    evidenceRunId,
+    batchId,
+    environment: 'desktop-web-chrome',
+    route,
+    startedAt,
+    buildIdentity,
+  },
+});
 const hostSampleStart = performance.now();
 let lastCpuTimes = os.cpus().map(cpu => ({ ...cpu.times }));
 function sampleHostResources() {
@@ -123,10 +161,6 @@ const SOAK_PREFIXES = [
   'GODOTCSX_SOAK_POST_TOUCH=',
   'GODOTCSX_CHECK_SCENE_SOAK=',
 ];
-
-function appendNdjson(obj) {
-  fs.appendFileSync(ndjsonPath, `${JSON.stringify(obj)}\n`, 'utf8');
-}
 
 async function sampleJsHeapViaCdp(samplingPoint, isStablePoint) {
   const heapRes = await call('Runtime.getHeapUsage', {}, 5000).catch(() => null);
@@ -336,8 +370,25 @@ try {
     && failedRequests.length === 0
   );
 
+  const ndjsonByteLength = fs.statSync(ndjsonPath).size;
+  const evidenceBinding = {
+    schema: 3,
+    evidenceRunId,
+    batchId,
+    environment: 'desktop-web-chrome',
+    hostBootId: soakConfig?.host_boot_id || soakBaseline?.host_boot_id || null,
+    buildIdentity,
+    ndjsonFileName: path.basename(ndjsonPath),
+    ndjsonLineCount,
+    ndjsonByteLength,
+    ndjsonSha256: rawFileHash.digest('hex'),
+    canonicalRecordsSha256: canonicalHash.digest('hex'),
+    recordSequenceStart: 0,
+    recordSequenceEnd: nextSeq - 1,
+  };
+
   const summary = {
-    schema: 2,
+    schema: 3,
     environment: 'desktop-web-chrome',
     unitStandard: 'MB (1 MB = 1,048,576 bytes)',
     route,
@@ -346,6 +397,7 @@ try {
     finishedAt: new Date().toISOString(),
     wallDurationSec: Number(((Date.now() - Date.parse(startedAt)) / 1000).toFixed(3)),
     requested: { rounds, minSeconds, warmupRounds, postGc, postTouch, stallTimeoutMs },
+    evidenceBinding,
     browser,
     host: {
       platform: os.platform(),

@@ -19,6 +19,7 @@ const {
   classifyDevToolsCaptureOutcome,
 } = require('./wechat-devtools-lib.cjs');
 const { stageAcceptancePanelCopy } = require('./generate-wechat-preview-qr.cjs');
+const { extractDevToolsSoakEvents } = require('./soak-capture-parser.cjs');
 
 function readOsClipboardText() {
   if (process.platform === 'win32') {
@@ -66,6 +67,8 @@ function parseArgs(argv) {
     soakWarmupRounds: 1,
     soakPostTouch: true,
     soakPostGc: true,
+    batchId: null,
+    evidenceRunId: null,
     label: null,
   };
   for (let i = 0; i < argv.length; i++) {
@@ -99,6 +102,8 @@ function parseArgs(argv) {
     else if (a === '--soak-warmup-rounds') opts.soakWarmupRounds = Number(argv[++i]);
     else if (a === '--no-soak-post-touch') opts.soakPostTouch = false;
     else if (a === '--no-soak-post-gc') opts.soakPostGc = false;
+    else if (a === '--batch-id') opts.batchId = argv[++i];
+    else if (a === '--evidence-run-id') opts.evidenceRunId = argv[++i];
     else if (a === '--label') opts.label = argv[++i];
     else throw new Error(`Unknown option: ${a}`);
   }
@@ -696,6 +701,7 @@ async function main() {
     runId,
     capturedAt: new Date().toISOString(),
     sourcePackageFingerprint: preflight.packageFingerprint,
+    sourceRuntimePayloadFingerprint: preflight.runtimePayloadFingerprint || null,
     wasmDecompressedSha256: preflight.hashes.wasmDecompressedSha256,
     pckSha256: preflight.hashes.pckSha256,
     variant: preflight.variant,
@@ -814,56 +820,139 @@ async function main() {
   }
 
   const outPath = path.join(outputDir, `${runId}-capture.redacted.json`);
+  const captureJsonText = `${JSON.stringify(result, null, 2)}\n`;
+  fs.writeFileSync(outPath, captureJsonText, 'utf8');
+  const captureFileSha256 = crypto.createHash('sha256').update(captureJsonText, 'utf8').digest('hex');
+
   let soakNdjsonPath = null;
+  let soakSummaryPath = null;
   if (opts.sceneSoak) {
+    const cryptoMod = crypto;
+    const soakEvidenceRunId = opts.evidenceRunId || `ide-soak-${runId}`;
+    const soakBatchId = opts.batchId || opts.label || `wechat-devtools/${runId}`;
     soakNdjsonPath = path.join(outputDir, `${runId}-soak-rounds.ndjson`);
-    const ndjsonLines = [];
-    for (const rec of redactedRecords) {
-      const text = String(rec.text || '');
-      if (
-        text.startsWith('GODOTCSX_SOAK_CONFIG=')
-        || text.startsWith('GODOTCSX_SOAK_BASELINE=')
-        || text.startsWith('GODOTCSX_SOAK_HEARTBEAT=')
-        || text.startsWith('GODOTCSX_SOAK_ROUND=')
-        || text.startsWith('GODOTCSX_SOAK_FINAL=')
-        || text.startsWith('GODOTCSX_SCENE_SOAK_SUMMARY=')
-        || text.startsWith('GODOTCSX_SOAK_POST_GC=')
-        || text.startsWith('GODOTCSX_SOAK_READY_FOR_POST_TOUCH=')
-        || text.startsWith('GODOTCSX_SOAK_POST_TOUCH=')
-        || text.startsWith('GODOTCSX_CSHARP_TOUCH ')
-        || text.startsWith('GODOTCSX_HUD_TOUCH_FEEDBACK ')
-        || text.startsWith('GODOTCSX_CHECK_SCENE_SOAK=')
-      ) {
-        const sp = text.indexOf(' ');
-        const eq = text.indexOf('=');
-        const type = (eq > 0 && (sp < 0 || eq < sp)) ? text.slice(0, eq) : (sp > 0 ? text.slice(0, sp) : text);
-        let payload = null;
-        if (eq > 0 && (sp < 0 || eq < sp) && text[eq + 1] === '{') {
-          try { payload = JSON.parse(text.slice(eq + 1)); } catch {}
-        }
-        ndjsonLines.push(JSON.stringify({
-          type,
-          t: rec.t,
-          tMono: rec.tMono,
-          raw: text,
-          payload,
-          jsHeap: {
-            available: false,
-            usedBytes: null,
-            usedMB: null,
-            reason: 'WeChat DevTools MiniGame runtime does not expose V8 performance.memory in game.js',
-          },
-        }));
-      }
-    }
-    fs.writeFileSync(soakNdjsonPath, ndjsonLines.length ? `${ndjsonLines.join('\n')}\n` : '', 'utf8');
-    result.soakNdjsonPath = soakNdjsonPath;
+    soakSummaryPath = path.join(outputDir, `${runId}-soak-summary.json`);
+
+    const buildIdentity = {
+      packageFingerprint: String(preflight.packageFingerprint).toLowerCase(),
+      runtimePayloadFingerprint: preflight.runtimePayloadFingerprint ? String(preflight.runtimePayloadFingerprint).toLowerCase() : null,
+      wasmSha256: String(preflight.hashes.wasmDecompressedSha256).toLowerCase(),
+      pckSha256: String(preflight.hashes.pckSha256).toLowerCase(),
+    };
+
+    const extracted = extractDevToolsSoakEvents(redactedRecords, { strict: false });
+    const soakConfig = extracted.singletons.soakConfig;
+    const soakBaseline = extracted.singletons.soakBaseline;
+    const soakFinal = extracted.singletons.soakFinal;
+    const soakSummary = extracted.singletons.soakSummary;
+    const soakPostGc = extracted.singletons.soakPostGc;
+    const derivedEntries = extracted.events.map(ev => ({
+      captureRecordIndex: ev.captureRecordIndex,
+      type: ev.type,
+      t: ev.t,
+      tMono: ev.tMono,
+      raw: ev.raw,
+      payload: ev.payload,
+      jsHeap: {
+        available: false,
+        usedBytes: null,
+        usedMB: null,
+        reason: 'WeChat DevTools MiniGame runtime does not expose V8 performance.memory in game.js',
+      },
+    }));
+
+    const hostBootId = soakConfig?.host_boot_id || soakBaseline?.host_boot_id || soakFinal?.host_boot_id || null;
+    const headerRec = {
+      seq: 0,
+      evidenceRunId: soakEvidenceRunId,
+      type: 'GODOTCSX_SOAK_RUN_HEADER',
+      wallIso: result.capturedAt,
+      payload: {
+        schema: 3,
+        evidenceRunId: soakEvidenceRunId,
+        batchId: soakBatchId,
+        environment: 'wechat-devtools',
+        hostBootId,
+        captureRunId: runId,
+        captureFileName: path.basename(outPath),
+        captureFileSha256,
+        startedAt: result.capturedAt,
+        buildIdentity,
+        targetRounds: opts.soakRounds,
+        minSeconds: opts.soakMinSeconds,
+      },
+    };
+    const allBoundRecords = [
+      headerRec,
+      ...derivedEntries.map((entry, idx) => ({
+        seq: idx + 1,
+        evidenceRunId: soakEvidenceRunId,
+        ...entry,
+      })),
+    ];
+    const ndjsonText = allBoundRecords.map(r => `${JSON.stringify(r)}\n`).join('');
+    fs.writeFileSync(soakNdjsonPath, ndjsonText, 'utf8');
+    const ndjsonSha256 = cryptoMod.createHash('sha256').update(ndjsonText, 'utf8').digest('hex');
+
+    const soakSummaryDoc = {
+      schema: 3,
+      environment: 'wechat-devtools',
+      unitStandard: 'MB (1 MB = 1,048,576 bytes)',
+      capturedAt: result.capturedAt,
+      captureRunId: runId,
+      captureFileName: path.basename(outPath),
+      captureFileSha256,
+      wallDurationSec: Number(((result.timing.totalSessionDurationMs || 0) / 1000).toFixed(3)),
+      requested: {
+        rounds: opts.soakRounds,
+        minSeconds: opts.soakMinSeconds,
+        warmupRounds: opts.soakWarmupRounds,
+        postTouch: opts.soakPostTouch,
+        postGc: opts.soakPostGc,
+      },
+      packageVerification: {
+        packageFingerprint: buildIdentity.packageFingerprint,
+        runtimePayloadFingerprint: buildIdentity.runtimePayloadFingerprint,
+        wasmDecompressedSha256: buildIdentity.wasmSha256,
+        pckSha256: buildIdentity.pckSha256,
+        allNonEntryFilesIdentical: Boolean(result.payloadIntegrity?.allNonEntryFilesIdentical),
+        entryWrapperVerified: Boolean(result.payloadIntegrity?.entryWrapperVerified),
+      },
+      evidenceBinding: {
+        schema: 3,
+        evidenceRunId: soakEvidenceRunId,
+        batchId: soakBatchId,
+        environment: 'wechat-devtools',
+        hostBootId,
+        captureRunId: runId,
+        captureFileName: path.basename(outPath),
+        captureFileSha256,
+        buildIdentity,
+        ndjsonFileName: path.basename(soakNdjsonPath),
+        ndjsonLineCount: allBoundRecords.length,
+        ndjsonByteLength: Buffer.byteLength(ndjsonText, 'utf8'),
+        ndjsonSha256,
+        canonicalRecordsSha256: ndjsonSha256,
+        recordSequenceStart: 0,
+        recordSequenceEnd: allBoundRecords.length - 1,
+      },
+      soakConfig,
+      soakBaseline,
+      soakFinal,
+      soakSummary,
+      soakPostGc,
+      fatalEvents: extracted.fatalRecords,
+      failedRequests: [],
+      parseErrors: extracted.parseErrors,
+      passed: result.completionStatus === 'complete' && !result.failureCategory && extracted.fatalRecords.length === 0 && extracted.parseErrors.length === 0,
+    };
+    fs.writeFileSync(soakSummaryPath, `${JSON.stringify(soakSummaryDoc, null, 2)}\n`, 'utf8');
   }
-  fs.writeFileSync(outPath, `${JSON.stringify(result, null, 2)}\n`, 'utf8');
   console.log(JSON.stringify({
     runId,
     outPath,
     soakNdjsonPath,
+    soakSummaryPath,
     vconsoleExportPath,
     vconsoleExport: result.vconsoleExport || null,
     panelExportPath: vconsoleExportPath || clipboardRoundTripPath || panelExportPath,

@@ -325,9 +325,10 @@ function makeSyntheticSoakBundle({
   }
 
   const finalElapsed = Number((rounds * stepSec).toFixed(3));
-  const finalOffsetMs = 1000 + Math.round(finalElapsed * 1000);
+  const tailTouchSec = includePostTouch ? 0.22 : 0.04;
+  const finalOffsetMs = 500 + Math.round((finalElapsed + tailTouchSec) * 1000);
   if (includePostTouch) {
-    const touchBaseOffset = 500 + Math.round(finalElapsed * 1000) + 120;
+    const touchBaseOffset = 500 + Math.round(finalElapsed * 1000) + 40;
     records.push(stampClock({ type: 'GODOTCSX_SOAK_READY_FOR_POST_TOUCH', raw: `GODOTCSX_SOAK_READY_FOR_POST_TOUCH=PASS host_boot_id=${hostBootId} generation=${gen} round=${rounds}` }, touchBaseOffset));
     records.push(stampClock({ type: 'GODOTCSX_CSHARP_TOUCH', raw: 'GODOTCSX_CSHARP_TOUCH script=MyCSharpNode phase=start' }, touchBaseOffset + 30));
     records.push(stampClock({ type: 'GODOTCSX_HUD_TOUCH_FEEDBACK', raw: 'GODOTCSX_HUD_TOUCH_FEEDBACK script=HudPanelNode phase=start' }, touchBaseOffset + 60));
@@ -408,7 +409,7 @@ function makeSyntheticSoakBundle({
     completed_rounds: rounds,
     target_rounds: rounds,
     min_seconds: minSeconds,
-    elapsed_sec: finalElapsed,
+    elapsed_sec: Number((finalElapsed + tailTouchSec).toFixed(3)),
     main_loop_frame: frame,
     total_normal_frames: rounds * 8 + (includeTailFrames ? tailNormalCount : 0),
     total_switch_frames: rounds * 4 + (includeTailFrames ? tailSwitchCount : 0),
