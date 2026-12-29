@@ -23,6 +23,8 @@ const scriptBenchmark = process.argv.includes("--script-benchmark");
 const faultInjection = process.argv.includes("--fault-injection");
 const requireStage1015 = process.argv.includes("--require-stage1-015");
 const requireStage2001 = process.argv.includes("--require-stage2-001");
+const commercial = process.argv.includes("--commercial");
+const waitMarker = readArgument("--wait-marker", "");
 const exceptionBenchmark = process.argv.includes("--exception-benchmark");
 const firstFrameOnly = process.argv.includes("--first-frame-only");
 const aotStrip = process.argv.includes("--aot-strip");
@@ -206,13 +208,25 @@ try {
     "GODOTCSX_STAGE2_001_EXPORT=PASS",
     "GODOTCSX_STAGE2_001_SUITE=PASS",
   ] : [];
-  const allMarkers = firstFrameOnly
-    ? ["GODOTCSX_ENGINE=PASS", "GODOTCSX_FIRST_FRAME=PASS"]
-    : faultInjection
-      ? ["GODOTCSX_ENGINE=PASS", "GODOTCSX_GODOT_BINDINGS=PASS", "GODOTCSX_FIRST_FRAME=PASS", "GODOTCSX_GODOT_HOST_BOOT=PASS", "GODOTCSX_AOT_REGISTERED_COUNT=", "GODOTCSX_FAULT_INJECTION_RESULT=", "GODOTCSX_CHECK_FAULT_INJECTION=PASS"]
-      : scriptBenchmark
-        ? ["GODOTCSX_ENGINE=PASS", "GODOTCSX_FIRST_FRAME=PASS", "GODOTCSX_GODOT_HOST_BOOT=PASS", "GODOTCSX_AOT_REGISTERED_COUNT=", "GODOTCSX_CHECK_SCRIPT_BENCHMARK=PASS", "GODOTCSX_SCRIPT_BENCHMARK="]
-        : [...supplementalMarkers, ...requiredMarkers, ...benchmarkMarkers, ...exceptionMarkers, ...stage1015Markers, ...stage2001Markers];
+  const commercialMarkers = [
+    "GODOTCSX_ENGINE=PASS",
+    "GODOTCSX_GODOT_BINDINGS=PASS",
+    `GODOTCSX_API_TABLE=PASS methods=${EXPECTED_API_METHOD_COUNT} `,
+    "GODOTCSX_COMMERCIAL_MODE=PASS",
+    "GODOTCSX_MONO_UNMANAGED_ENTRY=PASS",
+    "GODOTCSX_GODOT_HOST_BOOT=PASS",
+    "GODOTCSX_FIRST_FRAME=PASS",
+    ...(waitMarker ? [waitMarker] : []),
+  ];
+  const allMarkers = commercial
+    ? commercialMarkers
+    : firstFrameOnly
+      ? ["GODOTCSX_ENGINE=PASS", "GODOTCSX_FIRST_FRAME=PASS"]
+      : faultInjection
+        ? ["GODOTCSX_ENGINE=PASS", "GODOTCSX_GODOT_BINDINGS=PASS", "GODOTCSX_FIRST_FRAME=PASS", "GODOTCSX_GODOT_HOST_BOOT=PASS", "GODOTCSX_AOT_REGISTERED_COUNT=", "GODOTCSX_FAULT_INJECTION_RESULT=", "GODOTCSX_CHECK_FAULT_INJECTION=PASS"]
+        : scriptBenchmark
+          ? ["GODOTCSX_ENGINE=PASS", "GODOTCSX_FIRST_FRAME=PASS", "GODOTCSX_GODOT_HOST_BOOT=PASS", "GODOTCSX_AOT_REGISTERED_COUNT=", "GODOTCSX_CHECK_SCRIPT_BENCHMARK=PASS", "GODOTCSX_SCRIPT_BENCHMARK="]
+          : [...supplementalMarkers, ...requiredMarkers, ...benchmarkMarkers, ...exceptionMarkers, ...stage1015Markers, ...stage2001Markers];
   const deadline = Date.now() + timeoutMs;
   const minimumRunTime = Date.now() + 5000;
   let state;
@@ -269,7 +283,7 @@ try {
   const scenePass = messages.some(message => message.includes("GODOTCSX_CHECK_SCENE_INSTANTIATE=PASS"));
   const sceneSkip = messages.some(message => message.includes("GODOTCSX_CHECK_SCENE_INSTANTIATE=SKIP"));
   const checks = Object.fromEntries(allMarkers.map(marker => [marker, messages.some(message => message.includes(marker))]));
-  if (!firstFrameOnly && !scriptBenchmark && !faultInjection) checks["GODOTCSX_CHECK_SCENE_INSTANTIATE=PASS|SKIP"] = scenePass || sceneSkip;
+  if (!commercial && !firstFrameOnly && !scriptBenchmark && !faultInjection) checks["GODOTCSX_CHECK_SCENE_INSTANTIATE=PASS|SKIP"] = scenePass || sceneSkip;
   checks["PAGE_READY=complete"] = state?.readyState === "complete";
   const criticalRequests = requests.filter(item => ["godot.wasm", "godot.js", "godot.pck"].includes(path.basename(new URL(item.url).pathname)));
   checks["CRITICAL_ASSETS_LOADED"] = criticalRequests.length === 3 && criticalRequests.every(item => item.status >= 200 && item.status < 400 && !item.error);
@@ -308,7 +322,7 @@ try {
   await fs.mkdir(path.dirname(path.resolve(outputPath)), { recursive: true });
   await fs.writeFile(outputPath, `${JSON.stringify(record, null, 2)}\n`, "utf8");
   console.log(JSON.stringify({ route, outputPath, checks, requestCount: requests.length, consoleEventCount: events.length }));
-  if (fatalEvents.length || Object.values(checks).some(passed => !passed) || (!benchmark && !scriptBenchmark && !faultInjection && !exceptionBenchmark && !firstFrameOnly && Object.values(requiredMarkerChecks).some(passed => !passed))) {
+  if (fatalEvents.length || Object.values(checks).some(passed => !passed) || (!commercial && !benchmark && !scriptBenchmark && !faultInjection && !exceptionBenchmark && !firstFrameOnly && Object.values(requiredMarkerChecks).some(passed => !passed))) {
     throw new Error(`Chrome checks did not pass. Raw events saved to ${outputPath}`);
   }
 } finally {

@@ -228,6 +228,7 @@ if ($Step -in @("All", "Managed", "Template") -and -not $ResumeBuild) {
     }
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot "managed\Program.cs") -Destination $managedPath -Force
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot "managed\ScriptInstance.cs") -Destination $managedPath -Force
+    Copy-Item -LiteralPath (Join-Path $repoRoot "sdk\GodotCSX.Runtime\PlatformServices.cs") -Destination $managedPath -Force
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot "managed\HotReloadBridge.cs") -Destination $managedPath -Force
     if ($Variant -eq "aot-strip") { Remove-Item -LiteralPath (Join-Path $managedPath "HotReloadBridge.cs") -Force }
 }
@@ -274,6 +275,7 @@ if ($Step -in @("All", "Managed") -and -not $ResumeBuild) {
         "-p:Stage0BusinessSources=$($copiedBusinessSources -join '%3B')",
         "-p:Stage0ProgramSource=$(Join-Path $managedPath 'Program.cs')",
         "-p:Stage0ScriptInstanceSource=$(Join-Path $managedPath 'ScriptInstance.cs')",
+        "-p:Stage0PlatformServicesSource=$(Join-Path $managedPath 'PlatformServices.cs')",
         "-p:Stage0GodotApiSource=$(Join-Path $managedPath 'GodotApi.g.cs')",
         "-p:Stage0RuntimeFrameworkVersion=$($config.Runtime)",
         "-p:BaseIntermediateOutputPath=$buildPath\",

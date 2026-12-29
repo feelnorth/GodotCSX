@@ -1,0 +1,33 @@
+<Project>
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework Condition="'$(GodotCSXTargetFramework)' != ''">$(GodotCSXTargetFramework)</TargetFramework>
+    <TargetFramework Condition="'$(GodotCSXTargetFramework)' == ''">net10.0</TargetFramework>
+    <RuntimeIdentifier>browser-wasm</RuntimeIdentifier>
+    <UseMonoRuntime>true</UseMonoRuntime>
+    <RuntimeFrameworkVersion Condition="'$(GodotCSXRuntimeFrameworkVersion)' != ''">$(GodotCSXRuntimeFrameworkVersion)</RuntimeFrameworkVersion>
+    <WasmBuildNative>true</WasmBuildNative>
+    <WasmEnableExceptionHandling Condition="'$(WasmEnableExceptionHandling)' == ''">false</WasmEnableExceptionHandling>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <WasmEnableThreads>false</WasmEnableThreads>
+    <PublishTrimmed>true</PublishTrimmed>
+    <JsonSerializerIsReflectionEnabledByDefault>false</JsonSerializerIsReflectionEnabledByDefault>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <Nullable>enable</Nullable>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <GodotCSXSdkDir>$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)'))</GodotCSXSdkDir>
+    <GodotCSXRepoRoot>$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)..\..'))</GodotCSXRepoRoot>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(GodotCSXAotStrip)' == 'true'">
+    <DefineConstants>$(DefineConstants);STAGE0_AOT_STRIP;GODOTCSX_AOT_STRIP</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="$(GodotCSXRepoRoot)\stage0\web\managed\ScriptInstance.cs" Link="GodotCSX.Runtime\ScriptInstance.cs" />
+    <Compile Include="$(GodotCSXSdkDir)\PlatformServices.cs" Link="GodotCSX.Runtime\PlatformServices.cs" />
+    <Compile Include="$(GodotCSXSdkDir)\RuntimeExports.cs" Link="GodotCSX.Runtime\RuntimeExports.cs" />
+    <Compile Include="$(GodotCSXGodotApiSource)" Condition="'$(GodotCSXGodotApiSource)' != ''" Link="GodotCSX.Runtime\GodotApi.g.cs" />
+    <Compile Include="$(GodotCSXRepoRoot)\stage0\web\managed\GodotApi.g.cs" Condition="'$(GodotCSXGodotApiSource)' == ''" Link="GodotCSX.Runtime\GodotApi.g.cs" />
+    <Compile Include="$(GodotCSXGeneratedScriptExports)" Condition="'$(GodotCSXGeneratedScriptExports)' != ''" Link="GodotCSX.Runtime\ScriptExports.g.cs" />
+  </ItemGroup>
+  <Import Project="$(GodotCSXRepoRoot)\stage0\web\capture-publish.targets" Condition="'$(GodotCSXCapturePublish)' == 'true'" />
+</Project>

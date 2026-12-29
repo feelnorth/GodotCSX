@@ -689,9 +689,22 @@ public readonly struct PointerInputEvent
 
 public static class PointerInputDispatcher
 {
-    private static readonly List<NodeScript> _listeners = new();
+    private static readonly List<NodeScript?> _listeners = new();
+    private static int _dispatchDepth;
+    private static bool _needsCompact;
 
-    public static int ListenerCount => _listeners.Count;
+    public static int ListenerCount
+    {
+        get
+        {
+            int count = 0;
+            for (int i = 0; i < _listeners.Count; i++)
+            {
+                if (_listeners[i] != null) count++;
+            }
+            return count;
+        }
+    }
 
     public static void Register(NodeScript script)
     {
@@ -710,24 +723,176 @@ public static class PointerInputDispatcher
         {
             if (ReferenceEquals(_listeners[i], script))
             {
-                _listeners.RemoveAt(i);
+                if (_dispatchDepth > 0)
+                {
+                    _listeners[i] = null;
+                    _needsCompact = true;
+                }
+                else
+                {
+                    _listeners.RemoveAt(i);
+                }
             }
         }
     }
 
-    // Zero-allocation steady-state dispatch: returns immediately when no listeners are registered.
+    private static void Compact()
+    {
+        int write = 0;
+        for (int read = 0; read < _listeners.Count; read++)
+        {
+            NodeScript? item = _listeners[read];
+            if (item != null)
+            {
+                if (write != read) _listeners[write] = item;
+                write++;
+            }
+        }
+        if (write < _listeners.Count)
+        {
+            _listeners.RemoveRange(write, _listeners.Count - write);
+        }
+        _needsCompact = false;
+    }
+
+    internal static void EndDispatchIfNeeded(int targetDepth)
+    {
+        if (_dispatchDepth > targetDepth)
+        {
+            _dispatchDepth = targetDepth;
+        }
+        if (_dispatchDepth == 0 && _needsCompact)
+        {
+            Compact();
+        }
+    }
+
+    internal static int CurrentDispatchDepth => _dispatchDepth;
+
+    // Zero-allocation steady-state & re-entrancy-safe dispatch:
+    // self/sibling Unregister during callback nulls slots instead of RemoveAt-shifting indices.
     public static void Dispatch(int phase, int pointerId, double x, double y)
     {
         int count = _listeners.Count;
         if (count == 0) return;
         PointerInputEvent ev = new((PointerPhase)phase, pointerId, new Vector2((float)x, (float)y));
-        for (int i = 0; i < _listeners.Count; i++)
+        _dispatchDepth++;
+        for (int i = 0; i < count; i++)
         {
-            NodeScript listener = _listeners[i];
-            if (!listener.IsDisposed)
+            NodeScript? listener = _listeners[i];
+            if (listener != null && !listener.IsDisposed)
             {
                 listener._OnPointerInput(ev);
             }
+        }
+        _dispatchDepth--;
+        if (_dispatchDepth == 0 && _needsCompact)
+        {
+            Compact();
+        }
+    }
+}
+
+public static class AppLifecycleDispatcher
+{
+    private static readonly List<NodeScript?> _listeners = new();
+    private static int _dispatchDepth;
+    private static bool _needsCompact;
+
+    public static int ListenerCount
+    {
+        get
+        {
+            int count = 0;
+            for (int i = 0; i < _listeners.Count; i++)
+            {
+                if (_listeners[i] != null) count++;
+            }
+            return count;
+        }
+    }
+
+    public static void Register(NodeScript script)
+    {
+        if (script == null || script.IsDisposed) return;
+        for (int i = 0; i < _listeners.Count; i++)
+        {
+            if (ReferenceEquals(_listeners[i], script)) return;
+        }
+        _listeners.Add(script);
+    }
+
+    public static void Unregister(NodeScript script)
+    {
+        if (script == null) return;
+        for (int i = _listeners.Count - 1; i >= 0; i--)
+        {
+            if (ReferenceEquals(_listeners[i], script))
+            {
+                if (_dispatchDepth > 0)
+                {
+                    _listeners[i] = null;
+                    _needsCompact = true;
+                }
+                else
+                {
+                    _listeners.RemoveAt(i);
+                }
+            }
+        }
+    }
+
+    private static void Compact()
+    {
+        int write = 0;
+        for (int read = 0; read < _listeners.Count; read++)
+        {
+            NodeScript? item = _listeners[read];
+            if (item != null)
+            {
+                if (write != read) _listeners[write] = item;
+                write++;
+            }
+        }
+        if (write < _listeners.Count)
+        {
+            _listeners.RemoveRange(write, _listeners.Count - write);
+        }
+        _needsCompact = false;
+    }
+
+    internal static void EndDispatchIfNeeded(int targetDepth)
+    {
+        if (_dispatchDepth > targetDepth)
+        {
+            _dispatchDepth = targetDepth;
+        }
+        if (_dispatchDepth == 0 && _needsCompact)
+        {
+            Compact();
+        }
+    }
+
+    internal static int CurrentDispatchDepth => _dispatchDepth;
+
+    // Zero-allocation steady-state & re-entrancy-safe app lifecycle dispatch (wx.onHide/onShow & window focus).
+    public static void Dispatch(bool paused)
+    {
+        int count = _listeners.Count;
+        if (count == 0) return;
+        _dispatchDepth++;
+        for (int i = 0; i < count; i++)
+        {
+            NodeScript? listener = _listeners[i];
+            if (listener != null && !listener.IsDisposed)
+            {
+                listener._OnAppLifecycle(paused);
+            }
+        }
+        _dispatchDepth--;
+        if (_dispatchDepth == 0 && _needsCompact)
+        {
+            Compact();
         }
     }
 }
@@ -773,6 +938,7 @@ public abstract class NodeScript
         if (_isDisposed) return null;
         _isDisposed = true;
         PointerInputDispatcher.Unregister(this);
+        AppLifecycleDispatcher.Unregister(this);
         _nativeOwner = 0;
         _gcHandle = 0;
         _node.InvalidateHandle();
@@ -851,12 +1017,15 @@ public abstract class NodeScript
 
     protected void RegisterPointerInput() => PointerInputDispatcher.Register(this);
     protected void UnregisterPointerInput() => PointerInputDispatcher.Unregister(this);
+    protected void RegisterAppLifecycle() => AppLifecycleDispatcher.Register(this);
+    protected void UnregisterAppLifecycle() => AppLifecycleDispatcher.Unregister(this);
 
     public virtual void _Init() { }
     public virtual void _Ready() { }
     public virtual void _Process(double delta) { }
     public virtual void _Notification(int what) { }
     public virtual void _OnPointerInput(PointerInputEvent pointerEvent) { }
+    public virtual void _OnAppLifecycle(bool paused) { }
 }
 
 public abstract class Node2DScript : NodeScript

@@ -21,6 +21,11 @@
     const soakPostTouch = params.get("soak-post-touch") === "1" || params.get("soak-post-touch") === "true";
     const requireStage1015 = params.get("require-stage1-015") === "1" || params.get("require-stage1-015") === "true";
     const requireStage2001 = params.get("require-stage2-001") === "1" || params.get("require-stage2-001") === "true";
+    const commercial = params.get("commercial") === "1" || params.get("commercial") === "true";
+    const dataPatchUrl = params.get("data-patch-url") || "";
+    const dataPatchPubkey = params.get("data-patch-pubkey") || "";
+    const waitMarker = params.get("wait-marker") || "";
+    const triggerLifecycle = params.get("trigger-lifecycle") === "1" || params.get("trigger-lifecycle") === "true";
     const timeoutMs = Math.max(5000, Number(params.get("timeout-ms") || (sceneSoak ? "300000" : "60000")));
     const outputFile = params.get("output") || "chrome-minigame-worker.raw.json";
     const MAX_SOAK_BUFFER = 64;
@@ -116,6 +121,11 @@
       faultInjection,
       requireStage1015,
       requireStage2001,
+      commercial,
+      dataPatchUrl,
+      dataPatchPubkey,
+      waitMarker,
+      triggerLifecycle,
       sceneSoak,
       soakRounds,
       soakMinSeconds,

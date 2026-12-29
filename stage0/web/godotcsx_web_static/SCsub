@@ -37,6 +37,11 @@ env.Depends(api_method_object, [api_bindings, os.path.join(generated_root, "scri
 env_module.AppendUnique(CPPDEFINES=["GEN_PINVOKE", "LINK_ICALLS", "INVARIANT_GLOBALIZATION"])
 if os.environ.get("GODOTCSX_INVARIANT_TIMEZONE") == "1":
     env_module.AppendUnique(CPPDEFINES=["INVARIANT_TIMEZONE=1"])
+platform_js = os.path.join(os.path.dirname(os.path.abspath("SCsub")), "library_godotcsx_platform.js")
+if not os.path.isfile(platform_js):
+    raise RuntimeError("library_godotcsx_platform.js does not exist: " + platform_js)
+env.AddJSLibraries([platform_js])
+
 minigame_host_js = os.environ.get("GODOTCSX_MINIGAME_HOST_JS", "")
 if minigame_host_js:
     if not os.path.isfile(minigame_host_js):

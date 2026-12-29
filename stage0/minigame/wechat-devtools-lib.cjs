@@ -1729,6 +1729,12 @@ function preflightMiniGamePackage({
   assert(Array.isArray(buildManifest.aotModules), 'build-manifest.json missing aotModules array');
   if (expectedVariant === 'interpreter') {
     assert.equal(buildManifest.aotModules.length, 0, `Expected 0 AOT modules in interpreter build-manifest.json, got ${buildManifest.aotModules.length}`);
+  } else if (buildManifest.commercialMode === true) {
+    const mainAsm = String(buildManifest.mainAssembly || '').replace(/[^A-Za-z0-9]/g, '_');
+    const expectedMainSym = `mono_aot_module_${mainAsm}_info`;
+    assert(buildManifest.aotModules.length >= 2, `Expected >= 2 AOT modules for commercial build, got ${buildManifest.aotModules.length}`);
+    assert(mainAsm.length > 0 && buildManifest.aotModules.includes(expectedMainSym), `build-manifest.json missing commercial managed AOT module ${expectedMainSym}`);
+    assert(buildManifest.aotModules.includes('mono_aot_module_System_Private_CoreLib_info'), 'build-manifest.json missing CoreLib AOT module');
   } else if (expectedModuleProfile === 'slim-2d-v2') {
     assert(
       buildManifest.aotModules.length >= 2 && buildManifest.aotModules.length <= 8,
@@ -1857,24 +1863,36 @@ function preflightMiniGamePackage({
 
   const pckFiles = unpackPck(pkgPckBytes);
   assertPckStripPolicy(pckFiles, expectedVariant, null);
-  assert(pckFiles.has('managed/GodotCSX.Stage0.Managed.dll'), 'PCK missing managed/GodotCSX.Stage0.Managed.dll');
-  assert(pckFiles.has('managed/GodotCSX.Stage0.Managed.runtimeconfig.json'), 'PCK missing managed runtimeconfig.json');
-  assert(pckFiles.has('editor_scene.tscn'), 'PCK missing editor_scene.tscn');
-  assert(pckFiles.has('scenes/collectible_item.tscn'), 'PCK missing scenes/collectible_item.tscn');
+  if (buildManifest.commercialMode === true) {
+    const mainAsm = String(buildManifest.mainAssembly || '').trim();
+    assert(mainAsm.length > 0, 'Commercial build-manifest.json missing mainAssembly');
+    assert(pckFiles.has(`managed/${mainAsm}.dll`), `PCK missing managed/${mainAsm}.dll`);
+    assert(pckFiles.has(`managed/${mainAsm}.runtimeconfig.json`), `PCK missing managed/${mainAsm}.runtimeconfig.json`);
+    const entrySceneRel = String(buildManifest.entryScene || '').replace(/^res:\/\//, '');
+    assert(entrySceneRel.length > 0 && pckFiles.has(entrySceneRel), `PCK missing commercial entry scene: ${entrySceneRel}`);
+    const entrySceneText = pckFiles.get(entrySceneRel).toString('utf8');
+    assert(!/\[ext_resource[^\n]*\.cs"/.test(entrySceneText), `PCK ${entrySceneRel} still retains .cs ext_resource`);
+    assert(entrySceneText.includes('script_path = "res://'), `PCK ${entrySceneRel} missing converted GodotCSXScript script_path binding`);
+  } else {
+    assert(pckFiles.has('managed/GodotCSX.Stage0.Managed.dll'), 'PCK missing managed/GodotCSX.Stage0.Managed.dll');
+    assert(pckFiles.has('managed/GodotCSX.Stage0.Managed.runtimeconfig.json'), 'PCK missing managed runtimeconfig.json');
+    assert(pckFiles.has('editor_scene.tscn'), 'PCK missing editor_scene.tscn');
+    assert(pckFiles.has('scenes/collectible_item.tscn'), 'PCK missing scenes/collectible_item.tscn');
 
-  const editorSceneText = pckFiles.get('editor_scene.tscn').toString('utf8');
-  const subSceneText = pckFiles.get('scenes/collectible_item.tscn').toString('utf8');
-  assert(!/\[ext_resource[^\n]*\.cs"/.test(editorSceneText), 'PCK editor_scene.tscn still retains .cs ext_resource');
-  assert(!/\[ext_resource[^\n]*\.cs"/.test(subSceneText), 'PCK scenes/collectible_item.tscn still retains .cs ext_resource');
+    const editorSceneText = pckFiles.get('editor_scene.tscn').toString('utf8');
+    const subSceneText = pckFiles.get('scenes/collectible_item.tscn').toString('utf8');
+    assert(!/\[ext_resource[^\n]*\.cs"/.test(editorSceneText), 'PCK editor_scene.tscn still retains .cs ext_resource');
+    assert(!/\[ext_resource[^\n]*\.cs"/.test(subSceneText), 'PCK scenes/collectible_item.tscn still retains .cs ext_resource');
 
-  for (const scriptPath of [
-    'res://managed/MyCSharpNode.cs',
-    'res://managed/HudPanelNode.cs',
-    'res://managed/GameStateNode.cs',
-  ]) {
-    assert(editorSceneText.includes(`script_path = "${scriptPath}"`), `PCK editor_scene.tscn missing converted script binding for ${scriptPath}`);
+    for (const scriptPath of [
+      'res://managed/MyCSharpNode.cs',
+      'res://managed/HudPanelNode.cs',
+      'res://managed/GameStateNode.cs',
+    ]) {
+      assert(editorSceneText.includes(`script_path = "${scriptPath}"`), `PCK editor_scene.tscn missing converted script binding for ${scriptPath}`);
+    }
+    assert(subSceneText.includes('script_path = "res://managed/CollectibleNode.cs"'), 'PCK scenes/collectible_item.tscn missing converted script binding for CollectibleNode.cs');
   }
-  assert(subSceneText.includes('script_path = "res://managed/CollectibleNode.cs"'), 'PCK scenes/collectible_item.tscn missing converted script binding for CollectibleNode.cs');
 
   // 6. Optional audio asset check (STAGE1-011 self-authored WAV cue or custom local audio file; backward compatible with 008/009/010).
   let audioAsset = {

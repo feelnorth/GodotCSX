@@ -1985,6 +1985,7 @@ public static class Stage0Exports
         entries[20] = (nint)(delegate* unmanaged[Cdecl]<long*, int, void>)&GetStage16SoakSnapshot;
         entries[21] = (nint)(delegate* unmanaged[Cdecl]<long*, int, void>)&GetStage16SoakAsyncSnapshot;
         entries[22] = (nint)(delegate* unmanaged[Cdecl]<int, int, double, double, void>)&OnPointerInput;
+        entries[23] = (nint)(delegate* unmanaged[Cdecl]<int, void>)&OnAppLifecycle;
     }
 
     internal static int InvokeHostAudio(int action, int sourceCode, int triggerSeq)
@@ -2496,6 +2497,7 @@ public static class Stage0Exports
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
     public static void OnPointerInput(int phase, int pointerId, double x, double y)
     {
+        int prevDepth = Godot.PointerInputDispatcher.CurrentDispatchDepth;
         try
         {
             Godot.PointerInputDispatcher.Dispatch(phase, pointerId, x, y);
@@ -2503,6 +2505,28 @@ public static class Stage0Exports
         catch (Exception error)
         {
             Console.Error.WriteLine($"GODOTCSX_CSHARP_POINTER=FAIL {error}");
+        }
+        finally
+        {
+            Godot.PointerInputDispatcher.EndDispatchIfNeeded(prevDepth);
+        }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static void OnAppLifecycle(int paused)
+    {
+        int prevDepth = Godot.AppLifecycleDispatcher.CurrentDispatchDepth;
+        try
+        {
+            Godot.AppLifecycleDispatcher.Dispatch(paused != 0);
+        }
+        catch (Exception error)
+        {
+            Console.Error.WriteLine($"GODOTCSX_CSHARP_LIFECYCLE=FAIL {error}");
+        }
+        finally
+        {
+            Godot.AppLifecycleDispatcher.EndDispatchIfNeeded(prevDepth);
         }
     }
 

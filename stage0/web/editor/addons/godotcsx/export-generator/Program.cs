@@ -10,6 +10,7 @@ try
 {
     string? rootDir = null;
     string? outputDir = null;
+    bool skipNonScripts = false;
     var rawInputs = new List<string>();
     for (int i = 0; i < args.Length; i++)
     {
@@ -20,6 +21,10 @@ try
         else if (args[i] == "--output" && i + 1 < args.Length)
         {
             outputDir = Path.GetFullPath(args[++i]);
+        }
+        else if (args[i] == "--skip-non-scripts")
+        {
+            skipNonScripts = true;
         }
         else if (args[i].StartsWith("--", StringComparison.Ordinal))
         {
@@ -45,7 +50,21 @@ try
         var full = Path.GetFullPath(input);
         if (Directory.Exists(full))
         {
-            var csFiles = Directory.GetFiles(full, "*.cs", SearchOption.TopDirectoryOnly)
+            var csFiles = Directory.GetFiles(full, "*.cs", SearchOption.AllDirectories)
+                .Where(p =>
+                {
+                    var rel = Path.GetRelativePath(full, p).Replace('\\', '/');
+                    if (rel.EndsWith(".g.cs", StringComparison.OrdinalIgnoreCase)) return false;
+                    var segs = rel.Split('/');
+                    foreach (var seg in segs)
+                    {
+                        if (seg.Equals("bin", StringComparison.OrdinalIgnoreCase) ||
+                            seg.Equals("obj", StringComparison.OrdinalIgnoreCase) ||
+                            seg.Equals(".godot", StringComparison.OrdinalIgnoreCase))
+                            return false;
+                    }
+                    return true;
+                })
                 .OrderBy(p => p, StringComparer.OrdinalIgnoreCase);
             foreach (var file in csFiles)
             {
@@ -78,9 +97,8 @@ try
     var seenClassNames = new HashSet<string>(StringComparer.Ordinal);
     var seenFullTypeNames = new HashSet<string>(StringComparer.Ordinal);
 
-    for (int scriptId = 0; scriptId < orderedInputs.Count; scriptId++)
+    foreach (var (fullPath, resPath) in orderedInputs)
     {
-        var (fullPath, resPath) = orderedInputs[scriptId];
         var source = File.ReadAllBytes(fullPath);
         var sha256 = Convert.ToHexString(SHA256.HashData(source)).ToLowerInvariant();
         var tree = CSharpSyntaxTree.ParseText(Encoding.UTF8.GetString(source));
@@ -89,6 +107,21 @@ try
 
         var root = tree.GetCompilationUnitRoot();
         var classes = root.DescendantNodes().OfType<ClassDeclarationSyntax>().ToArray();
+        if (skipNonScripts)
+        {
+            bool anyExportAttr = root.DescendantNodes().OfType<AttributeSyntax>().Any(a =>
+                a.Name.ToString() is "Export" or "ExportAttribute" or "Godot.Export" or "Godot.ExportAttribute");
+            bool anyGodotScript = classes.Any(c =>
+                c.BaseList != null && c.BaseList.Types.Any(bt => bt.Type.ToString() is
+                    "NodeScript" or "Godot.NodeScript" or
+                    "Node2DScript" or "Godot.Node2DScript" or
+                    "ScriptInstance" or "Godot.ScriptInstance" or
+                    "ControlScript" or "Godot.ControlScript"));
+            if (!anyExportAttr && !anyGodotScript)
+            {
+                continue;
+            }
+        }
         if (classes.Length != 1)
             throw new Exception($"Expected exactly one class declaration in {resPath}, found {classes.Length}.");
 
@@ -211,11 +244,12 @@ try
             }
         }
 
-        if (fields.Count == 0)
-            throw new Exception($"No supported [Export] fields in {className} ({resPath}).");
-
+        int scriptId = scripts.Count;
         scripts.Add(new ScriptRecord(scriptId, resPath, className, fullTypeName, baseType, sha256, fields));
     }
+
+    if (scripts.Count == 0)
+        throw new Exception("No supported GodotCSX NodeScript classes found.");
 
     Directory.CreateDirectory(outputDir);
 
@@ -315,8 +349,12 @@ try
             cursor++;
         }
     }
+    if (cursor == 0)
+    {
+        header.AppendLine("    { \"__godotcsx_empty\", Variant::NIL, Variant() },");
+    }
     header.AppendLine("};");
-    header.AppendLine("inline constexpr int script_export_count = sizeof(script_exports) / sizeof(script_exports[0]);");
+    header.AppendLine($"inline constexpr int script_export_count = {cursor};");
     header.AppendLine();
     header.AppendLine("inline const ScriptDescriptor script_descriptors[] = {");
     for (int sIdx = 0; sIdx < scripts.Count; sIdx++)
@@ -375,6 +413,11 @@ try
     managed.AppendLine("        {");
     foreach (var s in scripts)
     {
+        if (s.Fields.Count == 0)
+        {
+            managed.AppendLine($"            case {s.ScriptId}: return 0;");
+            continue;
+        }
         managed.AppendLine($"            case {s.ScriptId}:");
         managed.AppendLine("            {");
         managed.AppendLine($"                var target = (global::{s.FullTypeName})instance;");
@@ -418,6 +461,11 @@ try
     managed.AppendLine("        {");
     foreach (var s in scripts)
     {
+        if (s.Fields.Count == 0)
+        {
+            managed.AppendLine($"            case {s.ScriptId}: return -1;");
+            continue;
+        }
         managed.AppendLine($"            case {s.ScriptId}:");
         managed.AppendLine("            {");
         managed.AppendLine($"                var target = (global::{s.FullTypeName})instance;");

@@ -456,9 +456,12 @@ function mangleAotIdent(value) {
     return String(value).replace(/</g, '_').replace(/>/g, '').replace(/[^A-Za-z0-9_]/g, '_');
 }
 
-function verifyAotObjectSymbols(objectPath, retainedMethods, llvmNmPath, assemblyPrefix = 'GodotCSX_Stage0_Managed') {
+function verifyAotObjectSymbols(objectPath, retainedMethods, llvmNmPath, assemblyPrefix = 'GodotCSX_Stage0_Managed', options = {}) {
     assert(fs.existsSync(objectPath), `AOT object file missing: ${objectPath}`);
     assert(fs.existsSync(llvmNmPath), `llvm-nm executable missing: ${llvmNmPath}`);
+    const wrapperClassPrefix = options.wrapperClassPrefix || 'Stage0Exports';
+    const requiredWrappers = options.requiredWrappers || STAGE0_REQUIRED_WRAPPERS;
+    const forbiddenSubstrings = options.forbiddenSubstrings || [];
     const res = cp.spawnSync(llvmNmPath, ['--defined-only', objectPath], {
         encoding: 'utf8',
         maxBuffer: 32 * 1024 * 1024,
@@ -478,16 +481,21 @@ function verifyAotObjectSymbols(objectPath, retainedMethods, llvmNmPath, assembl
     const moduleSymbol = `mono_aot_module_${assemblyPrefix}_info`;
     assert(allDefined.has(moduleSymbol), `AOT object missing module info symbol: ${moduleSymbol}`);
 
+    for (const forbidden of forbiddenSubstrings) {
+        const hit = textDefined.find(sym => sym.includes(forbidden));
+        assert(!hit, `AOT object contains forbidden symbol matching '${forbidden}': ${hit}`);
+    }
+
     const missingWrappers = [];
-    for (const entry of STAGE0_REQUIRED_WRAPPERS) {
-        const prefix = `${assemblyPrefix}_wrapper_native_to_managed_Stage0Exports_${entry}`;
+    for (const entry of requiredWrappers) {
+        const prefix = `${assemblyPrefix}_wrapper_native_to_managed_${wrapperClassPrefix}_${entry}`;
         const found = textDefined.some(sym => sym === prefix || sym.startsWith(`${prefix}_`));
         if (!found) missingWrappers.push(entry);
     }
     assert.equal(
         missingWrappers.length,
         0,
-        `AOT object missing native-to-managed Stage0Exports wrappers: ${missingWrappers.join(', ')}`
+        `AOT object missing native-to-managed ${wrapperClassPrefix} wrappers: ${missingWrappers.join(', ')}`
     );
 
     const missingRetained = [];

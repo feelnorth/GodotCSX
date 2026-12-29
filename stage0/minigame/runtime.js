@@ -676,6 +676,7 @@ class Stage0MiniGameHost {
     };
     safeSetProperty(platform, "__godotcsxHostAudioCommand", (actionCode, sourceCode, triggerSeq) =>
       this.handleHostAudioCommand(actionCode, sourceCode, triggerSeq));
+    safeSetProperty(platform, "__godotcsxHostSaveStorage", this.createHostSaveStorageBridge(api));
     this.log(`GODOTCSX_AUDIO_CAPABILITIES=${JSON.stringify(this.audioCapabilities)}`);
     if (!platform.performance) safeSetProperty(platform, "performance", { now: () => this.monotonicNowMs() });
 
@@ -2054,6 +2055,117 @@ class Stage0MiniGameHost {
     if (text === "GODOTCSX_FIRST_FRAME=PASS" || text === "GODOTCSX_CHECK_SUBSCENE_QUEUE_FREE=PASS") {
       this.emitStartupTimelineIfReady();
     }
+  }
+
+  createHostSaveStorageBridge(api) {
+    const keyRe = /^[A-Za-z0-9_-]{1,64}$/;
+    const hasSyncStorage = Boolean(
+      api &&
+      typeof api.setStorageSync === "function" &&
+      typeof api.getStorageSync === "function" &&
+      typeof api.removeStorageSync === "function"
+    );
+    const getFsDir = () => {
+      const userRoot = api && api.env && typeof api.env.USER_DATA_PATH === "string" && api.env.USER_DATA_PATH
+        ? api.env.USER_DATA_PATH
+        : null;
+      const fsApi = api && typeof api.getFileSystemManager === "function" ? api.getFileSystemManager() : null;
+      if (!userRoot || !fsApi || typeof fsApi.writeFileSync !== "function" || typeof fsApi.readFileSync !== "function") {
+        return null;
+      }
+      const dir = `${userRoot.replace(/\/+$/, "")}/godotcsx_save`;
+      try {
+        if (typeof fsApi.mkdirSync === "function") fsApi.mkdirSync(dir, true);
+      } catch {}
+      return { fsApi, dir };
+    };
+    const slotFilePath = (dir, slotKey) => `${dir}/${slotKey}.txt`;
+    return {
+      backend: hasSyncStorage ? "wx.storageSync" : "wx.userDataFs",
+      writeText(slotKey, fullKey, text) {
+        if (!keyRe.test(String(slotKey || ""))) return false;
+        const payload = String(text ?? "");
+        if (hasSyncStorage) {
+          try {
+            api.setStorageSync(fullKey, payload);
+            return true;
+          } catch {}
+        }
+        const fsInfo = getFsDir();
+        if (!fsInfo) return false;
+        const finalPath = slotFilePath(fsInfo.dir, slotKey);
+        const tmpPath = `${finalPath}.tmp`;
+        try {
+          fsInfo.fsApi.writeFileSync(tmpPath, payload, "utf8");
+          if (typeof fsInfo.fsApi.renameSync === "function") {
+            fsInfo.fsApi.renameSync(tmpPath, finalPath);
+          } else {
+            fsInfo.fsApi.writeFileSync(finalPath, payload, "utf8");
+          }
+          return true;
+        } catch {
+          return false;
+        }
+      },
+      readText(slotKey, fullKey) {
+        if (!keyRe.test(String(slotKey || ""))) return null;
+        if (hasSyncStorage) {
+          try {
+            const val = api.getStorageSync(fullKey);
+            if (typeof val === "string" && val.length > 0) return val;
+            return null;
+          } catch {}
+        }
+        const fsInfo = getFsDir();
+        if (!fsInfo) return null;
+        try {
+          const val = fsInfo.fsApi.readFileSync(slotFilePath(fsInfo.dir, slotKey), "utf8");
+          return typeof val === "string" ? val : null;
+        } catch {
+          return null;
+        }
+      },
+      exists(slotKey, fullKey) {
+        if (!keyRe.test(String(slotKey || ""))) return false;
+        if (hasSyncStorage) {
+          try {
+            const val = api.getStorageSync(fullKey);
+            return typeof val === "string" && val.length > 0;
+          } catch {}
+        }
+        const fsInfo = getFsDir();
+        if (!fsInfo) return false;
+        try {
+          if (typeof fsInfo.fsApi.accessSync === "function") {
+            fsInfo.fsApi.accessSync(slotFilePath(fsInfo.dir, slotKey));
+            return true;
+          }
+          const val = fsInfo.fsApi.readFileSync(slotFilePath(fsInfo.dir, slotKey), "utf8");
+          return typeof val === "string";
+        } catch {
+          return false;
+        }
+      },
+      deleteText(slotKey, fullKey) {
+        if (!keyRe.test(String(slotKey || ""))) return false;
+        if (hasSyncStorage) {
+          try {
+            api.removeStorageSync(fullKey);
+            return true;
+          } catch {}
+        }
+        const fsInfo = getFsDir();
+        if (!fsInfo) return false;
+        try {
+          if (typeof fsInfo.fsApi.unlinkSync === "function") {
+            fsInfo.fsApi.unlinkSync(slotFilePath(fsInfo.dir, slotKey));
+          }
+          return true;
+        } catch {
+          return true;
+        }
+      },
+    };
   }
 
   fail(error) {

@@ -135,6 +135,11 @@ onmessage = async ({ data }) => {
   const soakPostTouch = Boolean(data.soakPostTouch);
   const requireStage1015 = Boolean(data.requireStage1015) && !faultInjection && !sceneSoak;
   const requireStage2001 = Boolean(data.requireStage2001) && !faultInjection && !sceneSoak;
+  const commercial = Boolean(data.commercial) && !faultInjection && !sceneSoak;
+  const dataPatchUrl = String(data.dataPatchUrl || '');
+  const dataPatchPubkey = String(data.dataPatchPubkey || '');
+  const waitMarker = String(data.waitMarker || '');
+  const triggerLifecycle = Boolean(data.triggerLifecycle);
   const route = String(data.route || (aotStrip ? 'net10-aot-strip-eh-js' : 'net10-aot-eh-js'));
   const timeoutMs = Math.max(5000, Number(data.timeoutMs || (sceneSoak ? 300000 : 60000)));
   const requestedHostProfile = ['auto', 'legacy-009', 'stage1-010', 'stage1-011'].includes(data.hostProfile) ? data.hostProfile : 'auto';
@@ -149,11 +154,44 @@ onmessage = async ({ data }) => {
   report.timeoutMs = timeoutMs;
   report.requestedHostProfile = requestedHostProfile;
 
+  const fallbackStorage = new Map();
+  const virtualUserFiles = new Map();
+  function syncStorageRequest(method, key, body) {
+    try {
+      const xhr = new XMLHttpRequest();
+      xhr.open(method, `/__stage0/minigame-storage?key=${encodeURIComponent(key)}`, false);
+      if (method === 'POST') {
+        xhr.setRequestHeader('Content-Type', 'text/plain; charset=utf-8');
+        xhr.send(String(body ?? ''));
+      } else {
+        xhr.send(null);
+      }
+      if (xhr.status >= 200 && xhr.status < 300) return { ok: true, status: xhr.status, text: xhr.responseText };
+      if (xhr.status === 404) return { ok: false, status: 404, text: null };
+    } catch {}
+    return null;
+  }
+
   globalThis.wx = {
+    env: { USER_DATA_PATH: 'wxfile://usr' },
     createCanvas: () => data.canvas,
     getWindowInfo: () => ({ windowWidth: 640, windowHeight: 360, pixelRatio: 1, platform: 'Chrome simulation' }),
     requestAnimationFrame: nativeRequestAnimationFrame,
     cancelAnimationFrame: nativeCancelAnimationFrame,
+    setStorageSync(key, value) {
+      const strVal = String(value ?? '');
+      const remote = syncStorageRequest('POST', key, strVal);
+      if (!remote || !remote.ok) fallbackStorage.set(key, strVal);
+    },
+    getStorageSync(key) {
+      const remote = syncStorageRequest('GET', key);
+      if (remote) return remote.ok ? remote.text : '';
+      return fallbackStorage.has(key) ? fallbackStorage.get(key) : '';
+    },
+    removeStorageSync(key) {
+      syncStorageRequest('DELETE', key);
+      fallbackStorage.delete(key);
+    },
     loadSubpackage({ name, success, fail }) {
       fetch(`/__stage0/mini-game-subpackage/${encodeURIComponent(name)}`)
         .then(response => {
@@ -166,9 +204,58 @@ onmessage = async ({ data }) => {
       return {
         accessSync(filePath) {
           if (filePath === 'assets/stage1-test-cue.wav' && cueAssetVerified) return;
+          if (virtualUserFiles.has(filePath)) return;
           const err = new Error(`accessSync:fail no such file or directory ${filePath}`);
           err.errMsg = err.message;
           throw err;
+        },
+        mkdirSync() {},
+        writeFileSync(filePath, content) {
+          if (content instanceof ArrayBuffer) {
+            virtualUserFiles.set(filePath, new Uint8Array(content.slice(0)));
+          } else if (ArrayBuffer.isView(content)) {
+            virtualUserFiles.set(filePath, new Uint8Array(content.buffer.slice(content.byteOffset, content.byteOffset + content.byteLength)));
+          } else {
+            virtualUserFiles.set(filePath, String(content));
+          }
+        },
+        readFileSync(filePath, encoding) {
+          if (!virtualUserFiles.has(filePath)) {
+            const err = new Error(`readFileSync:fail no such file ${filePath}`);
+            err.errMsg = err.message;
+            throw err;
+          }
+          const v = virtualUserFiles.get(filePath);
+          if (encoding === 'utf8') {
+            return v instanceof Uint8Array ? new TextDecoder().decode(v) : String(v);
+          }
+          return v instanceof Uint8Array ? v.buffer.slice(v.byteOffset, v.byteOffset + v.byteLength) : new TextEncoder().encode(String(v)).buffer;
+        },
+        unlinkSync(filePath) {
+          virtualUserFiles.delete(filePath);
+        },
+        rmdirSync(dirPath) {
+          const prefix = dirPath.endsWith('/') ? dirPath : `${dirPath}/`;
+          for (const k of [...virtualUserFiles.keys()]) {
+            if (k === dirPath || k.startsWith(prefix)) virtualUserFiles.delete(k);
+          }
+        },
+        readdirSync(dirPath) {
+          const prefix = dirPath.endsWith('/') ? dirPath : `${dirPath}/`;
+          const out = new Set();
+          for (const k of virtualUserFiles.keys()) {
+            if (k.startsWith(prefix)) {
+              const rest = k.slice(prefix.length).split('/')[0];
+              if (rest) out.add(rest);
+            }
+          }
+          return [...out];
+        },
+        renameSync(oldPath, newPath) {
+          if (virtualUserFiles.has(oldPath)) {
+            virtualUserFiles.set(newPath, virtualUserFiles.get(oldPath));
+            virtualUserFiles.delete(oldPath);
+          }
         },
         readFile({ filePath, success, fail }) {
           fetch(`/__stage0/mini-game-pack?path=${encodeURIComponent(filePath)}`)
@@ -456,6 +543,33 @@ onmessage = async ({ data }) => {
         }
       }
     }
+    if (commercial && dataPatchUrl) {
+      const loadCjs = async (relPath, customRequire) => {
+        const resp = await fetch(relPath);
+        if (!resp.ok) throw new Error(`Failed to load ${relPath}: HTTP ${resp.status}`);
+        const src = await resp.text();
+        const m = { exports: {} };
+        const req = customRequire || (id => { throw new Error(`Unsupported worker require: ${id}`); });
+        const fn = new Function('exports', 'require', 'module', src);
+        fn(m.exports, req, m);
+        return m.exports;
+      };
+      const naclMod = await loadCjs('code/vendor/tweetnacl-1.0.3.nacl-fast.min.js');
+      const shaMod = await loadCjs('code/vendor/fast-sha256-1.3.0.min.js');
+      globalThis.__GODOTCSX_VENDOR_NACL__ = naclMod;
+      globalThis.__GODOTCSX_VENDOR_SHA256__ = shaMod;
+      const dpMod = await loadCjs('code/data-patch-runtime.js', id => {
+        if (id.includes('tweetnacl')) return naclMod;
+        if (id.includes('fast-sha256')) return shaMod;
+        throw new Error(`Unsupported worker require: ${id}`);
+      });
+      globalThis.GodotCSXDataPatch = dpMod;
+      host.dataPatchConfig = {
+        manifestUrl: dataPatchUrl,
+        publicKeyBase64: dataPatchPubkey || undefined,
+        storageNamespace: 'worker-commercial',
+      };
+    }
     if (faultInjection) {
       host.arguments = ['--stage1-fault-injection'];
     } else if (sceneSoak) {
@@ -479,6 +593,47 @@ onmessage = async ({ data }) => {
     const random = new Uint8Array(256);
     globalThis.crypto.getRandomValues(random);
     report.checks.randomValuesFromPlatform = random.some(value => value !== 0);
+
+    if (commercial) {
+      const commercialWaitMarkers = [
+        'GODOTCSX_SUBPACKAGE_GODOT=PASS',
+        'GODOTCSX_SUBPACKAGE_ASSETS=PASS',
+        'GODOTCSX_WX_WASM_PATH=PASS',
+        'GODOTCSX_MINIGAME_WASM=PASS',
+        'GODOTCSX_MINIGAME_PCK=PASS',
+        'GODOTCSX_ENGINE=PASS',
+        'GODOTCSX_GODOT_BINDINGS=PASS',
+        'GODOTCSX_COMMERCIAL_MODE=PASS',
+        'GODOTCSX_GODOT_HOST_BOOT=PASS',
+        'GODOTCSX_FIRST_FRAME=PASS',
+      ];
+      if (waitMarker) commercialWaitMarkers.push(waitMarker);
+      const deadline = performance.now() + timeoutMs;
+      while (performance.now() < deadline) {
+        if (commercialWaitMarkers.every(m => hasMarker(m)) || report.fatalEvents.length > 0) {
+          break;
+        }
+        await new Promise(resolve => setTimeout(resolve, 50));
+      }
+      if (triggerLifecycle && report.fatalEvents.length === 0) {
+        for (const cb of (wxListeners.hide || []).slice()) cb({ __godotcsxSource: 'chrome-worker-simulation' });
+        await new Promise(resolve => setTimeout(resolve, 120));
+        for (const cb of (wxListeners.show || []).slice()) cb({ __godotcsxSource: 'chrome-worker-simulation' });
+        await new Promise(resolve => setTimeout(resolve, 180));
+      }
+      const msgs = getMessages();
+      const wasmMemoryValues = msgs
+        .filter(value => value.includes('GODOTCSX_MEMORY_SAMPLE=') || value.includes('GODOTCSX_MEMORY_BASELINE='))
+        .map(value => Number(value.slice(value.indexOf('=') + 1)))
+        .filter(value => Number.isFinite(value) && value > 0);
+      report.peakWasmMemoryBytes = wasmMemoryValues.length ? Math.max(...wasmMemoryValues) : 0;
+      report.peakWasmMemoryMB = toMB(report.peakWasmMemoryBytes);
+      report.checks.commercialMarkers = commercialWaitMarkers.every(m => msgs.some(v => v.includes(m)));
+      report.checks.noFatalEvents = report.fatalEvents.length === 0;
+      report.recordedAt = new Date().toISOString();
+      postMessage({ type: 'stage0-record', record: report });
+      return;
+    }
 
     if (sceneSoak) {
       const soakWaitMarkers = [

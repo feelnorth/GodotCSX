@@ -274,7 +274,7 @@ func _pack_single_scene(
     })
     return packer.add_file("res://" + rel_path, target)
 
-func pack_all_scenes(packer: PCKPacker, project: String, managed: String, output: String) -> Error:
+func pack_all_scenes(packer: PCKPacker, project: String, managed: String, output: String, commercial_mode: bool, entry_scene: String) -> Error:
     var metadata_path := managed.path_join("script-exports.json")
     if not FileAccess.file_exists(metadata_path):
         push_error("Missing compiled C# export metadata: " + metadata_path)
@@ -300,7 +300,9 @@ func pack_all_scenes(packer: PCKPacker, project: String, managed: String, output
         var csharp := project.path_join(rel_path)
         if project.simplify_path() == web_dir.path_join("project").simplify_path() and not FileAccess.file_exists(csharp):
             csharp = web_dir.path_join(rel_path)
-        var compiled := managed.path_join(rel_path.get_file())
+        var compiled := managed.path_join(rel_path)
+        if not FileAccess.file_exists(compiled):
+            compiled = managed.path_join(rel_path.get_file())
         if not FileAccess.file_exists(csharp) or not FileAccess.file_exists(compiled):
             push_error("Missing C# source or compiled copy for " + res_path)
             return ERR_INVALID_DATA
@@ -312,9 +314,15 @@ func pack_all_scenes(packer: PCKPacker, project: String, managed: String, output
             all_exported_fields[String(field.name)] = true
 
     var discovered := _discover_scenes(project)
-    if not discovered.has("main.tscn") or not discovered.has("editor_scene.tscn"):
-        push_error("Project must contain main.tscn and editor_scene.tscn")
-        return ERR_FILE_NOT_FOUND
+    if commercial_mode:
+        var entry_rel := entry_scene.trim_prefix("res://")
+        if not discovered.has("main.tscn") or entry_rel.is_empty() or not discovered.has(entry_rel):
+            push_error("Commercial project must contain main.tscn and configured entry_scene: " + entry_scene)
+            return ERR_FILE_NOT_FOUND
+    else:
+        if not discovered.has("main.tscn") or not discovered.has("editor_scene.tscn"):
+            push_error("Project must contain main.tscn and editor_scene.tscn")
+            return ERR_FILE_NOT_FOUND
 
     var scene_records := []
     var converted_count := 0
@@ -336,6 +344,37 @@ func pack_all_scenes(packer: PCKPacker, project: String, managed: String, output
     manifest_file.close()
     return OK
 
+func _pack_dir_recursive(packer: PCKPacker, project: String, rel_root: String, allowed_exts: PackedStringArray) -> Error:
+    var abs_root := project.path_join(rel_root)
+    if not DirAccess.dir_exists_absolute(abs_root):
+        return OK
+    var stack := [rel_root]
+    while not stack.is_empty():
+        var rel_dir: String = stack.pop_back()
+        var d := DirAccess.open(project.path_join(rel_dir))
+        if not d:
+            continue
+        var files := d.get_files()
+        files.sort()
+        for f in files:
+            var lower := f.to_lower()
+            var ok := false
+            for ext in allowed_exts:
+                if lower.ends_with(ext):
+                    ok = true
+                    break
+            if ok:
+                var rel_file := rel_dir.path_join(f)
+                var err := packer.add_file("res://" + rel_file, project.path_join(rel_file))
+                if err != OK:
+                    return err
+        var dirs := d.get_directories()
+        dirs.sort()
+        for sub in dirs:
+            if not sub.begins_with("."):
+                stack.append(rel_dir.path_join(sub))
+    return OK
+
 func _init():
     var args = OS.get_cmdline_user_args()
     if args.size() < 3 or args.size() > 4:
@@ -349,6 +388,8 @@ func _init():
         push_error("Web requires res://main.tscn as its MonoWasmHost entry point")
         quit(3)
         return
+    var commercial_mode := bool(config.get_value("godotcsx", "commercial_mode", false))
+    var entry_scene := String(config.get_value("godotcsx", "entry_scene", ""))
     var packer = PCKPacker.new()
     if packer.pck_start(args[2]) != OK:
         quit(2)
@@ -362,18 +403,16 @@ func _init():
         if packer.add_file("res://" + file, source_path) != OK:
             quit(3)
             return
-    if pack_all_scenes(packer, args[0], args[1], args[2]) != OK:
+    if pack_all_scenes(packer, args[0], args[1], args[2], commercial_mode, entry_scene) != OK:
         quit(3)
         return
-    var data_dir_path = args[0].path_join("data")
-    if DirAccess.dir_exists_absolute(data_dir_path):
-        var data_files = DirAccess.get_files_at(data_dir_path)
-        data_files.sort()
-        for data_file in data_files:
-            if data_file.ends_with(".json") or data_file.ends_with(".cfg") or data_file.ends_with(".txt"):
-                if packer.add_file("res://data/" + data_file, data_dir_path.path_join(data_file)) != OK:
-                    quit(3)
-                    return
+    if _pack_dir_recursive(packer, args[0], "data", PackedStringArray([".json", ".cfg", ".txt"])) != OK:
+        quit(3)
+        return
+    if commercial_mode:
+        if _pack_dir_recursive(packer, args[0], "assets", PackedStringArray([".json", ".cfg", ".txt", ".wav", ".ogg", ".png"])) != OK:
+            quit(3)
+            return
     var class_cache = args[0].path_join("global_script_class_cache.cfg")
     if not FileAccess.file_exists(class_cache):
         push_error("The empty global script class cache fixture is missing")

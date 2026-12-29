@@ -46,6 +46,14 @@ struct GodotCSXNativeApi {
     GDExtensionPtrDestructor node_path_destroy = nullptr;
     uint32_t node_path_size = sizeof(NodePath);
     uint8_t (*is_instance_of_class)(GDExtensionConstObjectPtr, const char *, int32_t) = nullptr;
+    int32_t (*save_write_text)(const char *, int32_t, const char *, int32_t) = nullptr;
+    int32_t (*save_read_text)(const char *, int32_t, char *, int32_t) = nullptr;
+    int32_t (*save_exists)(const char *, int32_t) = nullptr;
+    int32_t (*save_delete)(const char *, int32_t) = nullptr;
+    int32_t (*res_read_text)(const char *, int32_t, char *, int32_t) = nullptr;
+    int32_t (*res_file_exists)(const char *, int32_t) = nullptr;
+    int32_t (*host_audio_command)(int32_t, int32_t, int32_t) = nullptr;
+    int32_t (*is_minigame_host)() = nullptr;
 };
 
 class MonoWasmHost;
@@ -84,6 +92,7 @@ class MonoWasmHost : public Node {
     bool script_benchmark_enabled = false;
     bool fault_injection_enabled = false;
     bool scene_soak_enabled = false;
+    bool commercial_mode_enabled = false;
     int64_t main_loop_frame = 0;
     bool allocation_calibration_triggered = false;
 
@@ -229,6 +238,7 @@ class MonoWasmHost : public Node {
     using SoakControlCallback = int32_t (*)(int32_t, int32_t, int32_t);
     using SoakSnapshotCallback = void (*)(int64_t *, int32_t);
     using PointerInputCallback = void (*)(int32_t, int32_t, double, double);
+    using AppLifecycleCallback = void (*)(int32_t);
 
     InitializeCallback managed_initialize = nullptr;
     CreatePlayerCallback managed_create_player = nullptr;
@@ -244,6 +254,7 @@ class MonoWasmHost : public Node {
     SoakSnapshotCallback managed_soak_snapshot = nullptr;
     SoakSnapshotCallback managed_soak_async_snapshot = nullptr;
     PointerInputCallback managed_on_pointer = nullptr;
+    AppLifecycleCallback managed_on_app_lifecycle = nullptr;
 
     Dictionary build_soak_snapshot_dict();
     Dictionary build_soak_async_dict();

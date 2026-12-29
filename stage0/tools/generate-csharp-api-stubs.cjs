@@ -531,6 +531,14 @@ ${enumSource('Error', error?.values)}
         public nint NodePathDestroyFn;
         public uint NodePathSize;
         public nint IsInstanceOfClassFn;
+        public nint SaveWriteTextFn;
+        public nint SaveReadTextFn;
+        public nint SaveExistsFn;
+        public nint SaveDeleteFn;
+        public nint ResReadTextFn;
+        public nint ResFileExistsFn;
+        public nint HostAudioCommandFn;
+        public nint IsMiniGameHostFn;
     }
 
     public sealed unsafe class VariantHandle : IDisposable
@@ -618,6 +626,16 @@ ${enumSource('Error', error?.values)}
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate byte IsInstanceOfClassDelegate(nint objectPtr, byte* utf8ClassName, int length);
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate int SaveWriteDelegate(byte* keyPtr, int keyLen, byte* valPtr, int valLen);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate int SaveReadDelegate(byte* keyPtr, int keyLen, byte* outPtr, int outCap);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate int KeyQueryDelegate(byte* keyPtr, int keyLen);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate int HostAudioCommandNativeDelegate(int action, int sourceCode, int triggerSeq);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate int IsMiniGameHostDelegate();
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate void VariantConstructorDelegate(nint destination, nint source);
         [StructLayout(LayoutKind.Sequential)]
         private struct CallableCustomInfo
@@ -651,6 +669,14 @@ ${enumSource('Error', error?.values)}
         private static NodePathNewUtf8Delegate _nodePathNew = null!;
         private static DestructorDelegate _nodePathDestroy = null!;
         private static IsInstanceOfClassDelegate _isInstanceOfClass = null!;
+        private static SaveWriteDelegate? _saveWriteText;
+        private static SaveReadDelegate? _saveReadText;
+        private static KeyQueryDelegate? _saveExists;
+        private static KeyQueryDelegate? _saveDelete;
+        private static SaveReadDelegate? _resReadText;
+        private static KeyQueryDelegate? _resFileExists;
+        private static HostAudioCommandNativeDelegate? _hostAudioCommand;
+        private static IsMiniGameHostDelegate? _isMiniGameHost;
         private static DestructorDelegate _variantNewNil = null!;
         private static DestructorDelegate _variantDestroy = null!;
         private static VariantConstructorDelegate _variantFromStringName = null!;
@@ -673,7 +699,7 @@ ${enumSource('Error', error?.values)}
         private static nint _resourceLoaderInstance;
         private static nint _classDBInstance;
         private static nint _callableToken;
-        internal static Action<string, Exception>? BoundaryFaultReporter;
+        internal static Action<string, Exception>? BoundaryFaultReporter { get; set; }
         public static bool IsAot { get; private set; }
 
 ${delegateDeclarations}
@@ -690,6 +716,8 @@ ${delegateDeclarations}
                 api.StringNameNewWithUtf8CharsAndLenFn == 0 || api.StringNameDestroyFn == 0 || api.StringNameToUtf8Fn == 0 ||
                 api.StringToUtf8Fn == 0 || api.NodePathNewWithUtf8Fn == 0 || api.NodePathDestroyFn == 0 || api.NodePathSize == 0 ||
                 api.IsInstanceOfClassFn == 0 ||
+                api.SaveWriteTextFn == 0 || api.SaveReadTextFn == 0 || api.SaveExistsFn == 0 || api.SaveDeleteFn == 0 ||
+                api.ResReadTextFn == 0 || api.ResFileExistsFn == 0 || api.HostAudioCommandFn == 0 || api.IsMiniGameHostFn == 0 ||
                 api.VariantNewNilFn == 0 || api.VariantDestroyFn == 0 || api.VariantFromStringNameFn == 0 || api.VariantToIntFn == 0 ||
                 api.StringNewWithUtf8CharsAndLenFn == 0 || api.StringDestroyFn == 0 || api.CallableDestroyFn == 0 ||
                 api.ArrayNewFn == 0 || api.ArrayDestroyFn == 0 || api.CallableCustomCreate2Fn == 0 ||
@@ -708,6 +736,14 @@ ${delegateDeclarations}
             _nodePathDestroy = Marshal.GetDelegateForFunctionPointer<DestructorDelegate>(api.NodePathDestroyFn);
             _nodePathSize = api.NodePathSize;
             _isInstanceOfClass = Marshal.GetDelegateForFunctionPointer<IsInstanceOfClassDelegate>(api.IsInstanceOfClassFn);
+            _saveWriteText = Marshal.GetDelegateForFunctionPointer<SaveWriteDelegate>(api.SaveWriteTextFn);
+            _saveReadText = Marshal.GetDelegateForFunctionPointer<SaveReadDelegate>(api.SaveReadTextFn);
+            _saveExists = Marshal.GetDelegateForFunctionPointer<KeyQueryDelegate>(api.SaveExistsFn);
+            _saveDelete = Marshal.GetDelegateForFunctionPointer<KeyQueryDelegate>(api.SaveDeleteFn);
+            _resReadText = Marshal.GetDelegateForFunctionPointer<SaveReadDelegate>(api.ResReadTextFn);
+            _resFileExists = Marshal.GetDelegateForFunctionPointer<KeyQueryDelegate>(api.ResFileExistsFn);
+            _hostAudioCommand = Marshal.GetDelegateForFunctionPointer<HostAudioCommandNativeDelegate>(api.HostAudioCommandFn);
+            _isMiniGameHost = Marshal.GetDelegateForFunctionPointer<IsMiniGameHostDelegate>(api.IsMiniGameHostFn);
             _variantNewNil = Marshal.GetDelegateForFunctionPointer<DestructorDelegate>(api.VariantNewNilFn);
             _variantDestroy = Marshal.GetDelegateForFunctionPointer<DestructorDelegate>(api.VariantDestroyFn);
             _variantFromStringName = Marshal.GetDelegateForFunctionPointer<VariantConstructorDelegate>(api.VariantFromStringNameFn);
@@ -759,6 +795,93 @@ ${delegateInitializers}
             {
                 return _isInstanceOfClass(objectPtr, buffer, bytes.Length) != 0;
             }
+        }
+
+        internal static int SaveWriteTextNative(byte[] keyUtf8, byte[] valUtf8)
+        {
+            SaveWriteDelegate? fn = _saveWriteText;
+            if (fn == null) return -3;
+            fixed (byte* kp = keyUtf8)
+            fixed (byte* vp = valUtf8)
+            {
+                return fn(kp, keyUtf8.Length, vp, valUtf8.Length);
+            }
+        }
+
+        internal static int SaveReadTextNative(byte[] keyUtf8, byte[]? outBuf)
+        {
+            SaveReadDelegate? fn = _saveReadText;
+            if (fn == null) return -3;
+            fixed (byte* kp = keyUtf8)
+            {
+                if (outBuf == null || outBuf.Length == 0)
+                {
+                    return fn(kp, keyUtf8.Length, null, 0);
+                }
+                fixed (byte* op = outBuf)
+                {
+                    return fn(kp, keyUtf8.Length, op, outBuf.Length);
+                }
+            }
+        }
+
+        internal static int SaveExistsNative(byte[] keyUtf8)
+        {
+            KeyQueryDelegate? fn = _saveExists;
+            if (fn == null) return 0;
+            fixed (byte* kp = keyUtf8)
+            {
+                return fn(kp, keyUtf8.Length);
+            }
+        }
+
+        internal static int SaveDeleteNative(byte[] keyUtf8)
+        {
+            KeyQueryDelegate? fn = _saveDelete;
+            if (fn == null) return -3;
+            fixed (byte* kp = keyUtf8)
+            {
+                return fn(kp, keyUtf8.Length);
+            }
+        }
+
+        internal static int ResReadTextNative(byte[] pathUtf8, byte[]? outBuf)
+        {
+            SaveReadDelegate? fn = _resReadText;
+            if (fn == null) return -3;
+            fixed (byte* pp = pathUtf8)
+            {
+                if (outBuf == null || outBuf.Length == 0)
+                {
+                    return fn(pp, pathUtf8.Length, null, 0);
+                }
+                fixed (byte* op = outBuf)
+                {
+                    return fn(pp, pathUtf8.Length, op, outBuf.Length);
+                }
+            }
+        }
+
+        internal static int ResFileExistsNative(byte[] pathUtf8)
+        {
+            KeyQueryDelegate? fn = _resFileExists;
+            if (fn == null) return 0;
+            fixed (byte* pp = pathUtf8)
+            {
+                return fn(pp, pathUtf8.Length);
+            }
+        }
+
+        internal static int InvokeHostAudioCommandNative(int action, int sourceCode, int triggerSeq)
+        {
+            HostAudioCommandNativeDelegate? fn = _hostAudioCommand;
+            return fn != null ? fn(action, sourceCode, triggerSeq) : -1;
+        }
+
+        internal static bool IsMiniGameHostNative()
+        {
+            IsMiniGameHostDelegate? fn = _isMiniGameHost;
+            return fn != null && fn() != 0;
         }
 
         internal static nint CreateResourceReference()

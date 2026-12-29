@@ -45,10 +45,84 @@ void mono_wasm_set_main_args(int argc, char **argv);
 MonoAssembly *mono_wasm_assembly_load(const char *name);
 void mono_background_exec(void);
 void mono_wasm_execute_timer(void);
+int32_t godotcsx_platform_save_write(const char *key, int32_t key_len, const char *val, int32_t val_len);
+int32_t godotcsx_platform_save_read(const char *key, int32_t key_len, char *out_buf, int32_t out_cap);
+int32_t godotcsx_platform_save_exists(const char *key, int32_t key_len);
+int32_t godotcsx_platform_save_delete(const char *key, int32_t key_len);
 #ifdef GODOTCSX_MINIGAME_HOST
 void godotcsx_minigame_pump(void);
 int32_t godotcsx_minigame_consume_touch_cancel(int32_t touch_id);
 int32_t godotcsx_minigame_audio_command(int32_t action, int32_t source_code, int32_t trigger_seq);
+#endif
+}
+
+static bool godotcsx_is_valid_slot_key(const char *p_key, int32_t p_len) {
+    if (!p_key || p_len <= 0 || p_len > 64) return false;
+    for (int32_t i = 0; i < p_len; i++) {
+        const unsigned char c = static_cast<unsigned char>(p_key[i]);
+        const bool ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-';
+        if (!ok) return false;
+    }
+    return true;
+}
+
+static bool godotcsx_is_safe_res_path(const char *p_path, int32_t p_len, String &r_out) {
+    if (!p_path || p_len <= 6 || p_len > 512) return false;
+    for (int32_t i = 0; i < p_len; i++) {
+        const unsigned char c = static_cast<unsigned char>(p_path[i]);
+        if (c == 0 || c < 0x20 || c == '\\') return false;
+    }
+    String s = String::utf8(p_path, p_len);
+    if (!s.begins_with("res://") || s.contains("..")) return false;
+    r_out = s;
+    return true;
+}
+
+static int32_t godotcsx_native_save_write_text(const char *p_key, int32_t p_key_len, const char *p_val, int32_t p_val_len) {
+    if (!godotcsx_is_valid_slot_key(p_key, p_key_len)) return -2;
+    if (p_val_len < 0 || (p_val_len > 0 && !p_val)) return -3;
+    return godotcsx_platform_save_write(p_key, p_key_len, p_val, p_val_len);
+}
+
+static int32_t godotcsx_native_save_read_text(const char *p_key, int32_t p_key_len, char *p_out, int32_t p_cap) {
+    if (!godotcsx_is_valid_slot_key(p_key, p_key_len)) return -2;
+    return godotcsx_platform_save_read(p_key, p_key_len, p_out, p_cap);
+}
+
+static int32_t godotcsx_native_save_exists(const char *p_key, int32_t p_key_len) {
+    if (!godotcsx_is_valid_slot_key(p_key, p_key_len)) return -2;
+    return godotcsx_platform_save_exists(p_key, p_key_len);
+}
+
+static int32_t godotcsx_native_save_delete(const char *p_key, int32_t p_key_len) {
+    if (!godotcsx_is_valid_slot_key(p_key, p_key_len)) return -2;
+    return godotcsx_platform_save_delete(p_key, p_key_len);
+}
+
+static int32_t godotcsx_native_res_file_exists(const char *p_path, int32_t p_len) {
+    String res_path;
+    if (!godotcsx_is_safe_res_path(p_path, p_len, res_path)) return -2;
+    return FileAccess::exists(res_path) ? 1 : 0;
+}
+
+static int32_t godotcsx_native_res_read_text(const char *p_path, int32_t p_len, char *p_out, int32_t p_cap) {
+    String res_path;
+    if (!godotcsx_is_safe_res_path(p_path, p_len, res_path)) return -2;
+    Ref<FileAccess> f = FileAccess::open(res_path, FileAccess::READ);
+    if (f.is_null()) return -1;
+    const CharString utf8 = f->get_as_text().utf8();
+    const int32_t len = utf8.length();
+    if (p_out && p_cap >= len && len > 0) {
+        memcpy(p_out, utf8.get_data(), len);
+    }
+    return len;
+}
+
+static int32_t godotcsx_native_is_minigame_host() {
+#ifdef GODOTCSX_MINIGAME_HOST
+    return 1;
+#else
+    return 0;
 #endif
 }
 
@@ -291,15 +365,25 @@ void MonoWasmHost::_bind_methods() {
 void MonoWasmHost::_notification(int p_what) {
     if (p_what == NOTIFICATION_PROCESS) {
         pump();
-    } else if (p_what == NOTIFICATION_WM_WINDOW_FOCUS_OUT) {
-        print_line(String("GODOTCSX_GODOT_WINDOW_EVENT=focus_out what=") + itos(p_what));
-    } else if (p_what == NOTIFICATION_WM_WINDOW_FOCUS_IN) {
-        print_line(String("GODOTCSX_GODOT_WINDOW_EVENT=focus_in what=") + itos(p_what));
+    } else if (p_what == NOTIFICATION_WM_WINDOW_FOCUS_OUT || p_what == NOTIFICATION_APPLICATION_PAUSED) {
+        if (p_what == NOTIFICATION_WM_WINDOW_FOCUS_OUT) {
+            print_line(String("GODOTCSX_GODOT_WINDOW_EVENT=focus_out what=") + itos(p_what));
+        }
+        if (booted && managed_on_app_lifecycle) {
+            managed_on_app_lifecycle(1);
+        }
+    } else if (p_what == NOTIFICATION_WM_WINDOW_FOCUS_IN || p_what == NOTIFICATION_APPLICATION_RESUMED) {
+        if (p_what == NOTIFICATION_WM_WINDOW_FOCUS_IN) {
+            print_line(String("GODOTCSX_GODOT_WINDOW_EVENT=focus_in what=") + itos(p_what));
+        }
+        if (booted && managed_on_app_lifecycle) {
+            managed_on_app_lifecycle(0);
+        }
     }
 }
 
 void MonoWasmHost::input(const Ref<InputEvent> &p_event) {
-    if (!booted || !managed_on_touch || p_event.is_null() || script_benchmark_enabled || benchmark_enabled) {
+    if (!booted || (!managed_on_touch && !managed_on_pointer) || p_event.is_null() || script_benchmark_enabled || benchmark_enabled) {
         return;
     }
     const InputEventScreenTouch *touch = Object::cast_to<InputEventScreenTouch>(p_event.ptr());
@@ -320,17 +404,21 @@ void MonoWasmHost::input(const Ref<InputEvent> &p_event) {
         if (touch->is_canceled() && cancel_reason == 0) {
             cancel_reason = 1;
         }
-        const char *effective_phase_name = effective_phase == 0 ? "start" : (effective_phase == 3 ? "cancel" : "end");
-        const char *cancel_reason_name = cancel_reason == 2 ? "wx.onHide" : (cancel_reason == 1 ? "platform" : "none");
-        print_line(String("GODOTCSX_GODOT_INPUT type=screen_touch phase=") + effective_phase_name +
-                " raw_phase=" + raw_phase_name +
-                " index=" + itos(touch->get_index()) +
-                " pressed=" + (touch->is_pressed() ? "1" : "0") +
-                " canceled=" + (touch->is_canceled() ? "1" : "0") +
-                " host_canceled=" + (cancel_reason > 0 ? "1" : "0") +
-                " cancel_reason=" + cancel_reason_name +
-                " pos=" + rtos(pos.x) + "," + rtos(pos.y));
-        managed_on_touch(effective_phase, touch->get_index(), cancel_reason, pos.x, pos.y, 0.0, 0.0);
+        if (!commercial_mode_enabled) {
+            const char *effective_phase_name = effective_phase == 0 ? "start" : (effective_phase == 3 ? "cancel" : "end");
+            const char *cancel_reason_name = cancel_reason == 2 ? "wx.onHide" : (cancel_reason == 1 ? "platform" : "none");
+            print_line(String("GODOTCSX_GODOT_INPUT type=screen_touch phase=") + effective_phase_name +
+                    " raw_phase=" + raw_phase_name +
+                    " index=" + itos(touch->get_index()) +
+                    " pressed=" + (touch->is_pressed() ? "1" : "0") +
+                    " canceled=" + (touch->is_canceled() ? "1" : "0") +
+                    " host_canceled=" + (cancel_reason > 0 ? "1" : "0") +
+                    " cancel_reason=" + cancel_reason_name +
+                    " pos=" + rtos(pos.x) + "," + rtos(pos.y));
+        }
+        if (managed_on_touch) {
+            managed_on_touch(effective_phase, touch->get_index(), cancel_reason, pos.x, pos.y, 0.0, 0.0);
+        }
         if (managed_on_pointer) {
             managed_on_pointer(effective_phase, touch->get_index(), pos.x, pos.y);
         }
@@ -340,10 +428,14 @@ void MonoWasmHost::input(const Ref<InputEvent> &p_event) {
     if (drag) {
         const Vector2 pos = drag->get_position();
         const Vector2 rel = drag->get_relative();
-        print_line(String("GODOTCSX_GODOT_INPUT type=screen_drag phase=move index=") + itos(drag->get_index()) +
-                " pos=" + rtos(pos.x) + "," + rtos(pos.y) +
-                " rel=" + rtos(rel.x) + "," + rtos(rel.y));
-        managed_on_touch(2, drag->get_index(), 0, pos.x, pos.y, rel.x, rel.y);
+        if (!commercial_mode_enabled) {
+            print_line(String("GODOTCSX_GODOT_INPUT type=screen_drag phase=move index=") + itos(drag->get_index()) +
+                    " pos=" + rtos(pos.x) + "," + rtos(pos.y) +
+                    " rel=" + rtos(rel.x) + "," + rtos(rel.y));
+        }
+        if (managed_on_touch) {
+            managed_on_touch(2, drag->get_index(), 0, pos.x, pos.y, rel.x, rel.y);
+        }
         if (managed_on_pointer) {
             managed_on_pointer(2, drag->get_index(), pos.x, pos.y);
         }
@@ -422,6 +514,14 @@ bool MonoWasmHost::boot() {
     native_api.node_path_destroy = get_variant_destructor ? get_variant_destructor(GDEXTENSION_VARIANT_TYPE_NODE_PATH) : nullptr;
     native_api.node_path_size = sizeof(NodePath);
     native_api.is_instance_of_class = &godotcsx_is_instance_of_class;
+    native_api.save_write_text = &godotcsx_native_save_write_text;
+    native_api.save_read_text = &godotcsx_native_save_read_text;
+    native_api.save_exists = &godotcsx_native_save_exists;
+    native_api.save_delete = &godotcsx_native_save_delete;
+    native_api.res_read_text = &godotcsx_native_res_read_text;
+    native_api.res_file_exists = &godotcsx_native_res_file_exists;
+    native_api.host_audio_command = &godotcsx_native_host_audio_command;
+    native_api.is_minigame_host = &godotcsx_native_is_minigame_host;
 #ifdef ENABLE_AOT
     native_api.runtime_variant = 1;
 #endif
@@ -507,7 +607,25 @@ bool MonoWasmHost::boot() {
     print_line(String("GODOTCSX_MONO_ASSEMBLY_COUNT=") + itos(assemblies.size()));
     if (assemblies.is_empty()) { print_line("GODOTCSX_MONO_BOOT=FAIL_NO_DLLS"); return false; }
 
-    CharString runtime_config_path = dir.path_join("GodotCSX.Stage0.Managed.runtimeconfig.json").utf8();
+    const List<String> &arguments = OS::get_singleton()->get_cmdline_user_args();
+    commercial_mode_enabled = bool(ProjectSettings::get_singleton()->get_setting("godotcsx/commercial_mode", false)) ||
+            (arguments.find("--commercial-mode") != nullptr);
+    String main_assembly_str = String(ProjectSettings::get_singleton()->get_setting("godotcsx/managed_assembly", ""));
+    if (main_assembly_str.is_empty()) {
+        if (commercial_mode_enabled) {
+            for (const String &file : files) {
+                if (file.ends_with(".runtimeconfig.json")) {
+                    main_assembly_str = file.trim_suffix(".runtimeconfig.json");
+                    break;
+                }
+            }
+        }
+        if (main_assembly_str.is_empty()) {
+            main_assembly_str = "GodotCSX.Stage0.Managed";
+        }
+    }
+
+    CharString runtime_config_path = dir.path_join(main_assembly_str + ".runtimeconfig.json").utf8();
     Ref<FileAccess> runtime_config = FileAccess::open(String::utf8(runtime_config_path.get_data()), FileAccess::READ);
     if (runtime_config.is_null()) { print_line("GODOTCSX_MONO_BOOT=FAIL_NO_RUNTIMECONFIG"); return false; }
     String config_text = runtime_config->get_as_text();
@@ -545,27 +663,39 @@ bool MonoWasmHost::boot() {
     mono_jiterp_parse_option("--no-jiterpreter-jit-call-enabled");
     mono_wasm_load_runtime(0, key_pointers.size(), key_pointers.ptrw(), value_pointers.ptrw());
     const int logged_aot_modules = godotcsx_aot_registered_count < 64 ? godotcsx_aot_registered_count : 64;
+    String expected_aot_symbol = String("mono_aot_module_") + main_assembly_str.replace(".", "_").replace("-", "_") + "_info";
     for (int i = 0; i < logged_aot_modules; i++) {
         if (godotcsx_aot_registered_names[i]) {
-            print_line(String("GODOTCSX_AOT_MODULE_REGISTERED=") + String(godotcsx_aot_registered_names[i]));
+            String mod_name(godotcsx_aot_registered_names[i]);
+            if (mod_name == expected_aot_symbol) {
+                godotcsx_aot_managed_registered = true;
+            }
+            print_line(String("GODOTCSX_AOT_MODULE_REGISTERED=") + mod_name);
         }
     }
     print_line(String("GODOTCSX_AOT_REGISTERED_COUNT=") + itos(godotcsx_aot_registered_count) +
             " managed=" + (godotcsx_aot_managed_registered ? "1" : "0"));
     print_line(String("GODOTCSX_MEMORY_BASELINE=") + itos(emscripten_get_heap_size()));
 
-    CharString assembly_name("GodotCSX.Stage0.Managed");
+    CharString assembly_name = main_assembly_str.utf8();
     char *argv[] = { assembly_name.ptrw(), nullptr };
     mono_wasm_set_main_args(1, argv);
     MonoAssembly *assembly = mono_wasm_assembly_load(assembly_name.get_data());
     if (!assembly) { print_line("GODOTCSX_MONO_BOOT=FAIL_ASSEMBLY"); return false; }
-    MonoClass *exports = mono_class_from_name(mono_assembly_get_image(assembly), "", "Stage0Exports");
+    MonoImage *assembly_image = mono_assembly_get_image(assembly);
+    MonoClass *exports = nullptr;
+    if (commercial_mode_enabled) {
+        exports = mono_class_from_name(assembly_image, "GodotCSX.Runtime", "RuntimeExports");
+    }
+    if (!exports) {
+        exports = mono_class_from_name(assembly_image, "", "Stage0Exports");
+    }
     MonoMethod *get_entry_points = exports ? mono_class_get_method_from_name(exports, "GetEntryPoints", 1) : nullptr;
     if (!get_entry_points) {
         print_line("GODOTCSX_MONO_BOOT=FAIL_ENTRY_FACTORY");
         return false;
     }
-    void *entry_points[23] = {};
+    void *entry_points[24] = {};
     entry_points[13] = reinterpret_cast<void *>(&godotcsx_native_host_audio_command);
     entry_points[18] = reinterpret_cast<void *>(&godotcsx_native_stage15_verify);
     void *table_pointer = entry_points;
@@ -576,11 +706,21 @@ bool MonoWasmHost::boot() {
         print_line("GODOTCSX_MONO_BOOT=FAIL_ENTRY_FACTORY_EXCEPTION");
         return false;
     }
-    for (int i = 0; i < 23; i++) {
-        if (i == 13 || i == 18) continue;
-        if (!entry_points[i]) {
-            print_line("GODOTCSX_MONO_BOOT=FAIL_UNMANAGED_ENTRY");
-            return false;
+    if (commercial_mode_enabled) {
+        const int required_slots[] = { 0, 6, 7, 8, 9, 10, 11, 14, 15, 22, 23 };
+        for (int slot : required_slots) {
+            if (!entry_points[slot]) {
+                print_line("GODOTCSX_MONO_BOOT=FAIL_UNMANAGED_ENTRY");
+                return false;
+            }
+        }
+    } else {
+        for (int i = 0; i < 24; i++) {
+            if (i == 13 || i == 18) continue;
+            if (!entry_points[i]) {
+                print_line("GODOTCSX_MONO_BOOT=FAIL_UNMANAGED_ENTRY");
+                return false;
+            }
         }
     }
     managed_initialize = reinterpret_cast<InitializeCallback>(entry_points[0]);
@@ -597,6 +737,7 @@ bool MonoWasmHost::boot() {
     managed_soak_snapshot = reinterpret_cast<SoakSnapshotCallback>(entry_points[20]);
     managed_soak_async_snapshot = reinterpret_cast<SoakSnapshotCallback>(entry_points[21]);
     managed_on_pointer = reinterpret_cast<PointerInputCallback>(entry_points[22]);
+    managed_on_app_lifecycle = reinterpret_cast<AppLifecycleCallback>(entry_points[23]);
     g_stage15_host_verify = {};
     GodotCSXScript::configure(
             reinterpret_cast<GodotCSXScript::ManagedCreate>(entry_points[6]),
@@ -609,7 +750,6 @@ bool MonoWasmHost::boot() {
     auto managed_hot_reload = reinterpret_cast<void (*)(void *, int32_t)>(entry_points[4]);
 #endif
 
-    const List<String> &arguments = OS::get_singleton()->get_cmdline_user_args();
     // Stage 1-012 Layer 3: mount JS-verified signed data hot-patch PCK AFTER Mono assemblies
     // are loaded from base pack (defense-in-depth against code replacement) and BEFORE scenes/data load.
     bool data_patch_mounted = false;
@@ -638,6 +778,42 @@ bool MonoWasmHost::boot() {
         }
     }
     mono_wasm_setenv("GODOTCSX_DATA_PATCH_MOUNTED", data_patch_mounted ? "1" : "0");
+
+    if (commercial_mode_enabled) {
+        String entry_scene = String(ProjectSettings::get_singleton()->get_setting("godotcsx/entry_scene", ""));
+        for (const String &arg : arguments) {
+            if (arg.begins_with("--entry-scene=")) {
+                entry_scene = arg.substr(strlen("--entry-scene="));
+                break;
+            }
+        }
+        if (entry_scene.is_empty() || !entry_scene.begins_with("res://") || entry_scene.contains("..")) {
+            print_line(String("GODOTCSX_COMMERCIAL_MODE=FAIL_ENTRY_SCENE_SETTING scene=") + entry_scene);
+            return false;
+        }
+        peak_heap_bytes = emscripten_get_heap_size();
+        managed_initialize(&native_api);
+        Ref<PackedScene> packed_entry = ResourceLoader::load(entry_scene, "PackedScene");
+        if (packed_entry.is_null()) {
+            print_line(String("GODOTCSX_COMMERCIAL_MODE=FAIL_LOAD_SCENE scene=") + entry_scene);
+            return false;
+        }
+        Node *entry_root = packed_entry->instantiate();
+        if (!entry_root) {
+            print_line(String("GODOTCSX_COMMERCIAL_MODE=FAIL_INSTANTIATE scene=") + entry_scene);
+            return false;
+        }
+        add_child(entry_root);
+        set_process_input(true);
+        booted = true;
+        main_invoked = true;
+        set_process(true);
+        print_line(String("GODOTCSX_COMMERCIAL_MODE=PASS entry_scene=") + entry_scene + " assembly=" + main_assembly_str);
+        print_line("GODOTCSX_MONO_UNMANAGED_ENTRY=PASS");
+        print_line("GODOTCSX_GODOT_HOST_BOOT=PASS");
+        RenderingServer::get_singleton()->connect("frame_post_draw", callable_mp(this, &MonoWasmHost::on_first_frame), CONNECT_ONE_SHOT);
+        return true;
+    }
     String cfg_version = "1";
     String cfg_banner = "base-v1";
     String cfg_multiplier = "1";
@@ -1338,7 +1514,7 @@ void MonoWasmHost::pump() {
     peak_heap_bytes = MAX(peak_heap_bytes, current_heap_bytes);
     if (!booted) return;
     main_loop_frame++;
-    if (!allocation_calibration_triggered && !fault_injection_enabled && main_loop_frame == 1 && managed_run_allocation_calibration) {
+    if (!allocation_calibration_triggered && !commercial_mode_enabled && !fault_injection_enabled && main_loop_frame == 1 && managed_run_allocation_calibration) {
         allocation_calibration_triggered = true;
         managed_run_allocation_calibration();
     }

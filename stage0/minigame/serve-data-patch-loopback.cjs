@@ -31,6 +31,7 @@ function createLoopbackDataPatchServer({
 
     const respond = () => {
       res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('Access-Control-Allow-Origin', '*');
       if (pathname === '/patch-manifest.json') {
         const raw = fs.readFileSync(manifestPath, 'utf8');
         let body = raw;

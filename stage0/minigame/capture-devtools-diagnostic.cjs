@@ -97,6 +97,8 @@ function parseArgs(argv) {
     else if (a === '--acceptance-panel-walkthrough') opts.acceptancePanelWalkthrough = true;
     else if (a === '--require-stage1-015') opts.requireStage1015 = true;
     else if (a === '--require-stage2-001') opts.requireStage2001 = true;
+    else if (a === '--commercial') opts.commercial = true;
+    else if (a === '--wait-marker') opts.waitMarker = argv[++i];
     else if (a === '--scene-soak') opts.sceneSoak = true;
     else if (a === '--soak-rounds') opts.soakRounds = Number(argv[++i]);
     else if (a === '--soak-min-seconds') opts.soakMinSeconds = Number(argv[++i]);
@@ -448,7 +450,12 @@ async function main() {
               && texts.some(t => t.includes('GODOTCSX_CHECK_SCENE_SOAK=PASS'))
               && (!opts.soakPostTouch || texts.some(t => t.includes('GODOTCSX_SOAK_POST_TOUCH=PASS')))
               && (!opts.soakPostGc || texts.some(t => t.includes('GODOTCSX_SOAK_POST_GC=')));
-            if (soakCoreReady || (!opts.sceneSoak && hasQueueFree && hasFirstFrame && hasTimeline && hasProbeDone && hasAudioProbeDone && hasStage1015Done && hasStage2001Done && hasPanelExportDone)) {
+            const commercialCoreReady = opts.commercial
+              && hasFirstFrame
+              && texts.some(t => t.includes('GODOTCSX_COMMERCIAL_MODE=PASS'))
+              && texts.some(t => t.includes('GODOTCSX_GODOT_HOST_BOOT=PASS'))
+              && (!opts.waitMarker || texts.some(t => t.includes(opts.waitMarker)));
+            if (commercialCoreReady || soakCoreReady || (!opts.sceneSoak && !opts.commercial && hasQueueFree && hasFirstFrame && hasTimeline && hasProbeDone && hasAudioProbeDone && hasStage1015Done && hasStage2001Done && hasPanelExportDone)) {
               coreMilestonesComplete = true;
               if (!allCoreSeenAt) allCoreSeenAt = Date.now();
               if (opts.acceptancePanelWalkthrough && !vconsoleExport && Array.isArray(panelConsoleLines)) {
@@ -638,7 +645,14 @@ async function main() {
   });
 
   const periodicMemorySampleCount = redactedRecords.filter(r => r.text.includes('GODOTCSX_MEMORY_SAMPLE=')).length;
-  const hasAllRequiredLines = opts.sceneSoak
+  const hasAllRequiredLines = opts.commercial
+    ? (
+        redactedRecords.some(r => r.text.includes('GODOTCSX_FIRST_FRAME=PASS'))
+        && redactedRecords.some(r => r.text.includes('GODOTCSX_COMMERCIAL_MODE=PASS'))
+        && redactedRecords.some(r => r.text.includes('GODOTCSX_GODOT_HOST_BOOT=PASS'))
+        && (!opts.waitMarker || redactedRecords.some(r => r.text.includes(opts.waitMarker)))
+      )
+    : opts.sceneSoak
     ? (
         redactedRecords.some(r => r.text.includes('GODOTCSX_FIRST_FRAME=PASS'))
         && redactedRecords.some(r => r.text.includes('GODOTCSX_SOAK_BASELINE='))

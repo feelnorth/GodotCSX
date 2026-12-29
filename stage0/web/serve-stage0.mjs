@@ -25,10 +25,31 @@ const cacheControlHeader = option(
 );
 const enableEtag = process.argv.includes('--enable-etag') || cacheProfile === 'immutable' || cacheControlHeader.toLowerCase() !== 'no-store';
 const timingLogPath = option('--timing-log');
+const storageFilePath = option('--storage-file');
 let requestSeq = 0;
 
 if (timingLogPath) {
   fs.mkdirSync(path.dirname(path.resolve(timingLogPath)), { recursive: true });
+}
+if (storageFilePath) {
+  fs.mkdirSync(path.dirname(path.resolve(storageFilePath)), { recursive: true });
+}
+
+function readStorageMap() {
+  if (!storageFilePath || !fs.existsSync(storageFilePath)) return {};
+  try {
+    const parsed = JSON.parse(fs.readFileSync(storageFilePath, 'utf8'));
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeStorageMap(map) {
+  if (!storageFilePath) return;
+  const tmp = `${storageFilePath}.tmp-${process.pid}-${Date.now()}`;
+  fs.writeFileSync(tmp, `${JSON.stringify(map, null, 2)}\n`, 'utf8');
+  fs.renameSync(tmp, storageFilePath);
 }
 
 function appendTimingLog(entry) {
@@ -113,6 +134,55 @@ const server = http.createServer(async (request, response) => {
       }
       response.writeHead(200, { 'Content-Type': 'text/plain' });
       response.end(`Loaded ${name}`);
+      return;
+    }
+    if (url.pathname === '/__stage0/minigame-storage') {
+      const key = url.searchParams.get('key') || '';
+      if (!key || key.length > 256) {
+        response.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
+        response.end('Invalid storage key');
+        return;
+      }
+      if (request.method === 'GET') {
+        const map = readStorageMap();
+        if (!Object.prototype.hasOwnProperty.call(map, key)) {
+          response.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+          response.end('Not found');
+          return;
+        }
+        response.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
+        response.end(String(map[key]));
+        return;
+      }
+      if (request.method === 'POST') {
+        const chunks = [];
+        let size = 0;
+        for await (const chunk of request) {
+          size += chunk.length;
+          if (size > 4 * 1024 * 1024) {
+            response.writeHead(413);
+            response.end('Storage payload too large');
+            return;
+          }
+          chunks.push(chunk);
+        }
+        const map = readStorageMap();
+        map[key] = Buffer.concat(chunks).toString('utf8');
+        writeStorageMap(map);
+        response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+        response.end('{"ok":true}');
+        return;
+      }
+      if (request.method === 'DELETE') {
+        const map = readStorageMap();
+        delete map[key];
+        writeStorageMap(map);
+        response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+        response.end('{"ok":true}');
+        return;
+      }
+      response.writeHead(405);
+      response.end();
       return;
     }
     if (request.method === 'POST' && url.pathname === '/__stage0/record') {

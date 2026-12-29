@@ -122,6 +122,7 @@ function parseArgs(argv) {
   const positional = [];
   const options = {
     aotStrip: false,
+    commercial: false,
     buildManifestPath: null,
     noBuildManifest: false,
     audioFilePath: null,
@@ -136,6 +137,8 @@ function parseArgs(argv) {
     const arg = argv[i];
     if (arg === '--aot-strip') {
       options.aotStrip = true;
+    } else if (arg === '--commercial') {
+      options.commercial = true;
     } else if (arg === '--no-build-manifest') {
       options.noBuildManifest = true;
     } else if (arg === '--build-manifest') {
@@ -262,6 +265,10 @@ function buildWeChatMiniGamePackage(sourceDirArg, packageDirArg, options = {}) {
   } else if (aotStrip) {
     assertPckStripPolicy(pckFiles, 'aot-strip', null);
   }
+  const projectGodotText = pckFiles.has('project.godot') ? pckFiles.get('project.godot').toString('utf8') : '';
+  const isCommercialPck = Boolean(options.commercial) || /\bcommercial_mode\s*=\s*true\b/.test(projectGodotText);
+  const entrySceneMatch = projectGodotText.match(/\bentry_scene\s*=\s*"res:\/\/([^"\r\n]+)"/);
+  const commercialEntryScene = entrySceneMatch ? entrySceneMatch[1] : null;
   const containsPatchDll = pckFiles.has('hot-reload/patch.dll');
   const containsEditorScene = pckFiles.has('editor_scene.tscn');
   const containsCollectibleScene = pckFiles.has('scenes/collectible_item.tscn');
@@ -269,14 +276,18 @@ function buildWeChatMiniGamePackage(sourceDirArg, packageDirArg, options = {}) {
     if (containsPatchDll) {
       throw new Error('aot-strip mini-game PCK must not contain hot-reload/patch.dll.');
     }
-    if (!containsEditorScene || !containsCollectibleScene) {
+    if (isCommercialPck) {
+      if (!commercialEntryScene || !pckFiles.has(commercialEntryScene)) {
+        throw new Error(`Commercial aot-strip mini-game PCK missing configured entry_scene: ${commercialEntryScene || '<unset>'}`);
+      }
+    } else if (!containsEditorScene || !containsCollectibleScene) {
       throw new Error(`aot-strip mini-game PCK must include both editor_scene.tscn and scenes/collectible_item.tscn (editor=${containsEditorScene}, collectible=${containsCollectibleScene}).`);
     }
   }
   let scenesConvertedCleanly = true;
-  for (const sceneName of ['editor_scene.tscn', 'scenes/collectible_item.tscn']) {
-    if (pckFiles.has(sceneName)) {
-      const sceneText = pckFiles.get(sceneName).toString('utf8');
+  for (const [sceneName, sceneBuf] of pckFiles.entries()) {
+    if (sceneName.endsWith('.tscn')) {
+      const sceneText = sceneBuf.toString('utf8');
       if (/\[ext_resource[^\n]*\.cs"/.test(sceneText)) {
         scenesConvertedCleanly = false;
         throw new Error(`PCK scene ${sceneName} still retains unconverted .cs ext_resource entries.`);
@@ -597,6 +608,8 @@ function buildWeChatMiniGamePackage(sourceDirArg, packageDirArg, options = {}) {
       containsCSharpSources: false,
       containsEditorScene,
       containsCollectibleScene,
+      commercialMode: isCommercialPck,
+      commercialEntryScene,
       scenesConvertedCleanly,
       pckSha256: sha256(rawPckBytes),
     },

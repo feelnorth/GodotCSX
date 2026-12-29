@@ -27,6 +27,11 @@ const aotStrip = process.argv.includes('--aot-strip');
 const faultInjection = process.argv.includes('--fault-injection');
 const requireStage1015 = process.argv.includes('--require-stage1-015');
 const requireStage2001 = process.argv.includes('--require-stage2-001');
+const commercial = process.argv.includes('--commercial');
+const dataPatchUrl = readArgument('--data-patch-url', '');
+const dataPatchPubkey = readArgument('--data-patch-pubkey', '');
+const waitMarker = readArgument('--wait-marker', '');
+const triggerLifecycle = process.argv.includes('--trigger-lifecycle');
 
 if (!testUrl || !outputPath || !packageDirectory || !webDirectory) {
   throw new Error('Usage: node run-minigame-chrome-checks.mjs --route <name> --url <url> --output <file> --package-directory <pkg> --web-directory <web> [--output-root <dir>] [--chrome-endpoint <url>] [--aot-strip] [--timeout-ms 90000]');
@@ -126,6 +131,11 @@ try {
   if (faultInjection) navigationUrl.searchParams.set('fault-injection', '1');
   if (requireStage1015) navigationUrl.searchParams.set('require-stage1-015', '1');
   if (requireStage2001) navigationUrl.searchParams.set('require-stage2-001', '1');
+  if (commercial) navigationUrl.searchParams.set('commercial', '1');
+  if (dataPatchUrl) navigationUrl.searchParams.set('data-patch-url', dataPatchUrl);
+  if (dataPatchPubkey) navigationUrl.searchParams.set('data-patch-pubkey', dataPatchPubkey);
+  if (waitMarker) navigationUrl.searchParams.set('wait-marker', waitMarker);
+  if (triggerLifecycle) navigationUrl.searchParams.set('trigger-lifecycle', '1');
   navigationUrl.searchParams.set('timeout-ms', String(Math.max(15000, timeoutMs - 10000)));
   navigationUrl.searchParams.set('output', workerOutputName);
   navigationUrl.searchParams.set('run', `minigame-${crypto.randomUUID()}`);

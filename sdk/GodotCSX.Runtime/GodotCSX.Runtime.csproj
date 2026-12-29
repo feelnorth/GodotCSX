@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <Nullable>enable</Nullable>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <GodotCSXRepoRoot>$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)..\..'))</GodotCSXRepoRoot>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="$(GodotCSXRepoRoot)\stage0\web\managed\ScriptInstance.cs" Link="ScriptInstance.cs" />
+    <Compile Include="PlatformServices.cs" />
+    <Compile Include="$(GodotCSXRepoRoot)\stage0\web\managed\GodotApi.g.cs" Link="GodotApi.g.cs" />
+  </ItemGroup>
+</Project>
