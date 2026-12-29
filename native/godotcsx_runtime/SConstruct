@@ -5,6 +5,8 @@ import sys
 repo_root = os.path.abspath(os.path.join(os.getcwd(), "..", ".."))
 godot_cpp_dir = ARGUMENTS.get("godot_cpp_dir", os.path.join(repo_root, ".tools", "godot-cpp"))
 custom_api_file = ARGUMENTS.get("custom_api_file", os.path.join(repo_root, "stage0", "web", "project", "extension_api.json"))
+mono_include_dir = ARGUMENTS.get("mono_include_dir", "")
+mono_lib_dir = ARGUMENTS.get("mono_lib_dir", "")
 
 env = SConscript(os.path.join(godot_cpp_dir, "SConstruct"), exports=[])
 env["custom_api_file"] = custom_api_file
@@ -21,12 +23,36 @@ if platform == "windows":
     else:
         env.Append(CXXFLAGS=["/std:c++17", "/EHsc", "/utf-8", "/bigobj"])
         env.Append(CPPDEFINES=["WIN32_LEAN_AND_MEAN", "NOMINMAX"])
+elif platform == "android":
+    if not mono_include_dir or not os.path.isdir(mono_include_dir):
+        raise ValueError(f"Android build requires valid mono_include_dir (got '{mono_include_dir}')")
+    if not mono_lib_dir or not os.path.isdir(mono_lib_dir):
+        raise ValueError(f"Android build requires valid mono_lib_dir (got '{mono_lib_dir}')")
+
+    env.Append(CXXFLAGS=["-std=c++17", "-fexceptions", "-frtti"])
+    env.Append(CPPPATH=[mono_include_dir])
+    env.Append(LIBPATH=[mono_lib_dir])
+    # Mandatory Android 15+ 16 KB page-size alignment + static C++ STL + explicit Mono/NDK dependencies
+    env.Append(LINKFLAGS=[
+        "-Wl,-z,max-page-size=16384",
+        "-Wl,-z,common-page-size=16384",
+        "-Wl,--no-undefined",
+        "-static-libstdc++",
+        "-Wl,--no-as-needed",
+        "-lmonosgen-2.0",
+        "-llog",
+        "-lm",
+        "-ldl",
+        "-Wl,--as-needed",
+    ])
+    env["SHLIBPREFIX"] = ""
 
 sources = Glob("src/*.cpp")
 
 out_dir = os.path.join("bin")
 os.makedirs(out_dir, exist_ok=True)
-lib_name = f"godotcsx_runtime.{platform}.{target}.{arch}{env['SHLIBSUFFIX']}"
+lib_prefix = "lib" if platform == "android" else ""
+lib_name = f"{lib_prefix}godotcsx_runtime.{platform}.{target}.{arch}{env['SHLIBSUFFIX']}"
 library = env.SharedLibrary(
     target=os.path.join(out_dir, lib_name),
     source=sources,

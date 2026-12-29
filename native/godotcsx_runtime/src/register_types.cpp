@@ -84,4 +84,11 @@ GDExtensionBool GDE_EXPORT godotcsx_runtime_library_init(
     return init_obj.init();
 }
 
+GDExtensionBool GDE_EXPORT godotcsx_library_init(
+    GDExtensionInterfaceGetProcAddress p_get_proc_address,
+    const GDExtensionClassLibraryPtr p_library,
+    GDExtensionInitialization *r_initialization) {
+    return godotcsx_runtime_library_init(p_get_proc_address, p_library, r_initialization);
+}
+
 } // extern "C"

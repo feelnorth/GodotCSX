@@ -113,6 +113,9 @@ static String resolve_metadata_path() {
     if (FileAccess::file_exists(METADATA_RES_PATH)) {
         return String(METADATA_RES_PATH);
     }
+    if (FileAccess::file_exists("res://godotcsx_android/scripts-metadata.json")) {
+        return String("res://godotcsx_android/scripts-metadata.json");
+    }
     if (OS::get_singleton() != nullptr) {
         String exe_dir = OS::get_singleton()->get_executable_path().get_base_dir();
         if (!exe_dir.is_empty()) {

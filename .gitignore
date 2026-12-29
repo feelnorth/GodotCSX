@@ -26,9 +26,13 @@ artifacts/
 *.dylib
 *.exe
 *.apk
+*.keystore
+*.jks
+*.idsig
 *.zip
 *.pdb
 *.obj
+*.os
 *.exp
 *.ilk
 .sconsign.dblite

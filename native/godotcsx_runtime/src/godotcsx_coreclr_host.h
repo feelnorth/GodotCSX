@@ -36,6 +36,7 @@ private:
     String active_hotupdate_pck_path_;
     void *hostfxr_module_ = nullptr;
     void *hostfxr_context_ = nullptr;
+    void *mono_domain_ = nullptr;
     GodotCSXManagedExports managed_exports_{};
     int64_t hmr_generation_ = 0;
     uint64_t last_hmr_mtime_ = 0;

@@ -710,7 +710,7 @@ public static class HotUpdate
             return File.ReadAllBytes(url);
         }
 
-        if (OperatingSystem.IsBrowser() && GodotBridge.IsInitialized)
+        if ((OperatingSystem.IsBrowser() || OperatingSystem.IsAndroid()) && GodotBridge.IsInitialized)
         {
             return await FetchViaGodotHttpRequestAsync(url, options, ct);
         }
