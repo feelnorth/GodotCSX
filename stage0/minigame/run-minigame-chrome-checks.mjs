@@ -32,6 +32,9 @@ const dataPatchUrl = readArgument('--data-patch-url', '');
 const dataPatchPubkey = readArgument('--data-patch-pubkey', '');
 const waitMarker = readArgument('--wait-marker', '');
 const triggerLifecycle = process.argv.includes('--trigger-lifecycle');
+const autoPlayRounds = readArgument('--auto-play-rounds', '');
+const autoPlayPauseCycle = process.argv.includes('--auto-play-pause-cycle');
+const autoPlayResetSave = process.argv.includes('--auto-play-reset-save');
 
 if (!testUrl || !outputPath || !packageDirectory || !webDirectory) {
   throw new Error('Usage: node run-minigame-chrome-checks.mjs --route <name> --url <url> --output <file> --package-directory <pkg> --web-directory <web> [--output-root <dir>] [--chrome-endpoint <url>] [--aot-strip] [--timeout-ms 90000]');
@@ -136,6 +139,9 @@ try {
   if (dataPatchPubkey) navigationUrl.searchParams.set('data-patch-pubkey', dataPatchPubkey);
   if (waitMarker) navigationUrl.searchParams.set('wait-marker', waitMarker);
   if (triggerLifecycle) navigationUrl.searchParams.set('trigger-lifecycle', '1');
+  if (autoPlayRounds) navigationUrl.searchParams.set('auto-play-rounds', String(autoPlayRounds));
+  if (autoPlayPauseCycle) navigationUrl.searchParams.set('auto-play-pause-cycle', '1');
+  if (autoPlayResetSave) navigationUrl.searchParams.set('auto-play-reset-save', '1');
   navigationUrl.searchParams.set('timeout-ms', String(Math.max(15000, timeoutMs - 10000)));
   navigationUrl.searchParams.set('output', workerOutputName);
   navigationUrl.searchParams.set('run', `minigame-${crypto.randomUUID()}`);

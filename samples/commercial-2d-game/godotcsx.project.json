@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "name": "StarfallVanguard",
+  "assemblyName": "StarfallVanguard",
+  "csproj": "StarfallVanguard.csproj",
+  "scriptsDir": "scripts",
+  "entryScene": "res://scenes/title_menu.tscn",
+  "commercialMode": true,
+  "moduleProfile": "slim-2d-v2",
+  "variant": "aot-strip",
+  "wechat": {
+    "placeholderAppId": "touristappid",
+    "maxMainMB": 4.0,
+    "maxGodotSubpackageMB": 3.6,
+    "maxTotalMB": 30.0
+  }
+}

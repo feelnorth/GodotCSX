@@ -507,6 +507,7 @@ function buildDiagnosticGameJsWrapper(originalGameJs, uniqueFileName, sessionTok
   if (wrapperVersion >= 5) {
     const allowedStartupModes = new Set(['sequential', 'experimental-parallel', 'legacy-baseline']);
     const startupMode = allowedStartupModes.has(options.startupMode) ? options.startupMode : 'sequential';
+    const extraArgs = Array.isArray(options.extraArgs) ? options.extraArgs.map(String).filter(Boolean) : [];
     const v5Lines = [
       "'use strict';",
       `// STAGE1-011 R2 isolated diagnostic wrapper v5 (session=${sessionToken}, flushMode=${flushMode}, startupMode=${startupMode}, interactiveProbe=${interactiveProbe}, audioProbe=${audioProbe}, probeCycles=${probeCycles}). NOT part of acceptance package.`,
@@ -519,6 +520,7 @@ function buildDiagnosticGameJsWrapper(originalGameJs, uniqueFileName, sessionTok
       `  const audioProbe = ${JSON.stringify(audioProbe)};`,
       `  const probeCycles = ${JSON.stringify(probeCycles)};`,
       '  globalThis.__GODOTCSX_STARTUP_MODE__ = startupMode;',
+      ...(extraArgs.length > 0 ? [`  globalThis.__GODOTCSX_EXTRA_ARGS__ = ${JSON.stringify(extraArgs)};`] : []),
       '  const nowMono = function () {',
       '    if (typeof performance !== "undefined" && typeof performance.now === "function") return performance.now();',
       '    return Date.now();',

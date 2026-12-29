@@ -1,0 +1,9 @@
+{
+  "configVersion": 1,
+  "bannerLabel": "星陨先锋-S1-常规演练",
+  "goldMultiplier": 1.0,
+  "wavesPerRun": 2,
+  "enemiesPerWave": 2,
+  "baseScorePerEnemy": 100,
+  "baseGoldPerOrb": 25
+}

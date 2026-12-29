@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk.WebAssembly">
+  <PropertyGroup>
+    <AssemblyName>StarfallVanguard</AssemblyName>
+    <RootNamespace>StarfallVanguard</RootNamespace>
+  </PropertyGroup>
+  <Import Project="..\..\sdk\GodotCSX.Runtime\GodotCSX.Runtime.props" />
+  <ItemGroup>
+    <Compile Include="scripts\**\*.cs" />
+  </ItemGroup>
+</Project>

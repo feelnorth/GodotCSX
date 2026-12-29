@@ -140,6 +140,9 @@ onmessage = async ({ data }) => {
   const dataPatchPubkey = String(data.dataPatchPubkey || '');
   const waitMarker = String(data.waitMarker || '');
   const triggerLifecycle = Boolean(data.triggerLifecycle);
+  const autoPlayRounds = Math.max(0, Number(data.autoPlayRounds || 0));
+  const autoPlayPauseCycle = Boolean(data.autoPlayPauseCycle);
+  const autoPlayResetSave = Boolean(data.autoPlayResetSave);
   const route = String(data.route || (aotStrip ? 'net10-aot-strip-eh-js' : 'net10-aot-eh-js'));
   const timeoutMs = Math.max(5000, Number(data.timeoutMs || (sceneSoak ? 300000 : 60000)));
   const requestedHostProfile = ['auto', 'legacy-009', 'stage1-010', 'stage1-011'].includes(data.hostProfile) ? data.hostProfile : 'auto';
@@ -570,7 +573,13 @@ onmessage = async ({ data }) => {
         storageNamespace: 'worker-commercial',
       };
     }
-    if (faultInjection) {
+    if (commercial) {
+      const commercialArgs = [];
+      if (autoPlayRounds > 0) commercialArgs.push(`--auto-play-rounds=${Math.floor(autoPlayRounds)}`);
+      if (autoPlayPauseCycle) commercialArgs.push('--auto-play-pause-cycle=1');
+      if (autoPlayResetSave) commercialArgs.push('--auto-play-reset-save=1');
+      if (commercialArgs.length > 0) host.arguments = commercialArgs;
+    } else if (faultInjection) {
       host.arguments = ['--stage1-fault-injection'];
     } else if (sceneSoak) {
       host.arguments = [
@@ -609,13 +618,20 @@ onmessage = async ({ data }) => {
       ];
       if (waitMarker) commercialWaitMarkers.push(waitMarker);
       const deadline = performance.now() + timeoutMs;
+      let lifecycleTriggeredDuringBattle = false;
       while (performance.now() < deadline) {
+        if (triggerLifecycle && autoPlayRounds > 0 && !lifecycleTriggeredDuringBattle && hasMarker('GODOTCSX_GAME_BATTLE_ACTIVE=PASS')) {
+          lifecycleTriggeredDuringBattle = true;
+          for (const cb of (wxListeners.hide || []).slice()) cb({ __godotcsxSource: 'chrome-worker-simulation' });
+          await new Promise(resolve => setTimeout(resolve, 120));
+          for (const cb of (wxListeners.show || []).slice()) cb({ __godotcsxSource: 'chrome-worker-simulation' });
+        }
         if (commercialWaitMarkers.every(m => hasMarker(m)) || report.fatalEvents.length > 0) {
           break;
         }
         await new Promise(resolve => setTimeout(resolve, 50));
       }
-      if (triggerLifecycle && report.fatalEvents.length === 0) {
+      if (triggerLifecycle && !lifecycleTriggeredDuringBattle && report.fatalEvents.length === 0) {
         for (const cb of (wxListeners.hide || []).slice()) cb({ __godotcsxSource: 'chrome-worker-simulation' });
         await new Promise(resolve => setTimeout(resolve, 120));
         for (const cb of (wxListeners.show || []).slice()) cb({ __godotcsxSource: 'chrome-worker-simulation' });

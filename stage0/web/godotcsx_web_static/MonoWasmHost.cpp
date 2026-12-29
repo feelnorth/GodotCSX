@@ -781,11 +781,31 @@ bool MonoWasmHost::boot() {
 
     if (commercial_mode_enabled) {
         String entry_scene = String(ProjectSettings::get_singleton()->get_setting("godotcsx/entry_scene", ""));
+        String auto_play_rounds;
+        String auto_play_pause_cycle;
+        String auto_play_reset_save;
         for (const String &arg : arguments) {
             if (arg.begins_with("--entry-scene=")) {
                 entry_scene = arg.substr(strlen("--entry-scene="));
-                break;
+            } else if (arg.begins_with("--auto-play-rounds=")) {
+                auto_play_rounds = arg.substr(strlen("--auto-play-rounds="));
+            } else if (arg.begins_with("--auto-play-pause-cycle=")) {
+                auto_play_pause_cycle = arg.substr(strlen("--auto-play-pause-cycle="));
+            } else if (arg.begins_with("--auto-play-reset-save=")) {
+                auto_play_reset_save = arg.substr(strlen("--auto-play-reset-save="));
             }
+        }
+        if (!auto_play_rounds.is_empty()) {
+            CharString apr = auto_play_rounds.utf8();
+            mono_wasm_setenv("GODOTCSX_AUTO_PLAY_ROUNDS", apr.get_data());
+        }
+        if (!auto_play_pause_cycle.is_empty()) {
+            CharString appc = auto_play_pause_cycle.utf8();
+            mono_wasm_setenv("GODOTCSX_AUTO_PLAY_PAUSE_CYCLE", appc.get_data());
+        }
+        if (!auto_play_reset_save.is_empty()) {
+            CharString aprs = auto_play_reset_save.utf8();
+            mono_wasm_setenv("GODOTCSX_AUTO_PLAY_RESET_SAVE", aprs.get_data());
         }
         if (entry_scene.is_empty() || !entry_scene.begins_with("res://") || entry_scene.contains("..")) {
             print_line(String("GODOTCSX_COMMERCIAL_MODE=FAIL_ENTRY_SCENE_SETTING scene=") + entry_scene);

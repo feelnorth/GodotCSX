@@ -99,6 +99,9 @@ function parseArgs(argv) {
     else if (a === '--require-stage2-001') opts.requireStage2001 = true;
     else if (a === '--commercial') opts.commercial = true;
     else if (a === '--wait-marker') opts.waitMarker = argv[++i];
+    else if (a === '--auto-play-rounds') opts.autoPlayRounds = Number(argv[++i]);
+    else if (a === '--auto-play-pause-cycle') opts.autoPlayPauseCycle = true;
+    else if (a === '--auto-play-reset-save') opts.autoPlayResetSave = true;
     else if (a === '--scene-soak') opts.sceneSoak = true;
     else if (a === '--soak-rounds') opts.soakRounds = Number(argv[++i]);
     else if (a === '--soak-min-seconds') opts.soakMinSeconds = Number(argv[++i]);
@@ -301,6 +304,11 @@ async function main() {
       soakWarmupRounds: opts.soakWarmupRounds,
       soakPostTouch: opts.soakPostTouch,
       soakPostGc: opts.soakPostGc,
+      extraArgs: [
+        ...(opts.autoPlayRounds > 0 ? [`--auto-play-rounds=${Math.floor(opts.autoPlayRounds)}`] : []),
+        ...(opts.autoPlayPauseCycle ? ['--auto-play-pause-cycle=1'] : []),
+        ...(opts.autoPlayResetSave ? ['--auto-play-reset-save=1'] : []),
+      ],
       dataPatchConfig: opts.dataPatchUrl ? {
         manifestUrl: opts.dataPatchUrl,
         publicKeyBase64: opts.dataPatchPubkey || null,

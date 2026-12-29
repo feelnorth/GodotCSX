@@ -89,6 +89,9 @@
     }
     if (parameters.has("first-frame-only")) stage0Args.push("--stage0-first-frame-only");
     if (parameters.has("exception-benchmark")) stage0Args.push("--stage0-eh-benchmark");
+    if (parameters.has("auto-play-rounds")) stage0Args.push(`--auto-play-rounds=${parameters.get("auto-play-rounds")}`);
+    if (parameters.has("auto-play-pause-cycle")) stage0Args.push(`--auto-play-pause-cycle=${parameters.get("auto-play-pause-cycle")}`);
+    if (parameters.has("auto-play-reset-save")) stage0Args.push(`--auto-play-reset-save=${parameters.get("auto-play-reset-save")}`);
     const engineArguments = stage0Args.length === 0 ? [] : ["--", ...stage0Args];
     const engine = new Engine({
       args: engineArguments,

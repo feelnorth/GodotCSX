@@ -1,0 +1,106 @@
+[gd_scene load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://scripts/TitleMenuController.cs" id="1_title"]
+
+[node name="TitleMenu" type="Control"]
+layout_mode = 3
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+script = ExtResource("1_title")
+TitleBannerText = "星陨先锋 · Starfall Vanguard"
+AccentColor = Color(0.22, 0.78, 0.96, 1)
+HeroPreviewOffset = Vector2(480, 220)
+DefaultVolumePercent = 80.0
+EnableVfxByDefault = true
+TargetDifficultyTier = 1
+
+[node name="BackgroundRect" type="ColorRect" parent="."]
+offset_right = 960.0
+offset_bottom = 540.0
+color = Color(0.06, 0.09, 0.16, 1)
+
+[node name="AccentStrip" type="ColorRect" parent="."]
+offset_right = 960.0
+offset_bottom = 8.0
+color = Color(0.22, 0.78, 0.96, 1)
+
+[node name="Panel" type="Panel" parent="."]
+offset_left = 140.0
+offset_top = 48.0
+offset_right = 820.0
+offset_bottom = 492.0
+
+[node name="TitleLabel" type="Label" parent="Panel"]
+offset_left = 36.0
+offset_top = 24.0
+offset_right = 644.0
+offset_bottom = 68.0
+text = "星陨先锋 · Starfall Vanguard"
+
+[node name="LiveOpsBannerLabel" type="Label" parent="Panel"]
+offset_left = 36.0
+offset_top = 74.0
+offset_right = 644.0
+offset_bottom = 104.0
+text = "活动配置 v1 · 星陨先锋-S1-常规演练 · 金币倍率 x1"
+
+[node name="StatsPanel" type="Panel" parent="Panel"]
+offset_left = 36.0
+offset_top = 116.0
+offset_right = 644.0
+offset_bottom = 184.0
+
+[node name="StatsLabel" type="Label" parent="Panel/StatsPanel"]
+offset_left = 16.0
+offset_top = 18.0
+offset_right = 592.0
+offset_bottom = 54.0
+text = "最高分: 0 | 累计金币: 0 | 已通关波次: 0"
+
+[node name="StartButton" type="Button" parent="Panel"]
+offset_left = 36.0
+offset_top = 208.0
+offset_right = 320.0
+offset_bottom = 264.0
+text = "开始出击"
+
+[node name="ResetSaveButton" type="Button" parent="Panel"]
+offset_left = 360.0
+offset_top = 208.0
+offset_right = 644.0
+offset_bottom = 264.0
+text = "重置存档"
+
+[node name="VolumeLabel" type="Label" parent="Panel"]
+offset_left = 36.0
+offset_top = 286.0
+offset_right = 180.0
+offset_bottom = 314.0
+text = "主音量"
+
+[node name="VolumeSlider" type="HSlider" parent="Panel"]
+offset_left = 190.0
+offset_top = 290.0
+offset_right = 644.0
+offset_bottom = 314.0
+max_value = 100.0
+step = 5.0
+value = 80.0
+
+[node name="VfxCheckBox" type="CheckBox" parent="Panel"]
+offset_left = 36.0
+offset_top = 334.0
+offset_right = 320.0
+offset_bottom = 370.0
+button_pressed = true
+text = "开启战斗特效"
+
+[node name="StatusLabel" type="Label" parent="Panel"]
+offset_left = 36.0
+offset_top = 388.0
+offset_right = 644.0
+offset_bottom = 424.0
+text = "点击「开始出击」进入 2D 战斗场景"

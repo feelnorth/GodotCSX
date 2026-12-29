@@ -1,0 +1,105 @@
+[gd_scene load_steps=3 format=3]
+
+[ext_resource type="Script" path="res://scripts/BattleArenaController.cs" id="1_arena"]
+[ext_resource type="Script" path="res://scripts/BattleHudController.cs" id="2_hud"]
+
+[node name="BattleArena" type="Node2D"]
+script = ExtResource("1_arena")
+ArenaCenter = Vector2(480, 270)
+HeroTint = Color(0.24, 0.82, 1, 1)
+HeroMoveSpeed = 340.0
+PickupRadius = 34.0
+StartingHp = 100
+AutoAimEnabled = true
+
+[node name="ArenaBg" type="ColorRect" parent="."]
+offset_right = 960.0
+offset_bottom = 540.0
+color = Color(0.05, 0.08, 0.14, 1)
+
+[node name="ArenaBorder" type="ColorRect" parent="."]
+offset_left = 40.0
+offset_top = 72.0
+offset_right = 920.0
+offset_bottom = 508.0
+color = Color(0.09, 0.13, 0.22, 1)
+
+[node name="ArenaCamera" type="Camera2D" parent="."]
+position = Vector2(480, 270)
+
+[node name="EntityLayer" type="Node2D" parent="."]
+
+[node name="HeroSprite" type="Sprite2D" parent="."]
+position = Vector2(480, 270)
+
+[node name="HeroVisor" type="Sprite2D" parent="HeroSprite"]
+position = Vector2(4, -3)
+
+[node name="SpawnTimer" type="Timer" parent="."]
+wait_time = 0.45
+
+[node name="SfxPlayer" type="AudioStreamPlayer" parent="."]
+
+[node name="HudLayer" type="CanvasLayer" parent="."]
+layer = 10
+
+[node name="BattleHud" type="Control" parent="HudLayer"]
+offset_right = 960.0
+offset_bottom = 540.0
+script = ExtResource("2_hud")
+HudThemeColor = Color(0.14, 0.22, 0.34, 0.88)
+ShowComboCounter = true
+
+[node name="TopBarBg" type="ColorRect" parent="HudLayer/BattleHud"]
+offset_right = 960.0
+offset_bottom = 56.0
+color = Color(0.14, 0.22, 0.34, 0.88)
+
+[node name="HpBar" type="ProgressBar" parent="HudLayer/BattleHud/TopBarBg"]
+offset_left = 16.0
+offset_top = 14.0
+offset_right = 200.0
+offset_bottom = 42.0
+value = 100.0
+
+[node name="WaveBar" type="ProgressBar" parent="HudLayer/BattleHud/TopBarBg"]
+offset_left = 216.0
+offset_top = 14.0
+offset_right = 380.0
+offset_bottom = 42.0
+max_value = 2.0
+
+[node name="ScoreLabel" type="Label" parent="HudLayer/BattleHud/TopBarBg"]
+offset_left = 400.0
+offset_top = 16.0
+offset_right = 540.0
+offset_bottom = 42.0
+text = "得分: 0"
+
+[node name="GoldLabel" type="Label" parent="HudLayer/BattleHud/TopBarBg"]
+offset_left = 556.0
+offset_top = 16.0
+offset_right = 696.0
+offset_bottom = 42.0
+text = "金币: 0"
+
+[node name="ComboLabel" type="Label" parent="HudLayer/BattleHud/TopBarBg"]
+offset_left = 710.0
+offset_top = 16.0
+offset_right = 824.0
+offset_bottom = 42.0
+text = "连击 x0"
+
+[node name="PauseButton" type="Button" parent="HudLayer/BattleHud/TopBarBg"]
+offset_left = 840.0
+offset_top = 10.0
+offset_right = 944.0
+offset_bottom = 46.0
+text = "暂停"
+
+[node name="WaveBannerLabel" type="Label" parent="HudLayer/BattleHud"]
+offset_left = 340.0
+offset_top = 74.0
+offset_right = 620.0
+offset_bottom = 110.0
+text = "第 1 / 2 波来袭"

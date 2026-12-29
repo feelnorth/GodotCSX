@@ -1,0 +1,30 @@
+; Engine configuration file.
+; Commercial GodotCSX 2D vertical-slice reference game: Starfall Vanguard
+
+config_version=5
+
+[application]
+
+config/name="Starfall Vanguard (星陨先锋)"
+run/main_scene="res://main.tscn"
+config/features=PackedStringArray("4.6")
+
+[display]
+
+window/size/viewport_width=960
+window/size/viewport_height=540
+
+[editor_plugins]
+
+enabled=PackedStringArray("res://addons/godotcsx/plugin.cfg")
+
+[godotcsx]
+
+commercial_mode=true
+entry_scene="res://scenes/title_menu.tscn"
+managed_assembly="StarfallVanguard"
+
+[rendering]
+
+renderer/rendering_method="gl_compatibility"
+renderer/rendering_method.mobile="gl_compatibility"

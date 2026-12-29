@@ -447,12 +447,13 @@ if ($BuildDataPatchDir) {
         "--private-key", (Resolve-Path -LiteralPath $DataPatchPrivateKey).Path
     ) "data-patch-build.log")
     $dpManifest = Get-Content -LiteralPath (Join-Path $patchOutDir "patch-manifest.json") -Raw | ConvertFrom-Json
-    $packBytesVal = if ($dpManifest.packRawBytes) { [long]$dpManifest.packRawBytes } elseif ($dpManifest.packBytes) { [long]$dpManifest.packBytes } else { (Get-Item -LiteralPath (Join-Path $patchOutDir "patch.pck")).Length }
+    $packBytesVal = if ($dpManifest.pack -and $dpManifest.pack.rawBytes) { [long]$dpManifest.pack.rawBytes } elseif ($dpManifest.packRawBytes) { [long]$dpManifest.packRawBytes } elseif ($dpManifest.packBytes) { [long]$dpManifest.packBytes } else { (Get-Item -LiteralPath (Join-Path $patchOutDir "patch.pck")).Length }
+    $packShaVal = if ($dpManifest.pack -and $dpManifest.pack.sha256) { [string]$dpManifest.pack.sha256 } else { [string]$dpManifest.packSha256 }
     $dataPatchSummary = [ordered]@{
         outputDir = $patchOutDir
         patchVersion = [int]$dpManifest.patchVersion
         baseRuntimePayloadFingerprint = [string]$dpManifest.baseRuntimePayloadFingerprint
-        packSha256 = [string]$dpManifest.packSha256
+        packSha256 = $packShaVal
         packMB = To-MB $packBytesVal
     }
 }

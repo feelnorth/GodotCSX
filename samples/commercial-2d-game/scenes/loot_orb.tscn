@@ -1,0 +1,11 @@
+[gd_scene load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://scripts/entities/LootOrb.cs" id="1_loot"]
+
+[node name="LootOrb" type="Node2D"]
+script = ExtResource("1_loot")
+BaseGoldValue = 25
+OrbColor = Color(1, 0.84, 0.18, 1)
+BobAmplitude = 4.0
+
+[node name="OrbSprite" type="Sprite2D" parent="."]

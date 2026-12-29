@@ -26,6 +26,9 @@
     const dataPatchPubkey = params.get("data-patch-pubkey") || "";
     const waitMarker = params.get("wait-marker") || "";
     const triggerLifecycle = params.get("trigger-lifecycle") === "1" || params.get("trigger-lifecycle") === "true";
+    const autoPlayRounds = Number(params.get("auto-play-rounds") || "0");
+    const autoPlayPauseCycle = params.get("auto-play-pause-cycle") === "1" || params.get("auto-play-pause-cycle") === "true";
+    const autoPlayResetSave = params.get("auto-play-reset-save") === "1" || params.get("auto-play-reset-save") === "true";
     const timeoutMs = Math.max(5000, Number(params.get("timeout-ms") || (sceneSoak ? "300000" : "60000")));
     const outputFile = params.get("output") || "chrome-minigame-worker.raw.json";
     const MAX_SOAK_BUFFER = 64;
@@ -126,6 +129,9 @@
       dataPatchPubkey,
       waitMarker,
       triggerLifecycle,
+      autoPlayRounds,
+      autoPlayPauseCycle,
+      autoPlayResetSave,
       sceneSoak,
       soakRounds,
       soakMinSeconds,

@@ -1,0 +1,248 @@
+{
+  "schema": 2,
+  "scripts": [
+    {
+      "scriptId": 0,
+      "resPath": "res://scripts/BattleArenaController.cs",
+      "className": "BattleArenaController",
+      "fullTypeName": "StarfallVanguard.BattleArenaController",
+      "baseType": "Node2D",
+      "sourceSha256": "bb314a9141f9b90374a00fdb514b7f84eb8d64cbd01db320d5873204e14251f3",
+      "fields": [
+        {
+          "index": 0,
+          "name": "ArenaCenter",
+          "kind": "vector2",
+          "value": {
+            "x": 480,
+            "y": 270
+          }
+        },
+        {
+          "index": 1,
+          "name": "HeroTint",
+          "kind": "color",
+          "value": {
+            "r": 0.24,
+            "g": 0.82,
+            "b": 1,
+            "a": 1
+          }
+        },
+        {
+          "index": 2,
+          "name": "HeroMoveSpeed",
+          "kind": "float",
+          "value": 340
+        },
+        {
+          "index": 3,
+          "name": "PickupRadius",
+          "kind": "float",
+          "value": 34
+        },
+        {
+          "index": 4,
+          "name": "StartingHp",
+          "kind": "int",
+          "value": 100
+        },
+        {
+          "index": 5,
+          "name": "AutoAimEnabled",
+          "kind": "bool",
+          "value": true
+        }
+      ]
+    },
+    {
+      "scriptId": 1,
+      "resPath": "res://scripts/BattleHudController.cs",
+      "className": "BattleHudController",
+      "fullTypeName": "StarfallVanguard.BattleHudController",
+      "baseType": "Control",
+      "sourceSha256": "2aa00d2284a17a74d2e91cbf1b9c7d4c5eab443a607b1836f7f0e15f3c847324",
+      "fields": [
+        {
+          "index": 0,
+          "name": "HudThemeColor",
+          "kind": "color",
+          "value": {
+            "r": 0.14,
+            "g": 0.22,
+            "b": 0.34,
+            "a": 0.88
+          }
+        },
+        {
+          "index": 1,
+          "name": "ShowComboCounter",
+          "kind": "bool",
+          "value": true
+        }
+      ]
+    },
+    {
+      "scriptId": 2,
+      "resPath": "res://scripts/ResultSummaryController.cs",
+      "className": "ResultSummaryController",
+      "fullTypeName": "StarfallVanguard.ResultSummaryController",
+      "baseType": "Control",
+      "sourceSha256": "ee24d9396681984bfcb84f546a60968b448a74ecac0082a21c330f67530047bc",
+      "fields": [
+        {
+          "index": 0,
+          "name": "VictoryBannerText",
+          "kind": "string",
+          "value": "\u6218\u533A\u8083\u6E05 \u00B7 \u4EFB\u52A1\u5B8C\u6210"
+        },
+        {
+          "index": 1,
+          "name": "HighlightColor",
+          "kind": "color",
+          "value": {
+            "r": 1,
+            "g": 0.84,
+            "b": 0.25,
+            "a": 1
+          }
+        },
+        {
+          "index": 2,
+          "name": "MinimumClearBonus",
+          "kind": "int",
+          "value": 10
+        }
+      ]
+    },
+    {
+      "scriptId": 3,
+      "resPath": "res://scripts/TitleMenuController.cs",
+      "className": "TitleMenuController",
+      "fullTypeName": "StarfallVanguard.TitleMenuController",
+      "baseType": "Control",
+      "sourceSha256": "4f131f46a8f068c5d51c9dd629c7a78d307b793b75aa9a079f029d0a4019a6ec",
+      "fields": [
+        {
+          "index": 0,
+          "name": "TitleBannerText",
+          "kind": "string",
+          "value": "\u661F\u9668\u5148\u950B \u00B7 Starfall Vanguard"
+        },
+        {
+          "index": 1,
+          "name": "AccentColor",
+          "kind": "color",
+          "value": {
+            "r": 0.22,
+            "g": 0.78,
+            "b": 0.96,
+            "a": 1
+          }
+        },
+        {
+          "index": 2,
+          "name": "HeroPreviewOffset",
+          "kind": "vector2",
+          "value": {
+            "x": 480,
+            "y": 220
+          }
+        },
+        {
+          "index": 3,
+          "name": "DefaultVolumePercent",
+          "kind": "float",
+          "value": 80
+        },
+        {
+          "index": 4,
+          "name": "EnableVfxByDefault",
+          "kind": "bool",
+          "value": true
+        },
+        {
+          "index": 5,
+          "name": "TargetDifficultyTier",
+          "kind": "int",
+          "value": 1
+        }
+      ]
+    },
+    {
+      "scriptId": 4,
+      "resPath": "res://scripts/entities/EnemyUnit.cs",
+      "className": "EnemyUnit",
+      "fullTypeName": "StarfallVanguard.Entities.EnemyUnit",
+      "baseType": "Node2D",
+      "sourceSha256": "d9751394a19d47cd753feac35e2338db56d8c66206fd29e5fc22d3bbc5a976c9",
+      "fields": [
+        {
+          "index": 0,
+          "name": "MoveSpeed",
+          "kind": "float",
+          "value": 95
+        },
+        {
+          "index": 1,
+          "name": "MaxHp",
+          "kind": "int",
+          "value": 2
+        },
+        {
+          "index": 2,
+          "name": "TintColor",
+          "kind": "color",
+          "value": {
+            "r": 0.95,
+            "g": 0.28,
+            "b": 0.32,
+            "a": 1
+          }
+        },
+        {
+          "index": 3,
+          "name": "HitboxHalfSize",
+          "kind": "vector2",
+          "value": {
+            "x": 16,
+            "y": 16
+          }
+        }
+      ]
+    },
+    {
+      "scriptId": 5,
+      "resPath": "res://scripts/entities/LootOrb.cs",
+      "className": "LootOrb",
+      "fullTypeName": "StarfallVanguard.Entities.LootOrb",
+      "baseType": "Node2D",
+      "sourceSha256": "05bbfd66f7dd8bf8616ea0f9b0f3cd3082c32a93ed09beb9094280bcebc7e09e",
+      "fields": [
+        {
+          "index": 0,
+          "name": "BaseGoldValue",
+          "kind": "int",
+          "value": 25
+        },
+        {
+          "index": 1,
+          "name": "OrbColor",
+          "kind": "color",
+          "value": {
+            "r": 1,
+            "g": 0.84,
+            "b": 0.18,
+            "a": 1
+          }
+        },
+        {
+          "index": 2,
+          "name": "BobAmplitude",
+          "kind": "float",
+          "value": 4
+        }
+      ]
+    }
+  ]
+}
