@@ -1,0 +1,93 @@
+#!/usr/bin/env python
+import os
+from SCons.Subst import quote_spaces
+
+Import("env")
+Import("env_modules")
+
+runtime_root = os.environ.get("GODOTCSX_MONO_RUNTIME_ROOT", "")
+generated_root = os.environ.get("GODOTCSX_MONO_GENERATED_ROOT", "")
+if not runtime_root or not generated_root:
+    raise RuntimeError("GODOTCSX_MONO_RUNTIME_ROOT and GODOTCSX_MONO_GENERATED_ROOT are required")
+
+include_root = os.path.join(runtime_root, "include")
+include_mono = os.path.join(include_root, "mono-2.0")
+include_wasm = os.path.join(include_root, "wasm")
+
+generated_js_path = os.environ.get("GODOTCSX_GENERATED_IMPORTS_JS", "")
+if not generated_js_path or not os.path.isfile(generated_js_path):
+    raise RuntimeError("GODOTCSX_GENERATED_IMPORTS_JS is required")
+
+exception_mode = os.environ.get("GODOTCSX_EXCEPTION_MODE", "js")
+if exception_mode == "js":
+    # Mono's JS exception archive needs Emscripten's catch wrappers in the final link (zero Wasm EH opcodes for WeChat).
+    env.Append(LINKFLAGS=["-sDISABLE_EXCEPTION_CATCHING=0"])
+elif exception_mode == "wasm":
+    env.Append(LINKFLAGS=["-fwasm-exceptions", "-sSUPPORT_LONGJMP=wasm"])
+else:
+    raise RuntimeError("GODOTCSX_EXCEPTION_MODE must be js or wasm")
+
+module_dir = os.path.dirname(os.path.abspath("SCsub"))
+repo_root = os.path.abspath(os.path.join(module_dir, "..", "..", ".."))
+abi_include_dir = os.path.join(repo_root, "native", "godotcsx_runtime", "src")
+
+env_module = env_modules.Clone()
+env_module.AppendUnique(CPPPATH=[include_root, include_mono, include_wasm, generated_root, abi_include_dir])
+env_module.AppendUnique(CPPDEFINES=["GEN_PINVOKE", "LINK_ICALLS", "INVARIANT_GLOBALIZATION"])
+
+platform_js = os.path.join(module_dir, "library_godotcsx_full_platform.js")
+if not os.path.isfile(platform_js):
+    raise RuntimeError("library_godotcsx_full_platform.js does not exist: " + platform_js)
+env.AddJSLibraries([platform_js])
+env.AppendUnique(EXPORTED_RUNTIME_METHODS=["FS"])
+
+minigame_host_js = os.environ.get("GODOTCSX_MINIGAME_HOST_JS", "")
+if minigame_host_js:
+    if not os.path.isfile(minigame_host_js):
+        raise RuntimeError("GODOTCSX_MINIGAME_HOST_JS does not exist: " + minigame_host_js)
+    env.AddJSLibraries([minigame_host_js])
+    env_module.AppendUnique(CPPDEFINES=["GODOTCSX_MINIGAME_HOST"])
+
+cpp_sources = [
+    "register_types.cpp",
+    "godotcsx_web_bridge.cpp",
+    "godotcsx_web_metadata.cpp",
+    "godotcsx_web_hotupdate.cpp",
+    "godotcsx_web_mono_host.cpp",
+    "godotcsx_web_script.cpp",
+]
+for src in cpp_sources:
+    env_module.add_source_files(env.modules_sources, src)
+
+mono_obj_dir = os.path.join(os.environ.get("GODOTCSX_MONO_RESPONSE_DIR", generated_root), "mono-glue-obj")
+os.makedirs(mono_obj_dir, exist_ok=True)
+obj_suffix = env_module.subst("$OBJSUFFIX")
+for source in ["runtime.c", "corebindings.c", "driver.c", "pinvoke.c"]:
+    source_path = os.path.join(runtime_root, "src", source)
+    target_obj = os.path.join(mono_obj_dir, os.path.splitext(source)[0] + obj_suffix)
+    objects = env_module.Object(target=target_obj, source=source_path)
+    env.Depends(objects, env.Glob(os.path.join(generated_root, "*.h")) + env.Glob(os.path.join(generated_root, "*.c")))
+    env.modules_sources += objects
+
+archives_file = os.environ.get("GODOTCSX_MONO_ARCHIVES_FILE", "")
+if not archives_file or not os.path.isfile(archives_file):
+    raise RuntimeError("GODOTCSX_MONO_ARCHIVES_FILE is required")
+with open(archives_file, "r", encoding="utf-8-sig") as f:
+    archives = [line.strip().strip('"') for line in f if line.strip()]
+if not archives or any(not os.path.isfile(item) for item in archives):
+    raise RuntimeError("GODOTCSX_MONO_ARCHIVES_FILE contains a missing archive")
+
+rsp_path = os.path.join(os.environ.get("GODOTCSX_MONO_RESPONSE_DIR", runtime_root), "godotcsx-full-mono-link.rsp")
+response_lines = ["-sERROR_ON_UNDEFINED_SYMBOLS=1", "-Wl,--start-group"]
+response_lines.extend('"' + archive.replace("\\", "/") + '"' for archive in archives)
+response_lines.append("-Wl,--end-group")
+response_lines.extend(["--js-library", '"' + generated_js_path.replace("\\", "/") + '"'])
+with open(rsp_path, "w", encoding="utf-8", newline="\n") as response_file:
+    response_file.write("\n".join(response_lines) + "\n")
+
+env.Append(LINKFLAGS=["@" + rsp_path.replace("\\", "/")])
+if os.name == "nt":
+    env["TEMPFILEARGESCFUNC"] = lambda argument: quote_spaces(argument.replace("\\", "/"))
+    env["LINKCOM"] = "${TEMPFILE('$LINK -o $TARGET $LINKFLAGS $__RPATH $SOURCES $_LIBDIRFLAGS $_LIBFLAGS','$LINKCOMSTR')}"
+
+env.Depends(env.modules_sources, archives + [generated_js_path, rsp_path, platform_js])

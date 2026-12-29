@@ -1,0 +1,51 @@
+{
+  "profile": "full-engine-v3",
+  "schemaVersion": 1,
+  "description": "Commercial v1.0 Full Godot 4.6.2 Web/WeChat static template (Full 2D + 3D + GodotPhysics2D/3D + Navigation2D/3D + GUI + Animation + Audio + unrestricted .NET 10 C# via project-independent dynamic Assembly.Load)",
+  "godotCommit": "001aa128b1cd80dc4e47e823c360bccf45ed6bad",
+  "allowedEnginePatches": [
+    "drivers/gles3/rasterizer_scene_gles3.cpp",
+    "drivers/unix/os_unix.cpp",
+    "platform/web/detect.py"
+  ],
+  "patchFile": "stage0/web/patches/godot-4.6.2-web.patch",
+  "dotnetRuntime": {
+    "targetFramework": "net10.0",
+    "runtimeFrameworkVersion": "10.0.16",
+    "emscriptenVersion": "4.0.23",
+    "exceptionMode": "js",
+    "jiterpreterEnabled": false,
+    "projectIndependentDynamicAssemblyLoad": true,
+    "businessAssemblyBakedIntoWasm": false
+  },
+  "sconsFlags": [
+    "platform=web",
+    "arch=wasm32",
+    "target=template_release",
+    "threads=no",
+    "optimize=size",
+    "production=yes",
+    "disable_exceptions=yes",
+    "disable_3d=no",
+    "disable_physics_2d=no",
+    "disable_physics_3d=no",
+    "disable_navigation_2d=no",
+    "disable_navigation_3d=no",
+    "disable_advanced_gui=no",
+    "module_godotcsx_full_web_static_enabled=yes",
+    "module_godot_physics_2d_enabled=yes",
+    "module_godot_physics_3d_enabled=yes",
+    "module_navigation_2d_enabled=yes",
+    "module_navigation_3d_enabled=yes",
+    "module_openxr_enabled=no",
+    "module_mobile_vr_enabled=no",
+    "module_webxr_enabled=no",
+    "module_webrtc_enabled=no"
+  ],
+  "wechatMiniGameQuotasMB": {
+    "unit": "MB (1 MB = 1,048,576 bytes)",
+    "maxMainPackageMB": 4.0,
+    "maxGodotSubpackageMB": 20.0,
+    "maxTotalPackageMB": 30.0
+  }
+}

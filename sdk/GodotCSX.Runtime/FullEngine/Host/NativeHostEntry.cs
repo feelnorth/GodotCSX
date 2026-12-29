@@ -104,10 +104,24 @@ public static unsafe class NativeHostEntry
     };
 
     /// <summary>
+    /// Plain static entry point invocable via mono_runtime_invoke on Web/WeChat/Android Mono runtimes.
+    /// Populates the exact same Cdecl GodotCSXManagedExports function-pointer table as CoreCLR hostfxr.
+    /// </summary>
+    public static int InitializeFromMono(nint bridgeApiPtr, nint managedExportsOutPtr)
+    {
+        return InitializeCore(bridgeApiPtr, managedExportsOutPtr);
+    }
+
+    /// <summary>
     /// CoreCLR hostfxr entry point (UnmanagedCallersOnly, Cdecl).
     /// </summary>
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
     public static int Initialize(nint bridgeApiPtr, nint managedExportsOutPtr)
+    {
+        return InitializeCore(bridgeApiPtr, managedExportsOutPtr);
+    }
+
+    private static int InitializeCore(nint bridgeApiPtr, nint managedExportsOutPtr)
     {
         try
         {
@@ -161,27 +175,41 @@ public static unsafe class NativeHostEntry
 
             lock (StateLock)
             {
-                string? projectRoot = GodotBridge.IsInitialized ? GodotBridge.GetProjectRoot() : null;
-                string? probeDir = !string.IsNullOrEmpty(projectRoot)
-                    ? Path.Combine(projectRoot, ".godotcsx", "bin")
-                    : null;
-
-                var alc = new CollectibleGameLoadContext($"GodotCSX_Game_Gen{++_hmrGeneration}", probeDir);
                 Assembly asm;
-                using (MemoryStream dllStream = new(dllCopy))
+                if (OperatingSystem.IsBrowser())
                 {
-                    if (pdbCopy != null)
+                    // On Mono browser-wasm (Web/WeChat), dynamically load business assembly bytes via Assembly.Load(byte[])
+                    // without statically linking business code into WASM.
+                    asm = pdbCopy != null
+                        ? Assembly.Load(dllCopy, pdbCopy)
+                        : Assembly.Load(dllCopy);
+                    _gameAlc = null;
+                    _hmrGeneration++;
+                }
+                else
+                {
+                    string? projectRoot = GodotBridge.IsInitialized ? GodotBridge.GetProjectRoot() : null;
+                    string? probeDir = !string.IsNullOrEmpty(projectRoot)
+                        ? Path.Combine(projectRoot, ".godotcsx", "bin")
+                        : null;
+
+                    var alc = new CollectibleGameLoadContext($"GodotCSX_Game_Gen{++_hmrGeneration}", probeDir);
+                    using (MemoryStream dllStream = new(dllCopy))
                     {
-                        using MemoryStream pdbStream = new(pdbCopy);
-                        asm = alc.LoadFromStream(dllStream, pdbStream);
+                        if (pdbCopy != null)
+                        {
+                            using MemoryStream pdbStream = new(pdbCopy);
+                            asm = alc.LoadFromStream(dllStream, pdbStream);
+                        }
+                        else
+                        {
+                            asm = alc.LoadFromStream(dllStream);
+                        }
                     }
-                    else
-                    {
-                        asm = alc.LoadFromStream(dllStream);
-                    }
+
+                    _gameAlc = alc;
                 }
 
-                _gameAlc = alc;
                 _gameAssembly = asm;
                 RebuildTypeIndex(asm);
             }
@@ -224,28 +252,40 @@ public static unsafe class NativeHostEntry
                     snapshots.Add((rec, CaptureStateSnapshot(rec.Instance)));
                 }
 
-                // 2. Load new assembly in a fresh collectible AssemblyLoadContext.
-                string? projectRoot = GodotBridge.IsInitialized ? GodotBridge.GetProjectRoot() : null;
-                string? probeDir = !string.IsNullOrEmpty(projectRoot)
-                    ? Path.Combine(projectRoot, ".godotcsx", "bin")
-                    : null;
-
-                var newAlc = new CollectibleGameLoadContext($"GodotCSX_Game_Gen{++_hmrGeneration}", probeDir);
+                // 2. Load new assembly in a fresh collectible AssemblyLoadContext (or Assembly.Load(byte[]) on browser-wasm).
                 Assembly newAsm;
-                using (MemoryStream dllStream = new(dllCopy))
+                if (OperatingSystem.IsBrowser())
                 {
-                    if (pdbCopy != null)
+                    newAsm = pdbCopy != null
+                        ? Assembly.Load(dllCopy, pdbCopy)
+                        : Assembly.Load(dllCopy);
+                    _gameAlc = null;
+                    _hmrGeneration++;
+                }
+                else
+                {
+                    string? projectRoot = GodotBridge.IsInitialized ? GodotBridge.GetProjectRoot() : null;
+                    string? probeDir = !string.IsNullOrEmpty(projectRoot)
+                        ? Path.Combine(projectRoot, ".godotcsx", "bin")
+                        : null;
+
+                    var newAlc = new CollectibleGameLoadContext($"GodotCSX_Game_Gen{++_hmrGeneration}", probeDir);
+                    using (MemoryStream dllStream = new(dllCopy))
                     {
-                        using MemoryStream pdbStream = new(pdbCopy);
-                        newAsm = newAlc.LoadFromStream(dllStream, pdbStream);
+                        if (pdbCopy != null)
+                        {
+                            using MemoryStream pdbStream = new(pdbCopy);
+                            newAsm = newAlc.LoadFromStream(dllStream, pdbStream);
+                        }
+                        else
+                        {
+                            newAsm = newAlc.LoadFromStream(dllStream);
+                        }
                     }
-                    else
-                    {
-                        newAsm = newAlc.LoadFromStream(dllStream);
-                    }
+
+                    _gameAlc = newAlc;
                 }
 
-                _gameAlc = newAlc;
                 _gameAssembly = newAsm;
                 RebuildTypeIndex(newAsm);
 

@@ -213,6 +213,104 @@ bool write_disk_file_bytes(const fs::path &p, const uint8_t *data, size_t len) {
     return ofs.good();
 }
 
+fs::path utf8_string_to_path(const String &s) {
+    if (s.is_empty()) return {};
+    CharString u8 = s.utf8();
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, u8.get_data(), u8.length(), nullptr, 0);
+    if (wlen <= 0) return {};
+    std::wstring ws(static_cast<size_t>(wlen), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, u8.get_data(), u8.length(), ws.data(), wlen);
+    return fs::path(ws);
+}
+
+String path_to_utf8_string(const fs::path &p) {
+    std::wstring ws = p.wstring();
+    if (ws.empty()) return String();
+    int u8len = WideCharToMultiByte(CP_UTF8, 0, ws.data(), static_cast<int>(ws.size()), nullptr, 0, nullptr, nullptr);
+    if (u8len <= 0) return String();
+    std::string u8(static_cast<size_t>(u8len), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, ws.data(), static_cast<int>(ws.size()), u8.data(), u8len, nullptr, nullptr);
+    return String::utf8(u8.data(), static_cast<int64_t>(u8.size()));
+}
+
+bool write_disk_file_atomic(const fs::path &p, const uint8_t *data, size_t len) {
+    std::error_code ec;
+    fs::create_directories(p.parent_path(), ec);
+    fs::path tmp = p;
+    tmp += L".tmp";
+    if (!write_disk_file_bytes(tmp, data, len)) return false;
+    if (!MoveFileExW(tmp.c_str(), p.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        fs::remove(p, ec);
+        fs::rename(tmp, p, ec);
+        return !ec;
+    }
+    return true;
+}
+
+fs::path resolve_hotupdate_root() {
+    std::wstring env_dir = get_env_wstr(L"GODOTCSX_HOTUPDATE_DIR");
+    if (!env_dir.empty()) {
+        return fs::path(env_dir);
+    }
+    if (ProjectSettings::get_singleton() != nullptr) {
+        String glob = ProjectSettings::get_singleton()->globalize_path("user://godotcsx_hotupdate");
+        if (!glob.is_empty()) {
+            return utf8_string_to_path(glob);
+        }
+    }
+    return {};
+}
+
+Dictionary get_slot_dict(const Dictionary &state, const String &slot_name) {
+    Variant v;
+    if (slot_name == "slot-a") v = state.get("slotA", Variant());
+    else if (slot_name == "slot-b") v = state.get("slotB", Variant());
+    if (v.get_type() == Variant::DICTIONARY) {
+        return v;
+    }
+    return Dictionary();
+}
+
+bool save_hotupdate_state_atomic(const fs::path &root, const Dictionary &state) {
+    String serialized = JSON::stringify(state, "  ");
+    CharString u8 = serialized.utf8();
+    return write_disk_file_atomic(root / L"state.json", reinterpret_cast<const uint8_t *>(u8.get_data()), static_cast<size_t>(u8.length()));
+}
+
+void perform_rollback_on_state(const fs::path &root, Dictionary &state) {
+    String failed_slot = String(state.get("activeSlot", ""));
+    String failed_version = String(state.get("activeVersion", ""));
+    String target_slot = String(state.get("lastHealthySlot", ""));
+    String target_version = String(state.get("lastHealthyVersion", "1.0.0"));
+    int64_t target_code = int64_t(state.get("lastHealthyVersionCode", int64_t(100)));
+
+    if (target_slot == failed_slot) {
+        target_slot = "";
+        target_version = "1.0.0";
+        target_code = 100;
+    }
+    if (!target_slot.is_empty()) {
+        Dictionary sdict = get_slot_dict(state, target_slot);
+        String asm_file = String(sdict.get("assemblyFile", "")).get_file();
+        std::error_code ec;
+        if (asm_file.is_empty() || !fs::exists(root / utf8_string_to_path(target_slot) / utf8_string_to_path(asm_file), ec)) {
+            target_slot = "";
+            target_version = "1.0.0";
+            target_code = 100;
+        }
+    }
+
+    state["activeSlot"] = target_slot;
+    state["activeVersion"] = target_version.is_empty() ? String("1.0.0") : target_version;
+    state["activeVersionCode"] = target_code > 0 ? target_code : int64_t(100);
+    state["consecutiveBootFailures"] = int64_t(0);
+    state["healthy"] = true;
+    state["rolledBackFromSlot"] = failed_slot;
+    state["rolledBackFromVersion"] = failed_version;
+    state["rollbackCount"] = int64_t(state.get("rollbackCount", int64_t(0))) + 1;
+    save_hotupdate_state_atomic(root, state);
+}
+
 bool locate_or_stage_runtime_dll(const fs::path &project_root, fs::path &out_dll, fs::path &out_cfg) {
     std::error_code ec;
     const fs::path exe_dir = get_exe_dir();
@@ -271,6 +369,123 @@ GodotCSXCoreClrHost &GodotCSXCoreClrHost::instance() {
     return host;
 }
 
+void GodotCSXCoreClrHost::prepare_hotupdate_before_scene_load() {
+    if (hotupdate_prepared_) return;
+    if (Engine::get_singleton() != nullptr && Engine::get_singleton()->is_editor_hint()) {
+        return;
+    }
+    hotupdate_prepared_ = true;
+
+#ifdef _WIN32
+    fs::path root = resolve_hotupdate_root();
+    if (root.empty()) return;
+    fs::path state_path = root / L"state.json";
+    std::error_code ec;
+    if (!fs::exists(state_path, ec)) return;
+
+    std::vector<uint8_t> raw;
+    if (!read_disk_file_bytes(state_path, raw) || raw.empty()) return;
+    String json_text = String::utf8(reinterpret_cast<const char *>(raw.data()), static_cast<int64_t>(raw.size()));
+    Variant parsed = JSON::parse_string(json_text);
+    if (parsed.get_type() != Variant::DICTIONARY) return;
+    Dictionary state = parsed;
+
+    String active_slot = String(state.get("activeSlot", ""));
+    int64_t failures = int64_t(state.get("consecutiveBootFailures", int64_t(0)));
+    int64_t max_failures = int64_t(state.get("maxBootFailures", int64_t(3)));
+    if (max_failures < 1) max_failures = 3;
+
+    bool rolled_back = false;
+    String rolled_from_ver;
+    String rolled_from_slot;
+
+    if (active_slot == "slot-a" || active_slot == "slot-b") {
+        if (failures >= max_failures) {
+            rolled_from_slot = active_slot;
+            rolled_from_ver = String(state.get("activeVersion", ""));
+            perform_rollback_on_state(root, state);
+            rolled_back = true;
+            active_slot = String(state.get("activeSlot", ""));
+            failures = 0;
+        } else {
+            failures += 1;
+            state["consecutiveBootFailures"] = failures;
+            save_hotupdate_state_atomic(root, state);
+        }
+    }
+
+    active_hotupdate_slot_ = active_slot;
+    active_hotupdate_version_ = String(state.get("activeVersion", "1.0.0"));
+    active_hotupdate_dll_path_ = String();
+    active_hotupdate_pck_path_ = String();
+
+    if (active_slot == "slot-a" || active_slot == "slot-b") {
+        Dictionary slot_info = get_slot_dict(state, active_slot);
+        String asm_file = String(slot_info.get("assemblyFile", "")).get_file();
+        String pck_file = String(slot_info.get("patchPckFile", "")).get_file();
+
+        fs::path slot_dir = root / utf8_string_to_path(active_slot);
+        if (!pck_file.is_empty()) {
+            fs::path pck_path = slot_dir / utf8_string_to_path(pck_file);
+            if (fs::exists(pck_path, ec) && ProjectSettings::get_singleton() != nullptr) {
+                String pck_utf8 = path_to_utf8_string(pck_path);
+                if (ProjectSettings::get_singleton()->load_resource_pack(pck_utf8, true)) {
+                    active_hotupdate_pck_path_ = pck_utf8;
+                    UtilityFunctions::print(String("GODOTCSX_HOTUPDATE_PCK_MOUNT=PASS slot=") + active_slot + String(" file=") + pck_file);
+                } else {
+                    UtilityFunctions::printerr(String("GODOTCSX_HOTUPDATE_PCK_MOUNT=FAIL slot=") + active_slot + String(" file=") + pck_file);
+                }
+            }
+        }
+        if (!asm_file.is_empty()) {
+            fs::path dll_path = slot_dir / utf8_string_to_path(asm_file);
+            if (fs::exists(dll_path, ec)) {
+                active_hotupdate_dll_path_ = path_to_utf8_string(dll_path);
+            }
+        }
+    }
+
+    UtilityFunctions::print(
+        String("GODOTCSX_HOTUPDATE_BOOT slot=") + (active_hotupdate_slot_.is_empty() ? String("base") : active_hotupdate_slot_) +
+        String(" version=") + active_hotupdate_version_ +
+        String(" failures=") + String::num_int64(failures) +
+        String(" max_failures=") + String::num_int64(max_failures) +
+        String(" rolled_back=") + (rolled_back ? String("1") : String("0")) +
+        (rolled_back ? (String(" from_version=") + rolled_from_ver + String(" from_slot=") + rolled_from_slot) : String("")));
+#endif
+}
+
+bool GodotCSXCoreClrHost::rollback_hotupdate_after_load_failure() {
+#ifdef _WIN32
+    fs::path root = resolve_hotupdate_root();
+    if (root.empty()) return false;
+    fs::path state_path = root / L"state.json";
+    std::vector<uint8_t> raw;
+    if (!read_disk_file_bytes(state_path, raw) || raw.empty()) return false;
+    Variant parsed = JSON::parse_string(String::utf8(reinterpret_cast<const char *>(raw.data()), static_cast<int64_t>(raw.size())));
+    if (parsed.get_type() != Variant::DICTIONARY) return false;
+    Dictionary state = parsed;
+    perform_rollback_on_state(root, state);
+
+    active_hotupdate_slot_ = String(state.get("activeSlot", ""));
+    active_hotupdate_version_ = String(state.get("activeVersion", "1.0.0"));
+    active_hotupdate_dll_path_ = String();
+    active_hotupdate_pck_path_ = String();
+    if (active_hotupdate_slot_ == "slot-a" || active_hotupdate_slot_ == "slot-b") {
+        Dictionary slot_info = get_slot_dict(state, active_hotupdate_slot_);
+        String asm_file = String(slot_info.get("assemblyFile", "")).get_file();
+        fs::path dll_path = root / utf8_string_to_path(active_hotupdate_slot_) / utf8_string_to_path(asm_file);
+        std::error_code ec;
+        if (!asm_file.is_empty() && fs::exists(dll_path, ec)) {
+            active_hotupdate_dll_path_ = path_to_utf8_string(dll_path);
+        }
+    }
+    return true;
+#else
+    return false;
+#endif
+}
+
 bool GodotCSXCoreClrHost::ensure_initialized() {
     if (initialized_) return true;
     if (init_attempted_) return false;
@@ -280,6 +495,7 @@ bool GodotCSXCoreClrHost::ensure_initialized() {
         return false;
     }
 
+    prepare_hotupdate_before_scene_load();
     init_attempted_ = true;
 
 #ifdef _WIN32
@@ -401,7 +617,7 @@ bool GodotCSXCoreClrHost::load_initial_user_assembly() {
     if (!initialized_ || managed_exports_.load_user_assembly_bytes == nullptr) return false;
     String asm_res = GodotCSXMetadataStore::instance().get_assembly_res_path();
     String pdb_res = GodotCSXMetadataStore::instance().get_pdb_res_path();
-    if (asm_res.is_empty()) {
+    if (asm_res.is_empty() && active_hotupdate_dll_path_.is_empty()) {
         UtilityFunctions::printerr("[GodotCSX] scripts-metadata.json missing assemblyResPath.");
         return false;
     }
@@ -422,27 +638,52 @@ bool GodotCSXCoreClrHost::load_initial_user_assembly() {
         return String();
     };
 
+    auto try_load_path = [&](const String &dll_path, const String &pdb_path, bool is_disk_abs) -> bool {
+        PackedByteArray dll_bytes;
+        PackedByteArray pdb_bytes;
+#ifdef _WIN32
+        if (is_disk_abs && !dll_path.is_empty()) {
+            std::vector<uint8_t> raw;
+            if (read_disk_file_bytes(utf8_string_to_path(dll_path), raw)) {
+                dll_bytes.resize(static_cast<int64_t>(raw.size()));
+                std::memcpy(dll_bytes.ptrw(), raw.data(), raw.size());
+            }
+        }
+#endif
+        if (dll_bytes.size() == 0 && !dll_path.is_empty()) {
+            dll_bytes = FileAccess::get_file_as_bytes(dll_path);
+        }
+        if (dll_bytes.size() == 0) {
+            return false;
+        }
+        if (!pdb_path.is_empty()) {
+            pdb_bytes = FileAccess::get_file_as_bytes(pdb_path);
+        }
+        uint8_t ok = managed_exports_.load_user_assembly_bytes(
+            dll_bytes.ptr(),
+            static_cast<int32_t>(dll_bytes.size()),
+            pdb_bytes.size() > 0 ? pdb_bytes.ptr() : nullptr,
+            static_cast<int32_t>(pdb_bytes.size()));
+        return ok != 0;
+    };
+
+    if (!active_hotupdate_dll_path_.is_empty()) {
+        if (try_load_path(active_hotupdate_dll_path_, String(), true)) {
+            UtilityFunctions::print(String("GODOTCSX_HOTUPDATE_ASSEMBLY_LOADED=PASS slot=") + active_hotupdate_slot_ + String(" version=") + active_hotupdate_version_);
+            return true;
+        }
+        UtilityFunctions::printerr(String("[GodotCSX][HotUpdate] Failed to load active slot assembly; rolling back: ") + active_hotupdate_dll_path_);
+        rollback_hotupdate_after_load_failure();
+        if (!active_hotupdate_dll_path_.is_empty() && try_load_path(active_hotupdate_dll_path_, String(), true)) {
+            UtilityFunctions::print(String("GODOTCSX_HOTUPDATE_ASSEMBLY_LOADED=ROLLBACK_PASS slot=") + active_hotupdate_slot_ + String(" version=") + active_hotupdate_version_);
+            return true;
+        }
+    }
+
     String resolved_dll = resolve_file(asm_res);
-    PackedByteArray dll_bytes = resolved_dll.is_empty() ? PackedByteArray() : FileAccess::get_file_as_bytes(resolved_dll);
-    if (dll_bytes.size() == 0) {
-        UtilityFunctions::printerr(String("[GodotCSX] Failed to read user assembly bytes from ") + asm_res);
-        return false;
-    }
-
-    PackedByteArray pdb_bytes;
     String resolved_pdb = resolve_file(pdb_res);
-    if (!resolved_pdb.is_empty()) {
-        pdb_bytes = FileAccess::get_file_as_bytes(resolved_pdb);
-    }
-
-    uint8_t ok = managed_exports_.load_user_assembly_bytes(
-        dll_bytes.ptr(),
-        static_cast<int32_t>(dll_bytes.size()),
-        pdb_bytes.size() > 0 ? pdb_bytes.ptr() : nullptr,
-        static_cast<int32_t>(pdb_bytes.size()));
-
-    if (ok == 0) {
-        UtilityFunctions::printerr(String("[GodotCSX] load_user_assembly_bytes returned false for ") + asm_res);
+    if (!try_load_path(resolved_dll, resolved_pdb, false)) {
+        UtilityFunctions::printerr(String("[GodotCSX] Failed to load user assembly from ") + asm_res);
         return false;
     }
     return true;
@@ -560,6 +801,11 @@ void GodotCSXCoreClrHost::shutdown() {
     }
 #endif
     init_attempted_ = false;
+    hotupdate_prepared_ = false;
+    active_hotupdate_slot_ = String();
+    active_hotupdate_version_ = String();
+    active_hotupdate_dll_path_ = String();
+    active_hotupdate_pck_path_ = String();
 }
 
 } // namespace godot

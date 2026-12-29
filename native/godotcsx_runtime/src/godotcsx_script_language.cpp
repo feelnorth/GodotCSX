@@ -34,6 +34,9 @@ void GodotCSXScriptLanguage::_bind_methods() {
 }
 
 void GodotCSXScriptLanguage::_init() {
+    if (Engine::get_singleton() == nullptr || !Engine::get_singleton()->is_editor_hint()) {
+        GodotCSXCoreClrHost::instance().prepare_hotupdate_before_scene_load();
+    }
     GodotCSXMetadataStore::instance().refresh_if_needed(true);
     if (Time::get_singleton() != nullptr) {
         last_frame_ticks_usec_ = Time::get_singleton()->get_ticks_usec();
