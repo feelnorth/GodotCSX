@@ -1971,8 +1971,8 @@ public static class Stage0Exports
         entries[4] = (nint)(delegate* unmanaged[Cdecl]<nint, int, void>)&RunHotReload;
         entries[5] = (nint)(delegate* unmanaged[Cdecl]<void>)&RunEhBenchmark;
         entries[6] = (nint)(delegate* unmanaged[Cdecl]<int, nint, nint>)&CreateScriptInstance;
-        entries[7] = (nint)(delegate* unmanaged[Cdecl]<nint, int, int, long, double, byte*, int, byte>)&SetScriptProperty;
-        entries[8] = (nint)(delegate* unmanaged[Cdecl]<nint, int, int*, long*, double*, byte*, int, int>)&GetScriptProperty;
+        entries[7] = (nint)(delegate* unmanaged[Cdecl]<nint, int, int, long, double, float*, byte*, int, byte>)&SetScriptProperty;
+        entries[8] = (nint)(delegate* unmanaged[Cdecl]<nint, int, int*, long*, double*, float*, byte*, int, int>)&GetScriptProperty;
         entries[9] = (nint)(delegate* unmanaged[Cdecl]<nint, int, byte, void>)&NotifyScriptInstance;
         entries[10] = (nint)(delegate* unmanaged[Cdecl]<nint, void>)&FreeScriptInstance;
         entries[11] = (nint)(delegate* unmanaged[Cdecl]<nint, int, double, byte>)&CallScriptInstance;
@@ -1984,6 +1984,7 @@ public static class Stage0Exports
         entries[19] = (nint)(delegate* unmanaged[Cdecl]<int, int, int, int>)&ControlStage16Soak;
         entries[20] = (nint)(delegate* unmanaged[Cdecl]<long*, int, void>)&GetStage16SoakSnapshot;
         entries[21] = (nint)(delegate* unmanaged[Cdecl]<long*, int, void>)&GetStage16SoakAsyncSnapshot;
+        entries[22] = (nint)(delegate* unmanaged[Cdecl]<int, int, double, double, void>)&OnPointerInput;
     }
 
     internal static int InvokeHostAudio(int action, int sourceCode, int triggerSeq)
@@ -2293,7 +2294,7 @@ public static class Stage0Exports
     }
 
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
-    public static unsafe byte SetScriptProperty(nint data, int property, int valueKind, long intValue, double floatValue, byte* text, int length)
+    public static unsafe byte SetScriptProperty(nint data, int property, int valueKind, long intValue, double floatValue, float* vec4, byte* text, int length)
     {
         try
         {
@@ -2303,7 +2304,7 @@ public static class Stage0Exports
                 _armSetPropertyFault = false;
                 throw new InvalidOperationException("stage15-boundary-set-fault");
             }
-            return GodotCSX.Stage0.ScriptExports.Set(entry.ScriptId, entry.Instance, property, valueKind, intValue, floatValue, text, length);
+            return GodotCSX.Stage0.ScriptExports.Set(entry.ScriptId, entry.Instance, property, valueKind, intValue, floatValue, vec4, text, length);
         }
         catch (Exception error)
         {
@@ -2320,12 +2321,12 @@ public static class Stage0Exports
     }
 
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
-    public static unsafe int GetScriptProperty(nint data, int property, int* valueKind, long* intValue, double* floatValue, byte* text, int capacity)
+    public static unsafe int GetScriptProperty(nint data, int property, int* valueKind, long* intValue, double* floatValue, float* vec4, byte* text, int capacity)
     {
         try
         {
             if (!ScriptInstances.TryGetValue(data, out var entry)) return -1;
-            return GodotCSX.Stage0.ScriptExports.Get(entry.ScriptId, entry.Instance, property, valueKind, intValue, floatValue, text, capacity);
+            return GodotCSX.Stage0.ScriptExports.Get(entry.ScriptId, entry.Instance, property, valueKind, intValue, floatValue, vec4, text, capacity);
         }
         catch (Exception error) { Console.Error.WriteLine($"GODOTCSX_SCRIPT_GET=FAIL {error}"); return -1; }
     }
@@ -2489,6 +2490,19 @@ public static class Stage0Exports
         catch (Exception error)
         {
             Console.Error.WriteLine($"GODOTCSX_CSHARP_TOUCH=FAIL {error}");
+        }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static void OnPointerInput(int phase, int pointerId, double x, double y)
+    {
+        try
+        {
+            Godot.PointerInputDispatcher.Dispatch(phase, pointerId, x, y);
+        }
+        catch (Exception error)
+        {
+            Console.Error.WriteLine($"GODOTCSX_CSHARP_POINTER=FAIL {error}");
         }
     }
 

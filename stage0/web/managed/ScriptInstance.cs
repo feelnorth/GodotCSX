@@ -665,6 +665,73 @@ public static class MainLoopScheduler
     }
 }
 
+public enum PointerPhase
+{
+    Start = 0,
+    End = 1,
+    Move = 2,
+    Cancel = 3,
+}
+
+public readonly struct PointerInputEvent
+{
+    public readonly PointerPhase Phase;
+    public readonly int PointerId;
+    public readonly Vector2 Position;
+
+    public PointerInputEvent(PointerPhase phase, int pointerId, Vector2 position)
+    {
+        Phase = phase;
+        PointerId = pointerId;
+        Position = position;
+    }
+}
+
+public static class PointerInputDispatcher
+{
+    private static readonly List<NodeScript> _listeners = new();
+
+    public static int ListenerCount => _listeners.Count;
+
+    public static void Register(NodeScript script)
+    {
+        if (script == null || script.IsDisposed) return;
+        for (int i = 0; i < _listeners.Count; i++)
+        {
+            if (ReferenceEquals(_listeners[i], script)) return;
+        }
+        _listeners.Add(script);
+    }
+
+    public static void Unregister(NodeScript script)
+    {
+        if (script == null) return;
+        for (int i = _listeners.Count - 1; i >= 0; i--)
+        {
+            if (ReferenceEquals(_listeners[i], script))
+            {
+                _listeners.RemoveAt(i);
+            }
+        }
+    }
+
+    // Zero-allocation steady-state dispatch: returns immediately when no listeners are registered.
+    public static void Dispatch(int phase, int pointerId, double x, double y)
+    {
+        int count = _listeners.Count;
+        if (count == 0) return;
+        PointerInputEvent ev = new((PointerPhase)phase, pointerId, new Vector2((float)x, (float)y));
+        for (int i = 0; i < _listeners.Count; i++)
+        {
+            NodeScript listener = _listeners[i];
+            if (!listener.IsDisposed)
+            {
+                listener._OnPointerInput(ev);
+            }
+        }
+    }
+}
+
 public abstract class NodeScript
 {
     private readonly Node _node;
@@ -705,6 +772,7 @@ public abstract class NodeScript
     {
         if (_isDisposed) return null;
         _isDisposed = true;
+        PointerInputDispatcher.Unregister(this);
         _nativeOwner = 0;
         _gcHandle = 0;
         _node.InvalidateHandle();
@@ -741,6 +809,12 @@ public abstract class NodeScript
     protected string GetName() => _node.GetName();
     protected bool IsInsideTree() => _node.IsInsideTree();
     protected int GetChildCount() => _node.GetChildCount();
+    protected Node? GetChild(int idx, bool includeInternal = false) => _node.GetChild(idx, includeInternal);
+    protected Node? GetNodeOrNull(string path) => _node.GetNodeOrNull(path);
+    protected bool HasNode(string path) => _node.HasNode(path);
+    protected void SetProcess(bool enable) => _node.SetProcess(enable);
+    protected bool IsProcessing() => _node.IsProcessing();
+    protected bool IsQueuedForDeletion() => _node.IsQueuedForDeletion();
     protected Node? GetParent() => _node.GetParent();
     protected void AddChild(Node child) => _node.AddChild(child);
     protected void RemoveChild(Node child) => _node.RemoveChild(child);
@@ -750,11 +824,39 @@ public abstract class NodeScript
     protected bool IsSignalConnected(string signal, Callable callable) => _node.IsConnected(signal, callable);
     protected void DisconnectSignal(string signal, Callable callable) => _node.Disconnect(signal, callable);
     protected Error EmitSignal(string signal) => _node.SignalEmit(signal);
+    protected Error ConnectNodeSignal(Node target, string signal, Callable callable) => target.SignalConnect(signal, callable);
+    protected bool IsNodeSignalConnected(Node target, string signal, Callable callable) => target.IsConnected(signal, callable);
+    protected void DisconnectNodeSignal(Node target, string signal, Callable callable) => target.Disconnect(signal, callable);
+
+    protected CanvasItem? GetCanvasItem(string path) => _node.GetCanvasItem(path);
+    protected Node2D? GetNode2D(string path) => _node.GetNode2D(path);
+    protected Control? GetControl(string path) => _node.GetControl(path);
+    protected BaseButton? GetBaseButton(string path) => _node.GetBaseButton(path);
+    protected Range? GetRange(string path) => _node.GetRange(path);
+    protected Label? GetLabel(string path) => _node.GetLabel(path);
+    protected Button? GetButton(string path) => _node.GetButton(path);
+    protected TextureButton? GetTextureButton(string path) => _node.GetTextureButton(path);
+    protected TextureRect? GetTextureRect(string path) => _node.GetTextureRect(path);
+    protected ColorRect? GetColorRect(string path) => _node.GetColorRect(path);
+    protected ProgressBar? GetProgressBar(string path) => _node.GetProgressBar(path);
+    protected HSlider? GetHSlider(string path) => _node.GetHSlider(path);
+    protected CheckBox? GetCheckBox(string path) => _node.GetCheckBox(path);
+    protected Panel? GetPanel(string path) => _node.GetPanel(path);
+    protected Sprite2D? GetSprite2D(string path) => _node.GetSprite2D(path);
+    protected AnimatedSprite2D? GetAnimatedSprite2D(string path) => _node.GetAnimatedSprite2D(path);
+    protected Camera2D? GetCamera2D(string path) => _node.GetCamera2D(path);
+    protected Timer? GetTimer(string path) => _node.GetTimer(path);
+    protected AudioStreamPlayer? GetAudioStreamPlayer(string path) => _node.GetAudioStreamPlayer(path);
+    protected CanvasLayer? GetCanvasLayer(string path) => _node.GetCanvasLayer(path);
+
+    protected void RegisterPointerInput() => PointerInputDispatcher.Register(this);
+    protected void UnregisterPointerInput() => PointerInputDispatcher.Unregister(this);
 
     public virtual void _Init() { }
     public virtual void _Ready() { }
     public virtual void _Process(double delta) { }
     public virtual void _Notification(int what) { }
+    public virtual void _OnPointerInput(PointerInputEvent pointerEvent) { }
 }
 
 public abstract class Node2DScript : NodeScript
@@ -768,6 +870,21 @@ public abstract class Node2DScript : NodeScript
 
     protected Vector2 GetPosition() => _node2D.GetPosition();
     protected void SetPosition(Vector2 position) => _node2D.SetPosition(position);
+    protected Vector2 GetGlobalPosition() => _node2D.GetGlobalPosition();
+    protected void SetGlobalPosition(Vector2 position) => _node2D.SetGlobalPosition(position);
+    protected float GetRotation() => _node2D.GetRotation();
+    protected void SetRotation(float radians) => _node2D.SetRotation(radians);
+    protected Vector2 GetScale() => _node2D.GetScale();
+    protected void SetScale(Vector2 scale) => _node2D.SetScale(scale);
+    protected bool IsVisible() => _node2D.IsVisible();
+    protected bool IsVisibleInTree() => _node2D.IsVisibleInTree();
+    protected void SetVisible(bool visible) => _node2D.SetVisible(visible);
+    protected Color GetModulate() => _node2D.GetModulate();
+    protected void SetModulate(Color color) => _node2D.SetModulate(color);
+    protected Color GetSelfModulate() => _node2D.GetSelfModulate();
+    protected void SetSelfModulate(Color color) => _node2D.SetSelfModulate(color);
+    protected int GetZIndex() => _node2D.GetZIndex();
+    protected void SetZIndex(int zIndex) => _node2D.SetZIndex(zIndex);
 }
 
 public abstract class ControlScript : NodeScript
@@ -781,8 +898,24 @@ public abstract class ControlScript : NodeScript
 
     protected Vector2 GetSize() => _control.GetSize();
     protected void SetSize(Vector2 size, bool keepOffsets = false) => _control.SetSize(size, keepOffsets);
+    protected Vector2 GetPosition() => _control.GetPosition();
+    protected void SetPosition(Vector2 position, bool keepOffsets = false) => _control.SetPosition(position, keepOffsets);
+    protected Vector2 GetGlobalPosition() => _control.GetGlobalPosition();
+    protected void SetGlobalPosition(Vector2 position, bool keepOffsets = false) => _control.SetGlobalPosition(position, keepOffsets);
+    protected Rect2 GetGlobalRect() => _control.GetGlobalRect();
+    protected Vector2 GetCustomMinimumSize() => _control.GetCustomMinimumSize();
+    protected void SetCustomMinimumSize(Vector2 size) => _control.SetCustomMinimumSize(size);
+    protected Vector2 GetScale() => _control.GetScale();
+    protected void SetScale(Vector2 scale) => _control.SetScale(scale);
+    protected bool IsVisible() => _control.IsVisible();
     protected bool IsVisibleInTree() => _control.IsVisibleInTree();
     protected void SetVisible(bool visible) => _control.SetVisible(visible);
+    protected Color GetModulate() => _control.GetModulate();
+    protected void SetModulate(Color color) => _control.SetModulate(color);
+    protected Color GetSelfModulate() => _control.GetSelfModulate();
+    protected void SetSelfModulate(Color color) => _control.SetSelfModulate(color);
+    protected int GetZIndex() => _control.GetZIndex();
+    protected void SetZIndex(int zIndex) => _control.SetZIndex(zIndex);
 }
 
 public abstract class ScriptInstance : Node2DScript

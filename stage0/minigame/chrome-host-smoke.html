@@ -20,6 +20,7 @@
     const soakPostGc = params.get("soak-post-gc") !== "0";
     const soakPostTouch = params.get("soak-post-touch") === "1" || params.get("soak-post-touch") === "true";
     const requireStage1015 = params.get("require-stage1-015") === "1" || params.get("require-stage1-015") === "true";
+    const requireStage2001 = params.get("require-stage2-001") === "1" || params.get("require-stage2-001") === "true";
     const timeoutMs = Math.max(5000, Number(params.get("timeout-ms") || (sceneSoak ? "300000" : "60000")));
     const outputFile = params.get("output") || "chrome-minigame-worker.raw.json";
     const MAX_SOAK_BUFFER = 64;
@@ -114,6 +115,7 @@
       hostProfile,
       faultInjection,
       requireStage1015,
+      requireStage2001,
       sceneSoak,
       soakRounds,
       soakMinSeconds,

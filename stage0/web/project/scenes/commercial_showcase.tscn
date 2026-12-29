@@ -1,0 +1,44 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://managed/CommercialUiShowcaseNode.cs" id="1_stage2"]
+
+[node name="CommercialShowcase" type="Control"]
+layout_mode = 3
+anchors_preset = 0
+script = ExtResource("1_stage2")
+TargetLevel = 7
+AutoPlaySfx = true
+UiZoom = 1.5
+BannerTitle = "商业UI-测试-🚀"
+SpawnOffset = Vector2(48.25, -16.5)
+BadgeColor = Color(0.9, 0.35, 0.15, 0.85)
+
+[node name="TitleLabel" type="Label" parent="."]
+
+[node name="ActionButton" type="Button" parent="."]
+
+[node name="AudioToggle" type="CheckBox" parent="."]
+
+[node name="IconButton" type="TextureButton" parent="."]
+
+[node name="IconPreview" type="TextureRect" parent="."]
+
+[node name="HealthBar" type="ProgressBar" parent="."]
+
+[node name="VolumeSlider" type="HSlider" parent="."]
+
+[node name="TintPanel" type="ColorRect" parent="."]
+
+[node name="CardPanel" type="Panel" parent="."]
+
+[node name="OverlayLayer" type="CanvasLayer" parent="."]
+
+[node name="HeroSprite" type="Sprite2D" parent="OverlayLayer"]
+
+[node name="HeroAnim" type="AnimatedSprite2D" parent="OverlayLayer"]
+
+[node name="MainCamera" type="Camera2D" parent="OverlayLayer"]
+
+[node name="ShowcaseTimer" type="Timer" parent="."]
+
+[node name="SfxPlayer" type="AudioStreamPlayer" parent="."]

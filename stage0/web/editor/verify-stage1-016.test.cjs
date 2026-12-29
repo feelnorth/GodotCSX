@@ -1463,8 +1463,8 @@ namespace GodotCSX.Stage0 {
       3 => new MyCSharpNode(owner),
       _ => null,
     };
-    public static unsafe byte Set(int s, NodeScript i, int p, int k, long iv, double fv, byte* t, int l) => 0;
-    public static unsafe int Get(int s, NodeScript i, int p, int* k, long* iv, double* fv, byte* t, int c) => -1;
+    public static unsafe byte Set(int s, NodeScript i, int p, int k, long iv, double fv, float* v, byte* t, int l) => 0;
+    public static unsafe int Get(int s, NodeScript i, int p, int* k, long* iv, double* fv, float* v, byte* t, int c) => -1;
   }
 }
 `, 'utf8');

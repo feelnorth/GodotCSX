@@ -2,6 +2,11 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
 import crypto from "node:crypto";
+import { createRequire } from "node:module";
+
+const require = createRequire(import.meta.url);
+const { requestedMethods } = require("../tools/godot-api-subset.cjs");
+const EXPECTED_API_METHOD_COUNT = requestedMethods.length;
 
 function readArgument(name, fallback) {
   const index = process.argv.indexOf(name);
@@ -17,6 +22,7 @@ const benchmark = process.argv.includes("--benchmark");
 const scriptBenchmark = process.argv.includes("--script-benchmark");
 const faultInjection = process.argv.includes("--fault-injection");
 const requireStage1015 = process.argv.includes("--require-stage1-015");
+const requireStage2001 = process.argv.includes("--require-stage2-001");
 const exceptionBenchmark = process.argv.includes("--exception-benchmark");
 const firstFrameOnly = process.argv.includes("--first-frame-only");
 const aotStrip = process.argv.includes("--aot-strip");
@@ -83,7 +89,7 @@ const requiredMarkers = [
 ];
 const runtimeVariant = /(?:^|-)aot(?:-|$)/.test(route) ? "AOT" : "INTERPRETER";
 const supplementalMarkers = [
-  "GODOTCSX_API_TABLE=PASS methods=38 ",
+  `GODOTCSX_API_TABLE=PASS methods=${EXPECTED_API_METHOD_COUNT} `,
   "GODOTCSX_CHECK_EXPORT_PROPERTY=PASS",
   ...(checkScript ? ["GODOTCSX_CHECK_SCRIPT_REVERT=PASS", "GODOTCSX_CHECK_SCRIPT_CALL=PASS"] : []),
   `GODOTCSX_CHECK_${runtimeVariant}_SIGNAL=PASS`,
@@ -196,13 +202,17 @@ try {
     "GODOTCSX_CHECK_EXCEPTION_SEMANTICS=PASS",
     "GODOTCSX_STAGE1_015_SUITE=PASS",
   ] : [];
+  const stage2001Markers = requireStage2001 ? [
+    "GODOTCSX_STAGE2_001_EXPORT=PASS",
+    "GODOTCSX_STAGE2_001_SUITE=PASS",
+  ] : [];
   const allMarkers = firstFrameOnly
     ? ["GODOTCSX_ENGINE=PASS", "GODOTCSX_FIRST_FRAME=PASS"]
     : faultInjection
       ? ["GODOTCSX_ENGINE=PASS", "GODOTCSX_GODOT_BINDINGS=PASS", "GODOTCSX_FIRST_FRAME=PASS", "GODOTCSX_GODOT_HOST_BOOT=PASS", "GODOTCSX_AOT_REGISTERED_COUNT=", "GODOTCSX_FAULT_INJECTION_RESULT=", "GODOTCSX_CHECK_FAULT_INJECTION=PASS"]
       : scriptBenchmark
         ? ["GODOTCSX_ENGINE=PASS", "GODOTCSX_FIRST_FRAME=PASS", "GODOTCSX_GODOT_HOST_BOOT=PASS", "GODOTCSX_AOT_REGISTERED_COUNT=", "GODOTCSX_CHECK_SCRIPT_BENCHMARK=PASS", "GODOTCSX_SCRIPT_BENCHMARK="]
-        : [...supplementalMarkers, ...requiredMarkers, ...benchmarkMarkers, ...exceptionMarkers, ...stage1015Markers];
+        : [...supplementalMarkers, ...requiredMarkers, ...benchmarkMarkers, ...exceptionMarkers, ...stage1015Markers, ...stage2001Markers];
   const deadline = Date.now() + timeoutMs;
   const minimumRunTime = Date.now() + 5000;
   let state;

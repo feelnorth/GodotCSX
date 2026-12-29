@@ -135,9 +135,17 @@ try
                 field.Modifiers.Any(SyntaxKind.ReadOnlyKeyword) || field.Modifiers.Any(SyntaxKind.ConstKeyword))
                 throw new Exception($"Exports in {className} must be public mutable instance fields without attribute arguments.");
 
-            var kind = field.Declaration.Type.ToString();
-            if (kind is not ("int" or "bool" or "float" or "string"))
-                throw new Exception($"Unsupported export type '{kind}' in {className} ({resPath}).");
+            var rawType = field.Declaration.Type.ToString();
+            var kind = rawType switch
+            {
+                "int" => "int",
+                "bool" => "bool",
+                "float" => "float",
+                "string" => "string",
+                "Vector2" or "Godot.Vector2" => "vector2",
+                "Color" or "Godot.Color" => "color",
+                _ => throw new Exception($"Unsupported export type '{rawType}' in {className} ({resPath}).")
+            };
 
             foreach (var variable in field.Declaration.Variables)
             {
@@ -149,54 +157,54 @@ try
                 if (expression == null)
                     throw new Exception($"Missing literal default for export '{className}.{name}'.");
 
-                var negative = expression is PrefixUnaryExpressionSyntax unary && unary.IsKind(SyntaxKind.UnaryMinusExpression);
-                var literal = negative
-                    ? ((PrefixUnaryExpressionSyntax)expression).Operand as LiteralExpressionSyntax
-                    : expression as LiteralExpressionSyntax;
-
                 object value;
-                if (kind == "string" && !negative && literal?.Token.Value is string text)
+                if (kind == "vector2")
                 {
-                    value = text;
+                    value = ParseVector2Default(expression, className, name);
                 }
-                else if (kind == "bool" && !negative && literal != null &&
-                         (literal.IsKind(SyntaxKind.TrueLiteralExpression) || literal.IsKind(SyntaxKind.FalseLiteralExpression)))
+                else if (kind == "color")
                 {
-                    value = (bool)literal.Token.Value!;
-                }
-                else if (kind == "int" && literal != null)
-                {
-                    if (negative && literal.Token.Value is uint u && u == 2147483648u)
-                    {
-                        value = int.MinValue;
-                    }
-                    else if (literal.Token.Value is int i)
-                    {
-                        value = negative ? checked(-i) : i;
-                    }
-                    else
-                    {
-                        throw new Exception($"Unsupported int literal default for '{className}.{name}'.");
-                    }
-                }
-                else if (kind == "float" && literal != null)
-                {
-                    if (literal.Token.Value is float f && float.IsFinite(f))
-                    {
-                        value = negative ? -f : f;
-                    }
-                    else if (literal.Token.Value is int i)
-                    {
-                        value = (float)(negative ? -i : i);
-                    }
-                    else
-                    {
-                        throw new Exception($"Unsupported float literal default for '{className}.{name}'.");
-                    }
+                    value = ParseColorDefault(expression, className, name);
                 }
                 else
                 {
-                    throw new Exception($"Unsupported literal default for '{className}.{name}' ({kind}).");
+                    var negative = expression is PrefixUnaryExpressionSyntax unary && unary.IsKind(SyntaxKind.UnaryMinusExpression);
+                    var literal = negative
+                        ? ((PrefixUnaryExpressionSyntax)expression).Operand as LiteralExpressionSyntax
+                        : expression as LiteralExpressionSyntax;
+
+                    if (kind == "string" && !negative && literal?.Token.Value is string text)
+                    {
+                        value = text;
+                    }
+                    else if (kind == "bool" && !negative && literal != null &&
+                             (literal.IsKind(SyntaxKind.TrueLiteralExpression) || literal.IsKind(SyntaxKind.FalseLiteralExpression)))
+                    {
+                        value = (bool)literal.Token.Value!;
+                    }
+                    else if (kind == "int" && literal != null)
+                    {
+                        if (negative && literal.Token.Value is uint u && u == 2147483648u)
+                        {
+                            value = int.MinValue;
+                        }
+                        else if (literal.Token.Value is int i)
+                        {
+                            value = negative ? checked(-i) : i;
+                        }
+                        else
+                        {
+                            throw new Exception($"Unsupported int literal default for '{className}.{name}'.");
+                        }
+                    }
+                    else if (kind == "float" && literal != null)
+                    {
+                        value = ParseFiniteFloatExpression(expression, className, name);
+                    }
+                    else
+                    {
+                        throw new Exception($"Unsupported literal default for '{className}.{name}' ({kind}).");
+                    }
                 }
 
                 fields.Add(new FieldRecord(fields.Count, name, kind, value));
@@ -228,7 +236,12 @@ try
                 index = f.Index,
                 name = f.Name,
                 kind = f.Kind,
-                value = f.Value
+                value = f.Value switch
+                {
+                    Vector2Default v => (object)new { x = v.X, y = v.Y },
+                    ColorDefault c => (object)new { r = c.R, g = c.G, b = c.B, a = c.A },
+                    _ => f.Value
+                }
             })
         })
     }, new JsonSerializerOptions { WriteIndented = true });
@@ -247,6 +260,8 @@ try
     header.AppendLine("    GODOTCSX_VALUE_INT = 2,");
     header.AppendLine("    GODOTCSX_VALUE_FLOAT = 3,");
     header.AppendLine("    GODOTCSX_VALUE_STRING = 4,");
+    header.AppendLine("    GODOTCSX_VALUE_VECTOR2 = 5,");
+    header.AppendLine("    GODOTCSX_VALUE_COLOR = 6,");
     header.AppendLine("};");
     header.AppendLine();
     header.AppendLine("struct ScriptExport {");
@@ -282,6 +297,8 @@ try
                 "int" => "Variant::INT",
                 "float" => "Variant::FLOAT",
                 "string" => "Variant::STRING",
+                "vector2" => "Variant::VECTOR2",
+                "color" => "Variant::COLOR",
                 _ => throw new InvalidOperationException("Unexpected kind: " + field.Kind)
             };
             string cppValue = field.Kind switch
@@ -290,6 +307,8 @@ try
                 "int" => "int64_t(" + ((int)field.Value).ToString(CultureInfo.InvariantCulture) + "LL)",
                 "float" => "double(" + ((double)(float)field.Value).ToString("R", CultureInfo.InvariantCulture) + ")",
                 "string" => "String::utf8(\"" + string.Concat(Encoding.UTF8.GetBytes((string)field.Value).Select(b => $"\\x{b:X2}")) + "\")",
+                "vector2" => FormatCppVector2((Vector2Default)field.Value),
+                "color" => FormatCppColor((ColorDefault)field.Value),
                 _ => throw new InvalidOperationException("Unexpected kind: " + field.Kind)
             };
             header.AppendLine($"    {{ {JsonSerializer.Serialize(field.Name)}, {variantType}, {cppValue} }},");
@@ -324,7 +343,7 @@ try
     header.AppendLine("}");
     File.WriteAllText(Path.Combine(outputDir, "script_exports.generated.h"), header.ToString(), new UTF8Encoding(false));
 
-    // 3. ScriptExports.g.cs (zero-reflection static multi-script dispatcher)
+    // 3. ScriptExports.g.cs (zero-reflection, zero-EH static multi-script dispatcher)
     var managed = new StringBuilder();
     managed.AppendLine("#nullable enable");
     managed.AppendLine("namespace GodotCSX.Stage0;");
@@ -335,6 +354,8 @@ try
     managed.AppendLine("    internal const int KindInt = 2;");
     managed.AppendLine("    internal const int KindFloat = 3;");
     managed.AppendLine("    internal const int KindString = 4;");
+    managed.AppendLine("    internal const int KindVector2 = 5;");
+    managed.AppendLine("    internal const int KindColor = 6;");
     managed.AppendLine();
     managed.AppendLine("    internal static Godot.NodeScript? Create(int scriptId, nint owner)");
     managed.AppendLine("    {");
@@ -348,7 +369,7 @@ try
     managed.AppendLine("        }");
     managed.AppendLine("    }");
     managed.AppendLine();
-    managed.AppendLine("    internal static unsafe byte Set(int scriptId, Godot.NodeScript instance, int property, int valueKind, long intValue, double floatValue, byte* text, int length)");
+    managed.AppendLine("    internal static unsafe byte Set(int scriptId, Godot.NodeScript instance, int property, int valueKind, long intValue, double floatValue, float* vec4, byte* text, int length)");
     managed.AppendLine("    {");
     managed.AppendLine("        switch (scriptId)");
     managed.AppendLine("        {");
@@ -370,10 +391,16 @@ try
                     managed.AppendLine($"                    case {field.Index} when valueKind == KindInt && intValue >= int.MinValue && intValue <= int.MaxValue: target.@{field.Name} = (int)intValue; return 1;");
                     break;
                 case "float":
-                    managed.AppendLine($"                    case {field.Index} when valueKind == KindFloat: target.@{field.Name} = (float)floatValue; return 1;");
+                    managed.AppendLine($"                    case {field.Index} when valueKind == KindFloat && double.IsFinite(floatValue): target.@{field.Name} = (float)floatValue; return 1;");
                     break;
                 case "string":
                     managed.AppendLine($"                    case {field.Index} when valueKind == KindString && length >= 0 && (length == 0 || text != null): target.@{field.Name} = length == 0 ? string.Empty : System.Text.Encoding.UTF8.GetString(new System.ReadOnlySpan<byte>(text, length)); return 1;");
+                    break;
+                case "vector2":
+                    managed.AppendLine($"                    case {field.Index} when valueKind == KindVector2 && vec4 != null && float.IsFinite(vec4[0]) && float.IsFinite(vec4[1]): target.@{field.Name} = new Godot.Vector2(vec4[0], vec4[1]); return 1;");
+                    break;
+                case "color":
+                    managed.AppendLine($"                    case {field.Index} when valueKind == KindColor && vec4 != null && float.IsFinite(vec4[0]) && float.IsFinite(vec4[1]) && float.IsFinite(vec4[2]) && float.IsFinite(vec4[3]): target.@{field.Name} = new Godot.Color(vec4[0], vec4[1], vec4[2], vec4[3]); return 1;");
                     break;
             }
         }
@@ -385,7 +412,7 @@ try
     managed.AppendLine("        }");
     managed.AppendLine("    }");
     managed.AppendLine();
-    managed.AppendLine("    internal static unsafe int Get(int scriptId, Godot.NodeScript instance, int property, int* valueKind, long* intValue, double* floatValue, byte* text, int capacity)");
+    managed.AppendLine("    internal static unsafe int Get(int scriptId, Godot.NodeScript instance, int property, int* valueKind, long* intValue, double* floatValue, float* vec4, byte* text, int capacity)");
     managed.AppendLine("    {");
     managed.AppendLine("        switch (scriptId)");
     managed.AppendLine("        {");
@@ -413,6 +440,12 @@ try
                     managed.AppendLine($"                    case {field.Index} when valueKind != null && text == null: *valueKind = KindString; return System.Text.Encoding.UTF8.GetByteCount(target.@{field.Name});");
                     managed.AppendLine($"                    case {field.Index} when valueKind != null && capacity >= 0: *valueKind = KindString; return System.Text.Encoding.UTF8.GetBytes(target.@{field.Name}, new System.Span<byte>(text, capacity));");
                     break;
+                case "vector2":
+                    managed.AppendLine($"                    case {field.Index} when valueKind != null && vec4 != null: {{ var v = target.@{field.Name}; *valueKind = KindVector2; vec4[0] = v.X; vec4[1] = v.Y; return 0; }}");
+                    break;
+                case "color":
+                    managed.AppendLine($"                    case {field.Index} when valueKind != null && vec4 != null: {{ var c = target.@{field.Name}; *valueKind = KindColor; vec4[0] = c.R; vec4[1] = c.G; vec4[2] = c.B; vec4[3] = c.A; return 0; }}");
+                    break;
             }
         }
         managed.AppendLine("                    default: return -1;");
@@ -434,6 +467,123 @@ catch (Exception error)
     return 1;
 }
 
+static float ParseFiniteFloatExpression(ExpressionSyntax expr, string className, string fieldName)
+{
+    bool negative = false;
+    ExpressionSyntax inner = expr;
+    if (expr is PrefixUnaryExpressionSyntax unary)
+    {
+        if (unary.IsKind(SyntaxKind.UnaryMinusExpression))
+        {
+            negative = true;
+            inner = unary.Operand;
+        }
+        else if (unary.IsKind(SyntaxKind.UnaryPlusExpression))
+        {
+            inner = unary.Operand;
+        }
+        else
+        {
+            throw new Exception($"Unsupported numeric default for '{className}.{fieldName}'.");
+        }
+    }
+    if (inner is not LiteralExpressionSyntax lit)
+        throw new Exception($"Unsupported non-literal float default for '{className}.{fieldName}'.");
+    float result;
+    if (lit.Token.Value is float f) result = f;
+    else if (lit.Token.Value is double d) result = (float)d;
+    else if (lit.Token.Value is int i) result = i;
+    else throw new Exception($"Unsupported numeric literal for '{className}.{fieldName}'.");
+    if (negative) result = -result;
+    if (!float.IsFinite(result))
+        throw new Exception($"Non-finite float literal default for '{className}.{fieldName}'.");
+    return result;
+}
+
+static SeparatedSyntaxList<ArgumentSyntax> ExtractConstructorArgs(ExpressionSyntax expr, string expectedType, string className, string fieldName)
+{
+    if (expr is ObjectCreationExpressionSyntax objCreate)
+    {
+        string typeText = objCreate.Type.ToString();
+        if (typeText != expectedType && typeText != "Godot." + expectedType)
+            throw new Exception($"Mismatched constructor type '{typeText}' for '{className}.{fieldName}' (expected {expectedType}).");
+        if (objCreate.Initializer != null || objCreate.ArgumentList == null)
+            throw new Exception($"Constructor default for '{className}.{fieldName}' must use positional arguments only.");
+        return objCreate.ArgumentList.Arguments;
+    }
+    if (expr is ImplicitObjectCreationExpressionSyntax impCreate)
+    {
+        if (impCreate.Initializer != null)
+            throw new Exception($"Target-typed constructor default for '{className}.{fieldName}' must not use an object initializer.");
+        return impCreate.ArgumentList.Arguments;
+    }
+    throw new Exception($"Unsupported default expression for '{className}.{fieldName}' ({expectedType}).");
+}
+
+static Vector2Default ParseVector2Default(ExpressionSyntax expr, string className, string fieldName)
+{
+    if (expr is MemberAccessExpressionSyntax ma)
+    {
+        string text = ma.ToString();
+        if (text is "Vector2.Zero" or "Godot.Vector2.Zero") return new Vector2Default(0f, 0f);
+        if (text is "Vector2.One" or "Godot.Vector2.One") return new Vector2Default(1f, 1f);
+        throw new Exception($"Unsupported Vector2 constant '{text}' for '{className}.{fieldName}'.");
+    }
+    var args = ExtractConstructorArgs(expr, "Vector2", className, fieldName);
+    if (args.Count == 0) return new Vector2Default(0f, 0f);
+    if (args.Count != 2)
+        throw new Exception($"Vector2 default for '{className}.{fieldName}' requires 0 or 2 numeric literals, got {args.Count}.");
+    foreach (var arg in args)
+    {
+        if (arg.NameColon != null || !arg.RefKindKeyword.IsKind(SyntaxKind.None))
+            throw new Exception($"Vector2 default for '{className}.{fieldName}' must use plain positional literals.");
+    }
+    float x = ParseFiniteFloatExpression(args[0].Expression, className, fieldName);
+    float y = ParseFiniteFloatExpression(args[1].Expression, className, fieldName);
+    return new Vector2Default(x, y);
+}
+
+static ColorDefault ParseColorDefault(ExpressionSyntax expr, string className, string fieldName)
+{
+    if (expr is MemberAccessExpressionSyntax ma)
+    {
+        string text = ma.ToString();
+        return text switch
+        {
+            "Color.White" or "Godot.Color.White" => new ColorDefault(1f, 1f, 1f, 1f),
+            "Color.Black" or "Godot.Color.Black" => new ColorDefault(0f, 0f, 0f, 1f),
+            "Color.Red" or "Godot.Color.Red" => new ColorDefault(1f, 0f, 0f, 1f),
+            "Color.Green" or "Godot.Color.Green" => new ColorDefault(0f, 1f, 0f, 1f),
+            "Color.Blue" or "Godot.Color.Blue" => new ColorDefault(0f, 0f, 1f, 1f),
+            "Color.Transparent" or "Godot.Color.Transparent" => new ColorDefault(0f, 0f, 0f, 0f),
+            _ => throw new Exception($"Unsupported Color constant '{text}' for '{className}.{fieldName}'.")
+        };
+    }
+    var args = ExtractConstructorArgs(expr, "Color", className, fieldName);
+    if (args.Count != 3 && args.Count != 4)
+        throw new Exception($"Color default for '{className}.{fieldName}' requires 3 or 4 numeric literals, got {args.Count}.");
+    foreach (var arg in args)
+    {
+        if (arg.NameColon != null || !arg.RefKindKeyword.IsKind(SyntaxKind.None))
+            throw new Exception($"Color default for '{className}.{fieldName}' must use plain positional literals.");
+    }
+    float r = ParseFiniteFloatExpression(args[0].Expression, className, fieldName);
+    float g = ParseFiniteFloatExpression(args[1].Expression, className, fieldName);
+    float b = ParseFiniteFloatExpression(args[2].Expression, className, fieldName);
+    float a = args.Count == 4 ? ParseFiniteFloatExpression(args[3].Expression, className, fieldName) : 1.0f;
+    return new ColorDefault(r, g, b, a);
+}
+
+static string FormatCppFloat(float v)
+{
+    string text = v.ToString("R", CultureInfo.InvariantCulture);
+    if (!text.Contains('.') && !text.Contains('E') && !text.Contains('e')) text += ".0";
+    return text + "f";
+}
+
+static string FormatCppVector2(Vector2Default v) => $"Vector2({FormatCppFloat(v.X)}, {FormatCppFloat(v.Y)})";
+static string FormatCppColor(ColorDefault c) => $"Color({FormatCppFloat(c.R)}, {FormatCppFloat(c.G)}, {FormatCppFloat(c.B)}, {FormatCppFloat(c.A)})";
+
 static string ResolveResPath(string fullPath, string? rootDir)
 {
     if (rootDir != null)
@@ -446,5 +596,7 @@ static string ResolveResPath(string fullPath, string? rootDir)
     return "res://managed/" + Path.GetFileName(fullPath);
 }
 
+sealed record Vector2Default(float X, float Y);
+sealed record ColorDefault(float R, float G, float B, float A);
 sealed record FieldRecord(int Index, string Name, string Kind, object Value);
 sealed record ScriptRecord(int ScriptId, string ResPath, string ClassName, string FullTypeName, string BaseType, string SourceSha256, List<FieldRecord> Fields);

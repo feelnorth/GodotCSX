@@ -23,6 +23,14 @@ func _typed_default_literal(kind: String, raw_value: Variant) -> String:
             return var_to_str(float(raw_value))
         "string":
             return var_to_str(String(raw_value))
+        "vector2":
+            if raw_value is Dictionary and raw_value.has("x") and raw_value.has("y"):
+                return var_to_str(Vector2(float(raw_value["x"]), float(raw_value["y"])))
+            return ""
+        "color":
+            if raw_value is Dictionary and raw_value.has("r") and raw_value.has("g") and raw_value.has("b") and raw_value.has("a"):
+                return var_to_str(Color(float(raw_value["r"]), float(raw_value["g"]), float(raw_value["b"]), float(raw_value["a"])))
+            return ""
         _:
             return ""
 
@@ -55,13 +63,16 @@ func _load(path: String, _original_path: String, _use_sub_threads: bool, _cache_
         push_error("GodotCSX: Unsupported base type '%s' for %s" % [base_type, localized])
         return ERR_INVALID_DATA
     var generated := "@tool\nextends %s\n" % base_type
-    var type_map := {"int": "int", "bool": "bool", "float": "float", "string": "String"}
+    var type_map := {"int": "int", "bool": "bool", "float": "float", "string": "String", "vector2": "Vector2", "color": "Color"}
     for field in entry.get("fields", []):
         var kind := String(field.kind)
         if not type_map.has(kind):
             push_error("GodotCSX: Unsupported export kind '%s' for %s.%s" % [kind, localized, field.name])
             return ERR_INVALID_DATA
         var literal := _typed_default_literal(kind, field.value)
+        if literal.is_empty():
+            push_error("GodotCSX: Invalid export default for %s.%s (%s)" % [localized, field.name, kind])
+            return ERR_INVALID_DATA
         generated += "@export var %s: %s = %s\n" % [field.name, type_map[kind], literal]
     var proxy := GDScript.new()
     proxy.source_code = generated

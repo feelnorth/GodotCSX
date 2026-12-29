@@ -7,6 +7,8 @@ const zlib = require('node:zlib');
 const assert = require('node:assert/strict');
 const { verifyAotRuntime } = require('./verify-aot-runtime.cjs');
 const { bytesToMB } = require('./verify-script-benchmark.cjs');
+const { requestedMethods } = require('../../tools/godot-api-subset.cjs');
+const EXPECTED_STAGE2_METHOD_COUNT = requestedMethods.length;
 
 const BYTES_PER_MB = 1048576;
 const sha256 = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
@@ -125,6 +127,7 @@ function verifyMiniGameSmoke({
   maxTotalMB = 30.0,
   requireStage1010 = false,
   requireStage1011 = false,
+  requireStage2001 = false,
 }) {
   assert(smokeRecord && typeof smokeRecord === 'object', 'Missing mini-game smoke record');
   assert(packageManifest && typeof packageManifest === 'object', 'Missing package-manifest.json');
@@ -296,8 +299,26 @@ function verifyMiniGameSmoke({
     assert(events.some(msg => msg === 'GODOTCSX_CHECK_HOT_RELOAD=PASS result=42'), `${variant} mini-game worker must pass hot-reload check`);
   }
 
+  const apiTableLine = events.find(msg => msg.includes('GODOTCSX_API_TABLE=PASS methods='));
+  assert(apiTableLine, 'Missing GODOTCSX_API_TABLE=PASS methods=<N> marker in mini-game worker');
+  const apiTableMatch = apiTableLine.match(/GODOTCSX_API_TABLE=PASS methods=(\d+)\b/);
+  assert(apiTableMatch, `Malformed GODOTCSX_API_TABLE marker in mini-game worker: ${apiTableLine}`);
+  const observedApiMethods = Number(apiTableMatch[1]);
+  if (requireStage2001) {
+    assert(
+      observedApiMethods === EXPECTED_STAGE2_METHOD_COUNT && observedApiMethods >= 95,
+      `Stage 2-001 mini-game worker requires exact ${EXPECTED_STAGE2_METHOD_COUNT} (>= 95) API methods, got ${observedApiMethods}`
+    );
+    assert(events.some(msg => msg.includes('GODOTCSX_STAGE2_001_EXPORT=PASS')), 'Missing GODOTCSX_STAGE2_001_EXPORT=PASS in mini-game worker');
+    assert(events.some(msg => msg.includes('GODOTCSX_STAGE2_001_SUITE=PASS')), 'Missing GODOTCSX_STAGE2_001_SUITE=PASS in mini-game worker');
+  } else {
+    assert(
+      observedApiMethods === 38 || observedApiMethods === EXPECTED_STAGE2_METHOD_COUNT,
+      `Unexpected GODOTCSX_API_TABLE method count in mini-game worker: ${observedApiMethods} (expected 38 or ${EXPECTED_STAGE2_METHOD_COUNT})`
+    );
+  }
+
   for (const supp of [
-    'GODOTCSX_API_TABLE=PASS methods=38 ',
     'GODOTCSX_CHECK_EXPORT_PROPERTY=PASS',
     'GODOTCSX_CHECK_SCRIPT_REVERT=PASS',
     'GODOTCSX_CHECK_SCRIPT_CALL=PASS',
@@ -475,10 +496,11 @@ if (require.main === module) {
   const argv = process.argv.slice(2);
   const requireStage1010 = argv.includes('--require-stage1-010');
   const requireStage1011 = argv.includes('--require-stage1-011');
-  const positional = argv.filter(a => a !== '--require-stage1-010' && a !== '--require-stage1-011');
+  const requireStage2001 = argv.includes('--require-stage2-001');
+  const positional = argv.filter(a => a !== '--require-stage1-010' && a !== '--require-stage1-011' && a !== '--require-stage2-001');
   const [smokePath, pkgManifestPath, buildManifestPath, templateHashesPath, webDir, packageDir] = positional;
   if (!smokePath || !pkgManifestPath || !buildManifestPath || !templateHashesPath) {
-    throw new Error('Usage: node verify-minigame-smoke.cjs [--require-stage1-010] [--require-stage1-011] <chrome-minigame.raw.json> <package-manifest.json> <build-manifest.json> <template-hashes.json> [webDir] [packageDir]');
+    throw new Error('Usage: node verify-minigame-smoke.cjs [--require-stage1-010] [--require-stage1-011] [--require-stage2-001] <chrome-minigame.raw.json> <package-manifest.json> <build-manifest.json> <template-hashes.json> [webDir] [packageDir]');
   }
   const readJson = file => JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
   const result = verifyMiniGameSmoke({
@@ -490,6 +512,7 @@ if (require.main === module) {
     packageDir: packageDir || null,
     requireStage1010,
     requireStage1011,
+    requireStage2001,
   });
   console.log(JSON.stringify(result, null, 2));
 }

@@ -36,7 +36,7 @@ if ($RateDefault -ne 100.0) { $sourceText = $sourceText.Replace("100f", ($RateDe
 $isolatedSource = "$project/managed/MyCSharpNode.cs"
 [IO.File]::WriteAllText($isolatedSource, $sourceText, (New-Object Text.UTF8Encoding($false)))
 
-foreach ($extraScript in @("HudPanelNode.cs", "GameStateNode.cs", "CollectibleNode.cs")) {
+foreach ($extraScript in @("HudPanelNode.cs", "GameStateNode.cs", "CollectibleNode.cs", "CommercialUiShowcaseNode.cs")) {
     Copy-Item -LiteralPath (Join-Path $web "managed/$extraScript") -Destination (Join-Path $project "managed/$extraScript") -Force
 }
 
@@ -61,6 +61,43 @@ $initialSubScene = @"
 "@
 [IO.File]::WriteAllText("$project/scenes/collectible_item.tscn", $initialSubScene.Replace("`r`n", "`n") + "`n", [Text.Encoding]::ASCII)
 
+$initialShowcaseScene = @"
+[gd_scene format=3]
+
+[node name="CommercialShowcase" type="Control"]
+
+[node name="TitleLabel" type="Label" parent="."]
+
+[node name="ActionButton" type="Button" parent="."]
+
+[node name="AudioToggle" type="CheckBox" parent="."]
+
+[node name="IconButton" type="TextureButton" parent="."]
+
+[node name="IconPreview" type="TextureRect" parent="."]
+
+[node name="HealthBar" type="ProgressBar" parent="."]
+
+[node name="VolumeSlider" type="HSlider" parent="."]
+
+[node name="TintPanel" type="ColorRect" parent="."]
+
+[node name="CardPanel" type="Panel" parent="."]
+
+[node name="OverlayLayer" type="CanvasLayer" parent="."]
+
+[node name="HeroSprite" type="Sprite2D" parent="OverlayLayer"]
+
+[node name="HeroAnim" type="AnimatedSprite2D" parent="OverlayLayer"]
+
+[node name="MainCamera" type="Camera2D" parent="OverlayLayer"]
+
+[node name="ShowcaseTimer" type="Timer" parent="."]
+
+[node name="SfxPlayer" type="AudioStreamPlayer" parent="."]
+"@
+[IO.File]::WriteAllText("$project/scenes/commercial_showcase.tscn", $initialShowcaseScene.Replace("`r`n", "`n") + "`n", [Text.Encoding]::ASCII)
+
 $initialScene = @"
 [gd_scene format=3]
 
@@ -78,6 +115,7 @@ $env:DOTNET_CLI_USE_MSBUILD_SERVER = "0"
 
 $sceneRuns = @(
     @{ scene = "res://scenes/collectible_item.tscn"; prefix = "subscene-" },
+    @{ scene = "res://scenes/commercial_showcase.tscn"; prefix = "showcase-" },
     @{ scene = "res://editor_scene.tscn"; prefix = "" }
 )
 foreach ($sceneRun in $sceneRuns) {
@@ -93,8 +131,10 @@ foreach ($sceneRun in $sceneRuns) {
 
 $hash = (Get-FileHash "$project/editor_scene.tscn" -Algorithm SHA256).Hash
 $subHash = (Get-FileHash "$project/scenes/collectible_item.tscn" -Algorithm SHA256).Hash
+$showcaseHash = (Get-FileHash "$project/scenes/commercial_showcase.tscn" -Algorithm SHA256).Hash
 Write-Output "GODOTCSX_EDITOR_SCENE_INPUT_SHA256=$hash"
 Write-Output "GODOTCSX_SUBSCENE_INPUT_SHA256=$subHash"
+Write-Output "GODOTCSX_SHOWCASE_SCENE_INPUT_SHA256=$showcaseHash"
 Write-Output "GODOTCSX_PROJECT_ROOT=$project"
 Write-Output "GODOTCSX_BUSINESS_SOURCE=$isolatedSource"
 Write-Output "GODOTCSX_BUSINESS_SOURCE_SHA256=$((Get-FileHash $isolatedSource -Algorithm SHA256).Hash)"

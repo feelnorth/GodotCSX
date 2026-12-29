@@ -159,6 +159,21 @@ static bool script_property_matches(Object *p_owner, const ScriptExport &p_field
         if (p_expected.get_type() != Variant::STRING) return false;
         return String(actual) == String(p_expected);
     }
+    if (p_field.type == Variant::VECTOR2) {
+        if (p_expected.get_type() != Variant::VECTOR2) return false;
+        const Vector2 a = actual;
+        const Vector2 b = p_expected;
+        return std::fabs(double(a.x) - double(b.x)) < 1e-5 && std::fabs(double(a.y) - double(b.y)) < 1e-5;
+    }
+    if (p_field.type == Variant::COLOR) {
+        if (p_expected.get_type() != Variant::COLOR) return false;
+        const Color a = actual;
+        const Color b = p_expected;
+        return std::fabs(double(a.r) - double(b.r)) < 1e-5 &&
+                std::fabs(double(a.g) - double(b.g)) < 1e-5 &&
+                std::fabs(double(a.b) - double(b.b)) < 1e-5 &&
+                std::fabs(double(a.a) - double(b.a)) < 1e-5;
+    }
     return actual == p_expected;
 }
 
@@ -170,6 +185,29 @@ static int32_t godotcsx_string_name_to_utf8(GDExtensionConstStringNamePtr p_name
         memcpy(p_buffer, utf8.get_data(), length);
     }
     return length;
+}
+
+static int32_t godotcsx_string_to_utf8(GDExtensionConstStringPtr p_str, char *p_buffer, int32_t p_capacity) {
+    const String &str = *static_cast<const String *>(p_str);
+    const CharString utf8 = str.utf8();
+    const int32_t length = utf8.length();
+    if (p_buffer && p_capacity >= length && length > 0) {
+        memcpy(p_buffer, utf8.get_data(), length);
+    }
+    return length;
+}
+
+static void godotcsx_node_path_new_with_utf8(GDExtensionUninitializedTypePtr p_dest, const char *p_utf8, int32_t p_len) {
+    const String text = (p_utf8 && p_len > 0) ? String::utf8(p_utf8, p_len) : String();
+    memnew_placement(p_dest, NodePath(text));
+}
+
+static uint8_t godotcsx_is_instance_of_class(GDExtensionConstObjectPtr p_obj, const char *p_class_utf8, int32_t p_len) {
+    const Object *obj = static_cast<const Object *>(p_obj);
+    if (!obj || !p_class_utf8 || p_len <= 0) {
+        return 0;
+    }
+    return obj->is_class(String::utf8(p_class_utf8, p_len)) ? 1 : 0;
 }
 
 namespace {
@@ -293,6 +331,9 @@ void MonoWasmHost::input(const Ref<InputEvent> &p_event) {
                 " cancel_reason=" + cancel_reason_name +
                 " pos=" + rtos(pos.x) + "," + rtos(pos.y));
         managed_on_touch(effective_phase, touch->get_index(), cancel_reason, pos.x, pos.y, 0.0, 0.0);
+        if (managed_on_pointer) {
+            managed_on_pointer(effective_phase, touch->get_index(), pos.x, pos.y);
+        }
         return;
     }
     const InputEventScreenDrag *drag = Object::cast_to<InputEventScreenDrag>(p_event.ptr());
@@ -303,6 +344,24 @@ void MonoWasmHost::input(const Ref<InputEvent> &p_event) {
                 " pos=" + rtos(pos.x) + "," + rtos(pos.y) +
                 " rel=" + rtos(rel.x) + "," + rtos(rel.y));
         managed_on_touch(2, drag->get_index(), 0, pos.x, pos.y, rel.x, rel.y);
+        if (managed_on_pointer) {
+            managed_on_pointer(2, drag->get_index(), pos.x, pos.y);
+        }
+        return;
+    }
+    if (!managed_on_pointer || p_event->get_device() == InputEvent::DEVICE_ID_EMULATION) {
+        return;
+    }
+    const InputEventMouseButton *mouse_btn = Object::cast_to<InputEventMouseButton>(p_event.ptr());
+    if (mouse_btn && mouse_btn->get_button_index() == MouseButton::LEFT) {
+        const Vector2 pos = mouse_btn->get_position();
+        managed_on_pointer(mouse_btn->is_pressed() ? 0 : 1, 0, pos.x, pos.y);
+        return;
+    }
+    const InputEventMouseMotion *mouse_motion = Object::cast_to<InputEventMouseMotion>(p_event.ptr());
+    if (mouse_motion && mouse_motion->get_button_mask().has_flag(MouseButtonMask::LEFT)) {
+        const Vector2 pos = mouse_motion->get_position();
+        managed_on_pointer(2, 0, pos.x, pos.y);
     }
 }
 
@@ -358,6 +417,11 @@ bool MonoWasmHost::boot() {
     native_api.ref_size = sizeof(Ref<Resource>);
     native_api.callable_custom_info_size = sizeof(GDExtensionCallableCustomInfo2);
     native_api.callable_custom_call_offset = offsetof(GDExtensionCallableCustomInfo2, call_func);
+    native_api.string_to_utf8 = &godotcsx_string_to_utf8;
+    native_api.node_path_new_with_utf8 = &godotcsx_node_path_new_with_utf8;
+    native_api.node_path_destroy = get_variant_destructor ? get_variant_destructor(GDEXTENSION_VARIANT_TYPE_NODE_PATH) : nullptr;
+    native_api.node_path_size = sizeof(NodePath);
+    native_api.is_instance_of_class = &godotcsx_is_instance_of_class;
 #ifdef ENABLE_AOT
     native_api.runtime_variant = 1;
 #endif
@@ -365,6 +429,8 @@ bool MonoWasmHost::boot() {
     native_api.methods_offset = offsetof(GodotCSXNativeApi, methods);
     if (!classdb_get_method_bind || !native_api.object_method_bind_ptrcall || !native_api.object_method_bind_call ||
             !native_api.string_name_new_with_utf8_chars_and_len || !native_api.string_name_destroy ||
+            !native_api.string_to_utf8 || !native_api.node_path_new_with_utf8 || !native_api.node_path_destroy ||
+            !native_api.is_instance_of_class ||
             !native_api.variant_new_nil || !native_api.variant_destroy ||
             !native_api.variant_from_string_name || !native_api.variant_to_int ||
             !native_api.string_new_with_utf8_chars_and_len || !native_api.string_destroy ||
@@ -377,6 +443,15 @@ bool MonoWasmHost::boot() {
     static_assert(offsetof(GodotCSXNativeApi, methods) == 2 * sizeof(void *));
     static_assert(sizeof(native_api.methods) / sizeof(native_api.methods[0]) == GODOTCSX_METHOD_COUNT,
             "The native and generated Godot API method counts must match.");
+    static_assert(sizeof(Vector2) == 8 && offsetof(Vector2, x) == 0 && offsetof(Vector2, y) == 4,
+            "Vector2 wasm32 ABI layout mismatch.");
+    static_assert(sizeof(Vector2i) == 8 && offsetof(Vector2i, x) == 0 && offsetof(Vector2i, y) == 4,
+            "Vector2i wasm32 ABI layout mismatch.");
+    static_assert(sizeof(Rect2) == 16 && offsetof(Rect2, position) == 0 && offsetof(Rect2, size) == 8,
+            "Rect2 wasm32 ABI layout mismatch.");
+    static_assert(sizeof(Color) == 16 && offsetof(Color, r) == 0 && offsetof(Color, g) == 4 &&
+            offsetof(Color, b) == 8 && offsetof(Color, a) == 12,
+            "Color wasm32 ABI layout mismatch.");
 
     for (const GodotCSXApiMethodDescription &description : GODOTCSX_API_METHODS) {
         GDExtensionUninitializedStringNamePtr class_name = alloca(sizeof(StringName));
@@ -490,7 +565,7 @@ bool MonoWasmHost::boot() {
         print_line("GODOTCSX_MONO_BOOT=FAIL_ENTRY_FACTORY");
         return false;
     }
-    void *entry_points[22] = {};
+    void *entry_points[23] = {};
     entry_points[13] = reinterpret_cast<void *>(&godotcsx_native_host_audio_command);
     entry_points[18] = reinterpret_cast<void *>(&godotcsx_native_stage15_verify);
     void *table_pointer = entry_points;
@@ -501,7 +576,7 @@ bool MonoWasmHost::boot() {
         print_line("GODOTCSX_MONO_BOOT=FAIL_ENTRY_FACTORY_EXCEPTION");
         return false;
     }
-    for (int i = 0; i < 22; i++) {
+    for (int i = 0; i < 23; i++) {
         if (i == 13 || i == 18) continue;
         if (!entry_points[i]) {
             print_line("GODOTCSX_MONO_BOOT=FAIL_UNMANAGED_ENTRY");
@@ -521,6 +596,7 @@ bool MonoWasmHost::boot() {
     managed_soak_control = reinterpret_cast<SoakControlCallback>(entry_points[19]);
     managed_soak_snapshot = reinterpret_cast<SoakSnapshotCallback>(entry_points[20]);
     managed_soak_async_snapshot = reinterpret_cast<SoakSnapshotCallback>(entry_points[21]);
+    managed_on_pointer = reinterpret_cast<PointerInputCallback>(entry_points[22]);
     g_stage15_host_verify = {};
     GodotCSXScript::configure(
             reinterpret_cast<GodotCSXScript::ManagedCreate>(entry_points[6]),
@@ -834,20 +910,20 @@ bool MonoWasmHost::boot() {
         };
 
         const Ref<SceneState> state = scene->get_state();
-        if (state->get_node_count() != 3 || script_descriptor_count != 4) {
+        if (state->get_node_count() != 3 || script_descriptor_count < 4 || script_descriptor_count > 16) {
             memdelete(scripted_player);
             print_line("GODOTCSX_CHECK_SCRIPT_SCENE=FAIL_COUNT");
             return false;
         }
 
-        bool seen_script_ids[4] = { false, false, false, false };
+        bool seen_script_ids[16] = {};
         for (int c = 0; c < 3; c++) {
             auto &entry = checks[c];
             entry.script = entry.node->get_script();
             entry.instance = entry.node->get_script_instance();
             entry.desc = entry.script.is_valid() ? entry.script->get_descriptor() : nullptr;
             if (!entry.instance || entry.script.is_null() || !entry.desc ||
-                    entry.desc->script_id < 0 || entry.desc->script_id >= 4 || seen_script_ids[entry.desc->script_id] ||
+                    entry.desc->script_id < 0 || entry.desc->script_id >= script_descriptor_count || seen_script_ids[entry.desc->script_id] ||
                     String(entry.desc->base_type) != String(entry.expected_base) ||
                     entry.script->get_global_name() != StringName(entry.desc->class_name) ||
                     entry.script->get_instance_base_type() != StringName(entry.desc->base_type) ||
@@ -955,6 +1031,22 @@ bool MonoWasmHost::boot() {
                             !entry.instance->set(field.name, Variant(1)) &&
                             !entry.instance->set(field.name, Variant(true)) &&
                             !entry.instance->set(field.name, Variant(1.5));
+                } else if (field.type == Variant::VECTOR2) {
+                    revert_valid = revert_valid &&
+                            !entry.instance->set(field.name, Variant(1)) &&
+                            !entry.instance->set(field.name, Variant(true)) &&
+                            !entry.instance->set(field.name, Variant(1.5)) &&
+                            !entry.instance->set(field.name, Variant(String("1,2"))) &&
+                            !entry.instance->set(field.name, Variant(Color(1, 1, 1, 1))) &&
+                            !entry.instance->set(field.name, Variant(Vector2(NAN, 0.0f)));
+                } else if (field.type == Variant::COLOR) {
+                    revert_valid = revert_valid &&
+                            !entry.instance->set(field.name, Variant(1)) &&
+                            !entry.instance->set(field.name, Variant(true)) &&
+                            !entry.instance->set(field.name, Variant(1.5)) &&
+                            !entry.instance->set(field.name, Variant(String("#ffffff"))) &&
+                            !entry.instance->set(field.name, Variant(Vector2(1.0f, 2.0f))) &&
+                            !entry.instance->set(field.name, Variant(Color(NAN, 0.0f, 0.0f, 1.0f)));
                 }
                 Variant reverted;
                 revert_valid = revert_valid &&
@@ -1055,6 +1147,13 @@ bool MonoWasmHost::boot() {
                     const double probe = 721.5 + c * 10 + f;
                     altered.write[f] = double(field.value) == probe ? -probe : probe;
                     second_owner->set(field.name, altered[f], &set_ok);
+                } else if (field.type == Variant::VECTOR2) {
+                    const Vector2 orig = field.value;
+                    altered.write[f] = Vector2(orig.x + 13.5f + float(c), orig.y - 7.25f - float(f));
+                    second_owner->set(field.name, altered[f], &set_ok);
+                } else if (field.type == Variant::COLOR) {
+                    altered.write[f] = Color(0.125f, 0.375f, 0.625f, 0.875f);
+                    second_owner->set(field.name, altered[f], &set_ok);
                 } else {
                     altered.write[f] = String(field.value) + "-second-owner-" + itos(c) + "-" + itos(f);
                     second_owner->set(field.name, altered[f], &set_ok);
@@ -1138,6 +1237,71 @@ bool MonoWasmHost::boot() {
         };
         attach_audio_bar("AudioControlBarCompact", 0.0f, 60.0f, 28.0f);
         attach_audio_bar("AudioControlBarMobile", 420.0f, 220.0f, 140.0f);
+
+        // STAGE2-001: Instantiate commercial 2D UI + gameplay showcase subscene (if present) and verify
+        // Vector2/Color [Export] round-trip, wrong-type rejection, revert, and live UI/gameplay execution.
+        if (ResourceLoader::exists("res://scenes/commercial_showcase.tscn")) {
+            Ref<PackedScene> showcase_scene = ResourceLoader::load("res://scenes/commercial_showcase.tscn", "PackedScene");
+            Node *showcase_node = showcase_scene.is_valid() ? showcase_scene->instantiate() : nullptr;
+            if (!showcase_node || !showcase_node->is_class("Control") || !showcase_node->get_script_instance()) {
+                if (showcase_node) memdelete(showcase_node);
+                print_line("GODOTCSX_STAGE2_001_EXPORT=FAIL_INSTANTIATE");
+                return false;
+            }
+            Ref<GodotCSXScript> sc_script = showcase_node->get_script();
+            ScriptInstance *sc_inst = showcase_node->get_script_instance();
+            const ScriptDescriptor *sc_desc = sc_script.is_valid() ? sc_script->get_descriptor() : nullptr;
+            bool sc_ok = sc_desc != nullptr;
+            int vec2_checked = 0;
+            int color_checked = 0;
+            if (sc_ok) {
+                const Ref<SceneState> sc_state = showcase_scene->get_state();
+                for (int f = 0; f < sc_desc->field_count; f++) {
+                    const auto &field = script_exports[sc_desc->field_offset + f];
+                    Variant expected_val = field.value;
+                    for (int prop = 0; prop < sc_state->get_node_property_count(0); prop++) {
+                        if (sc_state->get_node_property_name(0, prop) == StringName(field.name)) {
+                            expected_val = sc_state->get_node_property_value(0, prop);
+                            break;
+                        }
+                    }
+                    sc_ok = sc_ok && script_property_matches(showcase_node, field, expected_val);
+                    Variant reverted;
+                    sc_ok = sc_ok && sc_inst->property_can_revert(field.name) &&
+                            sc_inst->property_get_revert(field.name, reverted) &&
+                            reverted.get_type() == field.type && reverted == field.value;
+                    if (field.type == Variant::VECTOR2) {
+                        vec2_checked++;
+                        sc_ok = sc_ok &&
+                                !sc_inst->set(field.name, Variant(1)) &&
+                                !sc_inst->set(field.name, Variant(true)) &&
+                                !sc_inst->set(field.name, Variant(String("1,2"))) &&
+                                !sc_inst->set(field.name, Variant(Color(1, 1, 1, 1))) &&
+                                !sc_inst->set(field.name, Variant(Vector2(NAN, 1.0f))) &&
+                                !sc_inst->set(field.name, Variant(Vector2(INFINITY, 1.0f))) &&
+                                script_property_matches(showcase_node, field, expected_val);
+                    } else if (field.type == Variant::COLOR) {
+                        color_checked++;
+                        sc_ok = sc_ok &&
+                                !sc_inst->set(field.name, Variant(1)) &&
+                                !sc_inst->set(field.name, Variant(true)) &&
+                                !sc_inst->set(field.name, Variant(String("#ffffff"))) &&
+                                !sc_inst->set(field.name, Variant(Vector2(1.0f, 2.0f))) &&
+                                !sc_inst->set(field.name, Variant(Color(NAN, 0.5f, 0.5f, 1.0f))) &&
+                                !sc_inst->set(field.name, Variant(Color(0.5f, INFINITY, 0.5f, 1.0f))) &&
+                                script_property_matches(showcase_node, field, expected_val);
+                    }
+                }
+            }
+            sc_ok = sc_ok && vec2_checked >= 1 && color_checked >= 1;
+            print_line(sc_ok ? String("GODOTCSX_STAGE2_001_EXPORT=PASS vec2=") + itos(vec2_checked) + " color=" + itos(color_checked)
+                             : String("GODOTCSX_STAGE2_001_EXPORT=FAIL"));
+            if (!sc_ok) {
+                memdelete(showcase_node);
+                return false;
+            }
+            add_child(showcase_node);
+        }
         set_process_input(true);
     }
     booted = true;

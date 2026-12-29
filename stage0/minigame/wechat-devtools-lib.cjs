@@ -3554,8 +3554,18 @@ function verifyWeChatRuntimeLog({
     assert(lines.some(line => line.includes('GODOTCSX_CHECK_HOT_RELOAD=PASS result=42')), `${variant} must emit GODOTCSX_CHECK_HOT_RELOAD=PASS result=42`);
   }
 
+  const apiTableLine = lines.find(line => line.includes('GODOTCSX_API_TABLE=PASS methods='));
+  assert(apiTableLine, 'Missing GODOTCSX_API_TABLE=PASS methods=<N> marker');
+  const apiTableMatch = apiTableLine.match(/GODOTCSX_API_TABLE=PASS methods=(\d+)\b/);
+  assert(apiTableMatch, `Malformed GODOTCSX_API_TABLE marker: ${apiTableLine}`);
+  const observedApiMethods = Number(apiTableMatch[1]);
+  const { requestedMethods: stage2RequestedMethods } = require('../tools/godot-api-subset.cjs');
+  assert(
+    observedApiMethods === 38 || (observedApiMethods === stage2RequestedMethods.length && observedApiMethods >= 95),
+    `Unexpected GODOTCSX_API_TABLE method count: ${observedApiMethods} (expected 38 or ${stage2RequestedMethods.length})`
+  );
+
   const supplementalRequired = [
-    'GODOTCSX_API_TABLE=PASS methods=38 ',
     'GODOTCSX_CHECK_EXPORT_PROPERTY=PASS',
     'GODOTCSX_CHECK_SCRIPT_REVERT=PASS',
     'GODOTCSX_CHECK_SCRIPT_CALL=PASS',

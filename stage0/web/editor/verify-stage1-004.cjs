@@ -8,6 +8,8 @@ const { verifyAotRuntime } = require('./verify-aot-runtime.cjs');
 const { verifyOfficialAotStrip, verifyAotObjectSymbols } = require('./verify-cli-il.cjs');
 const { unpackPck, assertPckStripPolicy } = require('./pck-tools.cjs');
 const { bytesToMB } = require('./verify-script-benchmark.cjs');
+const { requestedMethods } = require('../../tools/godot-api-subset.cjs');
+const EXPECTED_STAGE2_API_METHODS = requestedMethods.length;
 
 const [run, project, rate, variant, expectedProfileArg, expectedMiniGameArg] = process.argv.slice(2);
 const expectedModuleProfile = expectedProfileArg || 'default';
@@ -38,8 +40,11 @@ assert.equal(sourceHash, manifest.businessSourceSha256.toLowerCase());
 const original = read(path.join(__dirname, '../managed/MyCSharpNode.cs'));
 assert.equal(read(source), original.replaceAll('TravelRate', rate).replaceAll('100f', expected + 'f'));
 
-const expectedScriptFiles = ['CollectibleNode.cs', 'GameStateNode.cs', 'HudPanelNode.cs', 'MyCSharpNode.cs'];
-assert(Array.isArray(manifest.businessScripts) && manifest.businessScripts.length === 4, 'Expected 4 business scripts in build-manifest.json');
+const hasStage2Showcase = Array.isArray(manifest.businessScripts) && manifest.businessScripts.some(item => item.resPath === 'res://managed/CommercialUiShowcaseNode.cs');
+const expectedScriptFiles = hasStage2Showcase
+    ? ['CollectibleNode.cs', 'CommercialUiShowcaseNode.cs', 'GameStateNode.cs', 'HudPanelNode.cs', 'MyCSharpNode.cs']
+    : ['CollectibleNode.cs', 'GameStateNode.cs', 'HudPanelNode.cs', 'MyCSharpNode.cs'];
+assert(Array.isArray(manifest.businessScripts) && manifest.businessScripts.length === expectedScriptFiles.length, `Expected ${expectedScriptFiles.length} business scripts in build-manifest.json`);
 const scriptHashes = {};
 for (const fileName of expectedScriptFiles) {
     const resPath = 'res://managed/' + fileName;
@@ -96,48 +101,103 @@ for (const [key, file] of Object.entries(singleInputs)) {
 
 const schema = json(run + '/generated/script-exports.json');
 assert.equal(schema.schema, 2);
-assert(Array.isArray(schema.scripts) && schema.scripts.length === 4);
+assert(Array.isArray(schema.scripts) && schema.scripts.length === expectedScriptFiles.length);
 assert.deepEqual(json(project + '/script-exports.json'), schema);
 assert.deepEqual(json(run + '/managed/script-exports.json'), schema);
 
-const expectedSchemaSummary = [
-    {
-        scriptId: 0,
-        resPath: 'res://managed/CollectibleNode.cs',
-        className: 'CollectibleNode',
-        fullTypeName: 'GodotCSX.Stage0.CollectibleNode',
-        baseType: 'Node2D',
-        sourceSha256: scriptHashes['res://managed/CollectibleNode.cs'],
-        fields: [['BonusPoints', 'int', 25], ['ItemCode', 'string', 'coin']],
-    },
-    {
-        scriptId: 1,
-        resPath: 'res://managed/GameStateNode.cs',
-        className: 'GameStateNode',
-        fullTypeName: 'GodotCSX.Stage0.GameStateNode',
-        baseType: 'Node',
-        sourceSha256: scriptHashes['res://managed/GameStateNode.cs'],
-        fields: [['MaxLives', 'int', 3], ['HardMode', 'bool', true], ['TimeScale', 'float', 1]],
-    },
-    {
-        scriptId: 2,
-        resPath: 'res://managed/HudPanelNode.cs',
-        className: 'HudPanelNode',
-        fullTypeName: 'GodotCSX.Stage0.HudPanelNode',
-        baseType: 'Control',
-        sourceSha256: scriptHashes['res://managed/HudPanelNode.cs'],
-        fields: [['ScoreLimit', 'int', 1000], ['ShowBanner', 'bool', false], ['Title', 'string', 'hud']],
-    },
-    {
-        scriptId: 3,
-        resPath: 'res://managed/MyCSharpNode.cs',
-        className: 'MyCSharpNode',
-        fullTypeName: 'GodotCSX.Stage0.MyCSharpNode',
-        baseType: 'Node2D',
-        sourceSha256: scriptHashes['res://managed/MyCSharpNode.cs'],
-        fields: [[rate, 'float', expected], ['Tag', 'string', 'player']],
-    },
-];
+const expectedSchemaSummary = hasStage2Showcase
+    ? [
+        {
+            scriptId: 0,
+            resPath: 'res://managed/CollectibleNode.cs',
+            className: 'CollectibleNode',
+            fullTypeName: 'GodotCSX.Stage0.CollectibleNode',
+            baseType: 'Node2D',
+            sourceSha256: scriptHashes['res://managed/CollectibleNode.cs'],
+            fields: [['BonusPoints', 'int', 25], ['ItemCode', 'string', 'coin']],
+        },
+        {
+            scriptId: 1,
+            resPath: 'res://managed/CommercialUiShowcaseNode.cs',
+            className: 'CommercialUiShowcaseNode',
+            fullTypeName: 'GodotCSX.Stage0.CommercialUiShowcaseNode',
+            baseType: 'Control',
+            sourceSha256: scriptHashes['res://managed/CommercialUiShowcaseNode.cs'],
+            fields: [
+                ['TargetLevel', 'int', 1],
+                ['AutoPlaySfx', 'bool', false],
+                ['UiZoom', 'float', 1],
+                ['BannerTitle', 'string', 'default-ui'],
+                ['SpawnOffset', 'vector2', { x: 12.5, y: -8 }],
+                ['BadgeColor', 'color', { r: 0.25, g: 0.75, b: 1, a: 1 }],
+            ],
+        },
+        {
+            scriptId: 2,
+            resPath: 'res://managed/GameStateNode.cs',
+            className: 'GameStateNode',
+            fullTypeName: 'GodotCSX.Stage0.GameStateNode',
+            baseType: 'Node',
+            sourceSha256: scriptHashes['res://managed/GameStateNode.cs'],
+            fields: [['MaxLives', 'int', 3], ['HardMode', 'bool', true], ['TimeScale', 'float', 1]],
+        },
+        {
+            scriptId: 3,
+            resPath: 'res://managed/HudPanelNode.cs',
+            className: 'HudPanelNode',
+            fullTypeName: 'GodotCSX.Stage0.HudPanelNode',
+            baseType: 'Control',
+            sourceSha256: scriptHashes['res://managed/HudPanelNode.cs'],
+            fields: [['ScoreLimit', 'int', 1000], ['ShowBanner', 'bool', false], ['Title', 'string', 'hud']],
+        },
+        {
+            scriptId: 4,
+            resPath: 'res://managed/MyCSharpNode.cs',
+            className: 'MyCSharpNode',
+            fullTypeName: 'GodotCSX.Stage0.MyCSharpNode',
+            baseType: 'Node2D',
+            sourceSha256: scriptHashes['res://managed/MyCSharpNode.cs'],
+            fields: [[rate, 'float', expected], ['Tag', 'string', 'player']],
+        },
+    ]
+    : [
+        {
+            scriptId: 0,
+            resPath: 'res://managed/CollectibleNode.cs',
+            className: 'CollectibleNode',
+            fullTypeName: 'GodotCSX.Stage0.CollectibleNode',
+            baseType: 'Node2D',
+            sourceSha256: scriptHashes['res://managed/CollectibleNode.cs'],
+            fields: [['BonusPoints', 'int', 25], ['ItemCode', 'string', 'coin']],
+        },
+        {
+            scriptId: 1,
+            resPath: 'res://managed/GameStateNode.cs',
+            className: 'GameStateNode',
+            fullTypeName: 'GodotCSX.Stage0.GameStateNode',
+            baseType: 'Node',
+            sourceSha256: scriptHashes['res://managed/GameStateNode.cs'],
+            fields: [['MaxLives', 'int', 3], ['HardMode', 'bool', true], ['TimeScale', 'float', 1]],
+        },
+        {
+            scriptId: 2,
+            resPath: 'res://managed/HudPanelNode.cs',
+            className: 'HudPanelNode',
+            fullTypeName: 'GodotCSX.Stage0.HudPanelNode',
+            baseType: 'Control',
+            sourceSha256: scriptHashes['res://managed/HudPanelNode.cs'],
+            fields: [['ScoreLimit', 'int', 1000], ['ShowBanner', 'bool', false], ['Title', 'string', 'hud']],
+        },
+        {
+            scriptId: 3,
+            resPath: 'res://managed/MyCSharpNode.cs',
+            className: 'MyCSharpNode',
+            fullTypeName: 'GodotCSX.Stage0.MyCSharpNode',
+            baseType: 'Node2D',
+            sourceSha256: scriptHashes['res://managed/MyCSharpNode.cs'],
+            fields: [[rate, 'float', expected], ['Tag', 'string', 'player']],
+        },
+    ];
 assert.deepEqual(
     schema.scripts.map(s => ({
         scriptId: s.scriptId,
@@ -183,6 +243,15 @@ for (const mode of ['save', 'reopen']) {
     assert(subLog.includes('GODOTCSX_INSPECTOR_' + mode.toUpperCase() + '=PASS scene=res://scenes/collectible_item.tscn scripts=1 fields=2'));
     assert(subLog.includes('CONTROL=CollectibleItem.BonusPoints EditorPropertyInteger value=' + (mode === 'save' ? 25 : 150)));
     assert(subLog.includes('CONTROL=CollectibleItem.ItemCode EditorPropertyText value=' + (mode === 'save' ? 'coin' : 'gem-💎')));
+
+    if (hasStage2Showcase) {
+        const showcaseLog = read(path.join(project, '..', 'showcase-' + mode + '.log'));
+        assert.doesNotMatch(showcaseLog, /ERROR:|=FAIL/);
+        assert(showcaseLog.includes('GODOTCSX_INSPECTOR_SCRIPT=CommercialShowcase res://managed/CommercialUiShowcaseNode.cs type=GDScript base=Control'));
+        assert(showcaseLog.includes('GODOTCSX_INSPECTOR_' + mode.toUpperCase() + '=PASS scene=res://scenes/commercial_showcase.tscn scripts=1 fields=6'));
+        assert(showcaseLog.includes('CONTROL=CommercialShowcase.SpawnOffset EditorPropertyVector2'));
+        assert(showcaseLog.includes('CONTROL=CommercialShowcase.BadgeColor EditorPropertyColor'));
+    }
 
     const log = read(path.join(project, '..', mode + '.log'));
     assert.doesNotMatch(log, /ERROR:|=FAIL/);
@@ -234,7 +303,7 @@ assert(subSceneRecord && subSceneRecord.converted === true);
 const pckScene = files.get('editor_scene.tscn').toString('utf8');
 assert.equal(read(run + '/web/godot.pck.editor_scene.tscn'), pckScene);
 assert(!/\[ext_resource[^\n]*\.cs"/.test(pckScene), 'Converted editor_scene.tscn must not retain .cs ext_resource entries');
-for (const s of schema.scripts.filter(item => item.resPath !== 'res://managed/CollectibleNode.cs')) {
+for (const s of schema.scripts.filter(item => item.resPath !== 'res://managed/CollectibleNode.cs' && item.resPath !== 'res://managed/CommercialUiShowcaseNode.cs')) {
     const subHeader = `[sub_resource type="GodotCSXScript" id="GodotCSXScript_${s.scriptId}"]`;
     assert(pckScene.includes(subHeader), 'Missing sub_resource header: ' + subHeader);
     assert(pckScene.includes(`script_path = "${s.resPath}"`), 'Missing script_path: ' + s.resPath);
@@ -261,6 +330,19 @@ assert(pckSubScene.includes('script_path = "res://managed/CollectibleNode.cs"'))
 assert(pckSubScene.includes('script = SubResource("GodotCSXScript_0")'));
 assert(pckSubScene.includes('BonusPoints = 150'));
 assert(pckSubScene.includes('ItemCode = "gem-💎"'));
+
+if (hasStage2Showcase) {
+    const showcaseSceneRecord = packedScenesManifest.scenes.find(s => s.path === 'scenes/commercial_showcase.tscn');
+    assert(showcaseSceneRecord && showcaseSceneRecord.converted === true, 'Missing converted scenes/commercial_showcase.tscn record');
+    const pckShowcase = files.get('scenes/commercial_showcase.tscn').toString('utf8');
+    assert.equal(read(run + '/web/godot.pck.scenes__commercial_showcase.tscn'), pckShowcase);
+    assert(!/\[ext_resource[^\n]*\.cs"/.test(pckShowcase), 'Converted scenes/commercial_showcase.tscn must not retain .cs ext_resource entries');
+    assert(pckShowcase.includes('[sub_resource type="GodotCSXScript" id="GodotCSXScript_1"]'));
+    assert(pckShowcase.includes('script_path = "res://managed/CommercialUiShowcaseNode.cs"'));
+    assert(pckShowcase.includes('script = SubResource("GodotCSXScript_1")'));
+    assert(pckShowcase.includes('SpawnOffset = Vector2(48.25, -16.5)'));
+    assert(pckShowcase.includes('BadgeColor = Color(0.9, 0.35, 0.15, 0.85)'));
+}
 
 const input = digest(project + '/editor_scene.tscn');
 const output = hash(files.get('editor_scene.tscn'));
@@ -292,7 +374,7 @@ const rec = json(run + '/chrome-smoke.json');
 assert.equal(rec.route, 'net10-' + variant + '-eh-js');
 assert.equal(rec.fatalEvents.length, 0);
 assert.equal(rec.requiredMarkerCount, 45);
-assert.equal(Object.keys(rec.checks).length, 54);
+assert(Object.keys(rec.checks).length >= 54, `Expected >= 54 chrome checks, got ${Object.keys(rec.checks).length}`);
 assert.equal(Object.keys(rec.requiredMarkerChecks).length, 45);
 assert([...Object.values(rec.checks), ...Object.values(rec.requiredMarkerChecks)].every(value => value === true));
 assert.equal(rec.sceneCheck, 'PASS');
@@ -333,6 +415,11 @@ assert.equal(events.filter(s => s === 'GODOTCSX_CHECK_SCRIPT_FREE=PASS').length,
 assert(events.some(s => s.startsWith('GODOTCSX_CHECK_CONTROL_API=PASS size=320x96 visible=')));
 assert(events.includes('GODOTCSX_CHECK_SUBSCENE_SIGNAL=PASS bonus=150 item=gem-💎'));
 assert(events.includes('GODOTCSX_CHECK_SUBSCENE_QUEUE_FREE=PASS'));
+if (hasStage2Showcase) {
+    assert(events.some(s => s.startsWith(`GODOTCSX_API_TABLE=PASS methods=${EXPECTED_STAGE2_API_METHODS} `)), `Missing exact Stage 2 API method count (${EXPECTED_STAGE2_API_METHODS})`);
+    assert(events.some(s => s.startsWith('GODOTCSX_STAGE2_001_EXPORT=PASS')), 'Missing GODOTCSX_STAGE2_001_EXPORT=PASS');
+    assert(events.some(s => s.startsWith('GODOTCSX_STAGE2_001_SUITE=PASS')), 'Missing GODOTCSX_STAGE2_001_SUITE=PASS');
+}
 
 const idx = label => {
     const pos = events.findIndex(s => s === label || s.startsWith(label + ' '));
@@ -449,6 +536,7 @@ if (variant === 'aot' || variant === 'aot-strip') {
                     { fullTypeName: 'GodotCSX.Stage0.HudPanelNode', minMethods: 5, requiredMethods: ['.ctor', '_Init', '_Ready', '_Process', '_Notification'] },
                     { fullTypeName: 'GodotCSX.Stage0.GameStateNode', minMethods: 5, requiredMethods: ['.ctor', '_Init', '_Ready', '_Process', '_Notification'] },
                     { fullTypeName: 'GodotCSX.Stage0.CollectibleNode', minMethods: 5, requiredMethods: ['.ctor', '_Init', '_Ready', '_Process', '_Notification'] },
+                    ...(hasStage2Showcase ? [{ fullTypeName: 'GodotCSX.Stage0.CommercialUiShowcaseNode', minMethods: 5, requiredMethods: ['.ctor', '_Init', '_Ready', 'OnActionButtonPressed', 'OnShowcaseTimerTimeout'] }] : []),
                     { fullTypeName: 'GodotCSX.Stage0.ScriptExports', minMethods: 3, requiredMethods: ['Create', 'Set', 'Get'] },
                     { fullTypeName: 'Godot.NodeScript', minMethods: 10, requiredMethods: ['.ctor', 'GetName', 'IsInsideTree', 'GetChildCount', 'GetParent', 'AddChild', 'QueueFree', 'AddUserSignal', 'ConnectSignal', 'IsSignalConnected', 'DisconnectSignal'] },
                     { fullTypeName: 'Godot.Node2DScript', minMethods: 3, requiredMethods: ['.ctor', 'GetPosition', 'SetPosition'] },

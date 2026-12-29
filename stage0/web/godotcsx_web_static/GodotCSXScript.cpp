@@ -7,6 +7,7 @@
 #include "core/os/memory.h"
 
 #include <climits>
+#include <cmath>
 #include <cstddef>
 
 GodotCSXScript::ManagedCreate GodotCSXScript::managed_create = nullptr;
@@ -178,7 +179,7 @@ GDExtensionBool script_set(void *p_data, GDExtensionConstStringNamePtr p_name, G
         if (field.type == Variant::BOOL) {
             if (value.get_type() != Variant::BOOL) return false;
             uint8_t ok = GodotCSXScript::managed_set(data->managed, local_index, GODOTCSX_VALUE_BOOL,
-                    bool(value) ? 1 : 0, 0.0, nullptr, 0);
+                    bool(value) ? 1 : 0, 0.0, nullptr, nullptr, 0);
             if (ok) GodotCSXScript::set_call_count++;
             else GodotCSXScript::set_error_count++;
             return ok;
@@ -188,15 +189,17 @@ GDExtensionBool script_set(void *p_data, GDExtensionConstStringNamePtr p_name, G
             const int64_t raw = value;
             if (raw < INT32_MIN || raw > INT32_MAX) return false;
             uint8_t ok = GodotCSXScript::managed_set(data->managed, local_index, GODOTCSX_VALUE_INT,
-                    raw, 0.0, nullptr, 0);
+                    raw, 0.0, nullptr, nullptr, 0);
             if (ok) GodotCSXScript::set_call_count++;
             else GodotCSXScript::set_error_count++;
             return ok;
         }
         if (field.type == Variant::FLOAT) {
             if (value.get_type() != Variant::FLOAT && value.get_type() != Variant::INT) return false;
+            const double raw = double(value);
+            if (!std::isfinite(raw)) return false;
             uint8_t ok = GodotCSXScript::managed_set(data->managed, local_index, GODOTCSX_VALUE_FLOAT,
-                    0, double(value), nullptr, 0);
+                    0, raw, nullptr, nullptr, 0);
             if (ok) GodotCSXScript::set_call_count++;
             else GodotCSXScript::set_error_count++;
             return ok;
@@ -205,7 +208,29 @@ GDExtensionBool script_set(void *p_data, GDExtensionConstStringNamePtr p_name, G
             if (value.get_type() != Variant::STRING) return false;
             CharString text = String(value).utf8();
             uint8_t ok = GodotCSXScript::managed_set(data->managed, local_index, GODOTCSX_VALUE_STRING,
-                    0, 0.0, text.get_data(), text.length());
+                    0, 0.0, nullptr, text.get_data(), text.length());
+            if (ok) GodotCSXScript::set_call_count++;
+            else GodotCSXScript::set_error_count++;
+            return ok;
+        }
+        if (field.type == Variant::VECTOR2) {
+            if (value.get_type() != Variant::VECTOR2) return false;
+            const Vector2 v = value;
+            if (!std::isfinite(v.x) || !std::isfinite(v.y)) return false;
+            const float vec4[4] = { v.x, v.y, 0.0f, 0.0f };
+            uint8_t ok = GodotCSXScript::managed_set(data->managed, local_index, GODOTCSX_VALUE_VECTOR2,
+                    0, 0.0, vec4, nullptr, 0);
+            if (ok) GodotCSXScript::set_call_count++;
+            else GodotCSXScript::set_error_count++;
+            return ok;
+        }
+        if (field.type == Variant::COLOR) {
+            if (value.get_type() != Variant::COLOR) return false;
+            const Color c = value;
+            if (!std::isfinite(c.r) || !std::isfinite(c.g) || !std::isfinite(c.b) || !std::isfinite(c.a)) return false;
+            const float vec4[4] = { c.r, c.g, c.b, c.a };
+            uint8_t ok = GodotCSXScript::managed_set(data->managed, local_index, GODOTCSX_VALUE_COLOR,
+                    0, 0.0, vec4, nullptr, 0);
             if (ok) GodotCSXScript::set_call_count++;
             else GodotCSXScript::set_error_count++;
             return ok;
@@ -227,8 +252,9 @@ GDExtensionBool script_get(void *p_data, GDExtensionConstStringNamePtr p_name, G
         int32_t value_kind = 0;
         int64_t int_value = 0;
         double float_value = 0.0;
+        float vec4[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
         int32_t length = GodotCSXScript::managed_get(data->managed, local_index,
-                &value_kind, &int_value, &float_value, nullptr, 0);
+                &value_kind, &int_value, &float_value, vec4, nullptr, 0);
         if (length < 0) return false;
 
         if (field.type == Variant::BOOL) {
@@ -249,13 +275,25 @@ GDExtensionBool script_get(void *p_data, GDExtensionConstStringNamePtr p_name, G
             GodotCSXScript::get_call_count++;
             return true;
         }
+        if (field.type == Variant::VECTOR2) {
+            if (value_kind != GODOTCSX_VALUE_VECTOR2) return false;
+            *static_cast<Variant *>(r_value) = Vector2(vec4[0], vec4[1]);
+            GodotCSXScript::get_call_count++;
+            return true;
+        }
+        if (field.type == Variant::COLOR) {
+            if (value_kind != GODOTCSX_VALUE_COLOR) return false;
+            *static_cast<Variant *>(r_value) = Color(vec4[0], vec4[1], vec4[2], vec4[3]);
+            GodotCSXScript::get_call_count++;
+            return true;
+        }
         if (field.type == Variant::STRING) {
             if (value_kind != GODOTCSX_VALUE_STRING) return false;
             PackedByteArray bytes;
             bytes.resize(length + 1);
             int32_t second_kind = 0;
             int32_t written = GodotCSXScript::managed_get(data->managed, local_index,
-                    &second_kind, &int_value, &float_value, reinterpret_cast<char *>(bytes.ptrw()), length);
+                    &second_kind, &int_value, &float_value, vec4, reinterpret_cast<char *>(bytes.ptrw()), length);
             if (written != length || second_kind != GODOTCSX_VALUE_STRING) return false;
             bytes.set(length, 0);
             *static_cast<Variant *>(r_value) = String::utf8(reinterpret_cast<const char *>(bytes.ptr()), length);

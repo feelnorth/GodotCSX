@@ -41,6 +41,11 @@ struct GodotCSXNativeApi {
     uint32_t runtime_variant = 0;
     uint32_t callable_custom_info_size = 0;
     uint32_t callable_custom_call_offset = 0;
+    int32_t (*string_to_utf8)(GDExtensionConstStringPtr, char *, int32_t) = nullptr;
+    void (*node_path_new_with_utf8)(GDExtensionUninitializedTypePtr, const char *, int32_t) = nullptr;
+    GDExtensionPtrDestructor node_path_destroy = nullptr;
+    uint32_t node_path_size = sizeof(NodePath);
+    uint8_t (*is_instance_of_class)(GDExtensionConstObjectPtr, const char *, int32_t) = nullptr;
 };
 
 class MonoWasmHost;
@@ -223,6 +228,7 @@ class MonoWasmHost : public Node {
     using FaultControlCallback = int32_t (*)(int32_t);
     using SoakControlCallback = int32_t (*)(int32_t, int32_t, int32_t);
     using SoakSnapshotCallback = void (*)(int64_t *, int32_t);
+    using PointerInputCallback = void (*)(int32_t, int32_t, double, double);
 
     InitializeCallback managed_initialize = nullptr;
     CreatePlayerCallback managed_create_player = nullptr;
@@ -237,6 +243,7 @@ class MonoWasmHost : public Node {
     SoakControlCallback managed_soak_control = nullptr;
     SoakSnapshotCallback managed_soak_snapshot = nullptr;
     SoakSnapshotCallback managed_soak_async_snapshot = nullptr;
+    PointerInputCallback managed_on_pointer = nullptr;
 
     Dictionary build_soak_snapshot_dict();
     Dictionary build_soak_async_dict();

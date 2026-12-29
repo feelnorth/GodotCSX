@@ -2,8 +2,9 @@
 
 const fs = require('node:fs');
 
-// Existing method IDs are ABI slots and must remain stable when extending the subset.
+// Existing method IDs (0..37) are ABI slots and must remain strictly stable when extending the subset.
 const requestedMethods = [
+  // === Stage 1 Frozen ABI Slots (0..37) ===
   ['Node', 'get_child_count'],
   ['Node2D', 'get_position'],
   ['Node2D', 'set_position'],
@@ -42,6 +43,122 @@ const requestedMethods = [
   ['Control', 'set_size'],
   ['CanvasItem', 'is_visible_in_tree'],
   ['CanvasItem', 'set_visible'],
+
+  // === Stage 2-001 Commercial 2D Gameplay, UI, Timer, Audio & Texture Extensions (38+) ===
+  // Scene tree & hierarchy
+  ['Node', 'get_child'],
+  ['Node', 'get_node_or_null'],
+  ['Node', 'has_node'],
+  ['Node', 'set_process'],
+  ['Node', 'is_processing'],
+  ['Node', 'is_queued_for_deletion'],
+  ['CanvasItem', 'is_visible'],
+  ['CanvasItem', 'set_modulate'],
+  ['CanvasItem', 'get_modulate'],
+  ['CanvasItem', 'set_self_modulate'],
+  ['CanvasItem', 'get_self_modulate'],
+  ['CanvasItem', 'set_z_index'],
+  ['CanvasItem', 'get_z_index'],
+  ['CanvasLayer', 'set_layer'],
+  ['CanvasLayer', 'get_layer'],
+  ['CanvasLayer', 'set_visible'],
+  ['CanvasLayer', 'is_visible'],
+  ['CanvasLayer', 'set_offset'],
+  ['CanvasLayer', 'get_offset'],
+
+  // 2D visual & camera
+  ['Sprite2D', 'set_texture'],
+  ['Sprite2D', 'get_texture'],
+  ['Sprite2D', 'set_centered'],
+  ['Sprite2D', 'is_centered'],
+  ['Sprite2D', 'set_offset'],
+  ['Sprite2D', 'get_offset'],
+  ['Sprite2D', 'set_flip_h'],
+  ['Sprite2D', 'is_flipped_h'],
+  ['Sprite2D', 'set_flip_v'],
+  ['Sprite2D', 'is_flipped_v'],
+  ['Sprite2D', 'set_region_enabled'],
+  ['Sprite2D', 'is_region_enabled'],
+  ['Sprite2D', 'set_region_rect'],
+  ['Sprite2D', 'get_region_rect'],
+  ['AnimatedSprite2D', 'play'],
+  ['AnimatedSprite2D', 'stop'],
+  ['AnimatedSprite2D', 'is_playing'],
+  ['AnimatedSprite2D', 'set_frame'],
+  ['AnimatedSprite2D', 'get_frame'],
+  ['AnimatedSprite2D', 'set_speed_scale'],
+  ['AnimatedSprite2D', 'get_speed_scale'],
+  ['Camera2D', 'set_enabled'],
+  ['Camera2D', 'is_enabled'],
+  ['Camera2D', 'set_zoom'],
+  ['Camera2D', 'get_zoom'],
+  ['Camera2D', 'set_offset'],
+  ['Camera2D', 'get_offset'],
+  ['Camera2D', 'make_current'],
+  ['ColorRect', 'set_color'],
+  ['ColorRect', 'get_color'],
+
+  // Commercial 2D UI controls
+  ['Control', 'set_position'],
+  ['Control', 'get_position'],
+  ['Control', 'set_global_position'],
+  ['Control', 'get_global_position'],
+  ['Control', 'get_global_rect'],
+  ['Control', 'set_custom_minimum_size'],
+  ['Control', 'get_custom_minimum_size'],
+  ['Control', 'set_scale'],
+  ['Control', 'get_scale'],
+  ['Label', 'set_text'],
+  ['Label', 'get_text'],
+  ['BaseButton', 'set_disabled'],
+  ['BaseButton', 'is_disabled'],
+  ['BaseButton', 'set_pressed'],
+  ['BaseButton', 'is_pressed'],
+  ['Button', 'set_text'],
+  ['Button', 'get_text'],
+  ['TextureButton', 'set_texture_normal'],
+  ['TextureButton', 'get_texture_normal'],
+  ['TextureRect', 'set_texture'],
+  ['TextureRect', 'get_texture'],
+  ['TextureRect', 'set_flip_h'],
+  ['TextureRect', 'is_flipped_h'],
+  ['TextureRect', 'set_flip_v'],
+  ['TextureRect', 'is_flipped_v'],
+  ['Range', 'set_value'],
+  ['Range', 'get_value'],
+  ['Range', 'set_min'],
+  ['Range', 'get_min'],
+  ['Range', 'set_max'],
+  ['Range', 'get_max'],
+  ['Range', 'set_step'],
+  ['Range', 'get_step'],
+
+  // Timer, Audio, Runtime Texture & ClassDB helpers
+  ['Timer', 'set_wait_time'],
+  ['Timer', 'get_wait_time'],
+  ['Timer', 'set_one_shot'],
+  ['Timer', 'is_one_shot'],
+  ['Timer', 'start'],
+  ['Timer', 'stop'],
+  ['Timer', 'is_stopped'],
+  ['Timer', 'get_time_left'],
+  ['AudioStreamPlayer', 'set_stream'],
+  ['AudioStreamPlayer', 'get_stream'],
+  ['AudioStreamPlayer', 'set_volume_db'],
+  ['AudioStreamPlayer', 'get_volume_db'],
+  ['AudioStreamPlayer', 'set_pitch_scale'],
+  ['AudioStreamPlayer', 'get_pitch_scale'],
+  ['AudioStreamPlayer', 'play'],
+  ['AudioStreamPlayer', 'stop'],
+  ['AudioStreamPlayer', 'is_playing'],
+  ['Image', 'create_empty'],
+  ['Image', 'fill'],
+  ['Image', 'get_width'],
+  ['Image', 'get_height'],
+  ['ImageTexture', 'create_from_image'],
+  ['ImageTexture', 'set_image'],
+  ['ImageTexture', 'update'],
+  ['ClassDB', 'is_parent_class'],
 ];
 
 function readOption(name) {
@@ -66,8 +183,8 @@ function loadApiSubset(apiPath) {
         if (!Number.isInteger(method.hash) || method.hash < 0 || method.hash > 0xffffffff) {
           throw new Error(`Godot API has no valid hash for ${className}.${methodName}`);
         }
-        if (method.is_static || method.is_virtual) {
-          throw new Error(`Unsupported binding kind for ${className}.${methodName}`);
+        if (method.is_virtual) {
+          throw new Error(`Unsupported virtual binding kind for ${className}.${methodName}`);
         }
         return {
           ...method,
@@ -87,4 +204,4 @@ function loadApiSubset(apiPath) {
   return { api, methods };
 }
 
-module.exports = { readOption, loadApiSubset };
+module.exports = { readOption, loadApiSubset, requestedMethods };

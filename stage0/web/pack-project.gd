@@ -29,9 +29,13 @@ func _validate_export_value(kind: String, raw_expr: String) -> bool:
         "int":
             return typeof(value) == TYPE_INT and value >= -2147483648 and value <= 2147483647
         "float":
-            return typeof(value) == TYPE_FLOAT or typeof(value) == TYPE_INT
+            return (typeof(value) == TYPE_FLOAT or typeof(value) == TYPE_INT) and is_finite(float(value))
         "string":
             return typeof(value) == TYPE_STRING
+        "vector2":
+            return typeof(value) == TYPE_VECTOR2 and is_finite(value.x) and is_finite(value.y)
+        "color":
+            return typeof(value) == TYPE_COLOR and is_finite(value.r) and is_finite(value.g) and is_finite(value.b) and is_finite(value.a)
         _:
             return false
 

@@ -1133,7 +1133,7 @@ try {
                 $ohDoc = Get-Content -LiteralPath $ohPath -Raw | ConvertFrom-Json
                 $fi = Get-Item -LiteralPath $consoleHygienePath
                 $refreshSet = @("console-hygiene.json")
-                if ($hygieneRewrittenInFinally -and (Test-Path -LiteralPath $hygieneReportPath -PathType Leaf)) {
+                if ($hygieneRewrittenInFinally -and (Test-Path -LiteralPath $chromeTempHygienePath -PathType Leaf)) {
                     $refreshSet += "chrome-temp-hygiene.json"
                 }
                 $list = [System.Collections.Generic.List[object]]::new()
@@ -1147,12 +1147,12 @@ try {
                     sha256 = Get-FileSha256Hex $consoleHygienePath
                 })
                 if ($refreshSet -contains "chrome-temp-hygiene.json") {
-                    $hfi = Get-Item -LiteralPath $hygieneReportPath
+                    $hfi = Get-Item -LiteralPath $chromeTempHygienePath
                     $list.Add([ordered]@{
                         relativePath = "chrome-temp-hygiene.json"
                         bytes = [long]$hfi.Length
                         mb = [Math]::Round($hfi.Length / 1048576.0, 6)
-                        sha256 = Get-FileSha256Hex $hygieneReportPath
+                        sha256 = Get-FileSha256Hex $chromeTempHygienePath
                     })
                 }
                 $ohDoc.files = @($list | Sort-Object relativePath)

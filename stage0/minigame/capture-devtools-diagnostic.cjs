@@ -96,6 +96,7 @@ function parseArgs(argv) {
     else if (a === '--disable-url-check') opts.disableUrlCheck = true;
     else if (a === '--acceptance-panel-walkthrough') opts.acceptancePanelWalkthrough = true;
     else if (a === '--require-stage1-015') opts.requireStage1015 = true;
+    else if (a === '--require-stage2-001') opts.requireStage2001 = true;
     else if (a === '--scene-soak') opts.sceneSoak = true;
     else if (a === '--soak-rounds') opts.soakRounds = Number(argv[++i]);
     else if (a === '--soak-min-seconds') opts.soakMinSeconds = Number(argv[++i]);
@@ -418,6 +419,10 @@ async function main() {
               && texts.some(t => t.includes('GODOTCSX_HOST_ASYNC_VERIFY='))
               && texts.some(t => t.includes('GODOTCSX_ALLOCATION_CALIBRATION='))
             );
+            const hasStage2001Done = !opts.requireStage2001 || (
+              texts.some(t => t.includes('GODOTCSX_STAGE2_001_EXPORT=PASS'))
+              && texts.some(t => t.includes('GODOTCSX_STAGE2_001_SUITE=PASS'))
+            );
             const hasConsoleExportMarker = Boolean(
               Array.isArray(panelConsoleLines)
               && panelConsoleLines.some(l => l.includes('GODOTCSX_ACCEPTANCE_PANEL_CONSOLE_EXPORT=PASS'))
@@ -443,7 +448,7 @@ async function main() {
               && texts.some(t => t.includes('GODOTCSX_CHECK_SCENE_SOAK=PASS'))
               && (!opts.soakPostTouch || texts.some(t => t.includes('GODOTCSX_SOAK_POST_TOUCH=PASS')))
               && (!opts.soakPostGc || texts.some(t => t.includes('GODOTCSX_SOAK_POST_GC=')));
-            if (soakCoreReady || (!opts.sceneSoak && hasQueueFree && hasFirstFrame && hasTimeline && hasProbeDone && hasAudioProbeDone && hasStage1015Done && hasPanelExportDone)) {
+            if (soakCoreReady || (!opts.sceneSoak && hasQueueFree && hasFirstFrame && hasTimeline && hasProbeDone && hasAudioProbeDone && hasStage1015Done && hasStage2001Done && hasPanelExportDone)) {
               coreMilestonesComplete = true;
               if (!allCoreSeenAt) allCoreSeenAt = Date.now();
               if (opts.acceptancePanelWalkthrough && !vconsoleExport && Array.isArray(panelConsoleLines)) {
@@ -649,6 +654,10 @@ async function main() {
         && Boolean(parsedStartupTimeline)
         && (!opts.interactiveProbe || redactedRecords.some(r => r.text.includes('GODOTCSX_EVENT_INJECTION_PROBE=PASS')))
         && (!opts.audioProbe || redactedRecords.some(r => r.text.includes('GODOTCSX_AUDIO_PROBE=PASS')))
+        && (!opts.requireStage2001 || (
+          redactedRecords.some(r => r.text.includes('GODOTCSX_STAGE2_001_EXPORT=PASS'))
+          && redactedRecords.some(r => r.text.includes('GODOTCSX_STAGE2_001_SUITE=PASS'))
+        ))
         && (!opts.acceptancePanelWalkthrough || Boolean(
           panelStatusObj
           && panelTransferInfo

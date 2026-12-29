@@ -101,7 +101,7 @@ if ($BusinessSource) {
 if ([IO.Path]::GetFileName($BusinessSource) -ne "MyCSharpNode.cs") { throw "Business source must be MyCSharpNode.cs: $BusinessSource" }
 $sourceHash = (Get-FileHash -LiteralPath $BusinessSource -Algorithm SHA256).Hash
 $scriptSourceFiles = if ($usingDefaultProjectFallback) {
-    @("CollectibleNode.cs", "GameStateNode.cs", "HudPanelNode.cs", "MyCSharpNode.cs") | ForEach-Object {
+    @("CollectibleNode.cs", "CommercialUiShowcaseNode.cs", "GameStateNode.cs", "HudPanelNode.cs", "MyCSharpNode.cs") | ForEach-Object {
         if ($_ -eq "MyCSharpNode.cs") { $BusinessSource } else { (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "managed/$_")).Path }
     }
 } else {

@@ -32,6 +32,7 @@ $editorInputs = @(
     Get-Item -LiteralPath "$PSScriptRoot/verify-inspector.ps1","$PSScriptRoot/verify_plugin.gd",
         "$PSScriptRoot/../managed/MyCSharpNode.cs","$PSScriptRoot/../managed/HudPanelNode.cs",
         "$PSScriptRoot/../managed/GameStateNode.cs","$PSScriptRoot/../managed/CollectibleNode.cs",
+        "$PSScriptRoot/../managed/CommercialUiShowcaseNode.cs",
         "$PSScriptRoot/../managed/ScriptInstance.cs",
         "$PSScriptRoot/../project/project.godot",
         "$PSScriptRoot/../project/main.tscn","$PSScriptRoot/../project/main.gd",
@@ -152,6 +153,9 @@ foreach ($case in $matrix) {
             $chromeLog = Join-Path $dir "chrome.log"
             $chromeArgs = @((Join-Path $repo "stage0/web/run-chrome-checks.mjs"), "--route", "net10-$($case.variant)-eh-js", "--url", "http://127.0.0.1:$port/index.html", "--output", (Join-Path $run "chrome-smoke.json"), "--artifact-directory", (Join-Path $run "web"), "--chrome-endpoint", $endpoint, "--timeout-ms", "90000")
             if ($case.variant -eq "aot-strip") { $chromeArgs += "--aot-strip" }
+            if (Test-Path -LiteralPath (Join-Path $project "managed/CommercialUiShowcaseNode.cs") -PathType Leaf) {
+                $chromeArgs += @("--require-stage1-015", "--require-stage2-001")
+            }
             & $node @chromeArgs *> $chromeLog
             if ($LASTEXITCODE -ne 0) { throw "Chrome smoke failed for $($case.name); see $chromeLog" }
         } finally {

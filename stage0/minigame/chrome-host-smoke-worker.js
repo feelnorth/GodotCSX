@@ -134,6 +134,7 @@ onmessage = async ({ data }) => {
   const soakPostGc = data.soakPostGc !== false;
   const soakPostTouch = Boolean(data.soakPostTouch);
   const requireStage1015 = Boolean(data.requireStage1015) && !faultInjection && !sceneSoak;
+  const requireStage2001 = Boolean(data.requireStage2001) && !faultInjection && !sceneSoak;
   const route = String(data.route || (aotStrip ? 'net10-aot-strip-eh-js' : 'net10-aot-eh-js'));
   const timeoutMs = Math.max(5000, Number(data.timeoutMs || (sceneSoak ? 300000 : 60000)));
   const requestedHostProfile = ['auto', 'legacy-009', 'stage1-010', 'stage1-011'].includes(data.hostProfile) ? data.hostProfile : 'auto';
@@ -380,7 +381,7 @@ onmessage = async ({ data }) => {
   ];
 
   const supplementalStage1Markers = [
-    'GODOTCSX_API_TABLE=PASS methods=38 ',
+    'GODOTCSX_API_TABLE=PASS methods=',
     'GODOTCSX_CHECK_EXPORT_PROPERTY=PASS',
     'GODOTCSX_CHECK_SCRIPT_REVERT=PASS',
     'GODOTCSX_CHECK_SCRIPT_CALL=PASS',
@@ -405,6 +406,11 @@ onmessage = async ({ data }) => {
     'GODOTCSX_STAGE1_015_SUITE=PASS',
   ] : [];
 
+  const stage2001WaitMarkers = requireStage2001 ? [
+    'GODOTCSX_STAGE2_001_EXPORT=PASS',
+    'GODOTCSX_STAGE2_001_SUITE=PASS',
+  ] : [];
+
   const allStage1WaitMarkers = faultInjection
     ? [
         'GODOTCSX_SUBPACKAGE_GODOT=PASS',
@@ -419,7 +425,7 @@ onmessage = async ({ data }) => {
         'GODOTCSX_FAULT_INJECTION_RESULT=',
         'GODOTCSX_CHECK_FAULT_INJECTION=PASS',
       ]
-    : [...requiredStage1Markers, ...supplementalStage1Markers, ...stage1015WaitMarkers];
+    : [...requiredStage1Markers, ...supplementalStage1Markers, ...stage1015WaitMarkers, ...stage2001WaitMarkers];
 
   const getMessages = () => report.events.flatMap(event => event.values || []).map(String);
   const hasMarker = marker => (boundedSoakMode && seenSoakMarkers.has(marker)) || getMessages().some(value => value.includes(marker));

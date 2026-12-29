@@ -10,8 +10,8 @@ class GodotCSXScript : public Script {
 
 public:
     using ManagedCreate = void *(*)(int32_t, void *);
-    using ManagedSet = uint8_t (*)(void *, int32_t, int32_t, int64_t, double, const char *, int32_t);
-    using ManagedGet = int32_t (*)(void *, int32_t, int32_t *, int64_t *, double *, char *, int32_t);
+    using ManagedSet = uint8_t (*)(void *, int32_t, int32_t, int64_t, double, const float *, const char *, int32_t);
+    using ManagedGet = int32_t (*)(void *, int32_t, int32_t *, int64_t *, double *, float *, char *, int32_t);
     using ManagedCall = uint8_t (*)(void *, int32_t, double);
     using ManagedNotification = void (*)(void *, int32_t, uint8_t);
     using ManagedFree = void (*)(void *);

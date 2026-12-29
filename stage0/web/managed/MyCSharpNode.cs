@@ -16,6 +16,7 @@ internal sealed class MyCSharpNode : ScriptInstance
     private bool _reportedNotification;
     private bool _processPending;
     private int _collectibleSignalCount;
+    private int _scriptFreesBeforeSubscene;
     private bool _waitingForSubsceneFree;
     private bool _reportedSubsceneFree;
     private bool _startedStage15Suite;
@@ -99,6 +100,7 @@ internal sealed class MyCSharpNode : ScriptInstance
         Node itemNode = itemScene.Instantiate();
         itemScene.Dispose();
 
+        _scriptFreesBeforeSubscene = Stage0Exports.TotalScriptFreeCount;
         AddChild(itemNode);
         if (_collectibleSignalCount != 1 || GetChildCount() != 3)
             throw new InvalidOperationException($"Expected collectible subscene signal and child attach. signals={_collectibleSignalCount}, childCount={GetChildCount()}");
@@ -325,7 +327,7 @@ internal sealed class MyCSharpNode : ScriptInstance
         SetPosition(position);
 
         if (_waitingForSubsceneFree && !_reportedSubsceneFree &&
-            GetChildCount() == 2 && Stage0Exports.ActiveScriptInstanceCount == 3)
+            GetChildCount() == 2 && Stage0Exports.TotalScriptFreeCount > _scriptFreesBeforeSubscene)
         {
             _reportedSubsceneFree = true;
             if (!Stage0Exports.SceneSoakEnabled)

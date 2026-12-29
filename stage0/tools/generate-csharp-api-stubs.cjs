@@ -18,6 +18,8 @@ function parameterName(name) {
   return ['abstract', 'as', 'base', 'bool', 'break', 'byte', 'case', 'catch', 'char', 'checked', 'class', 'const', 'continue', 'decimal', 'default', 'delegate', 'do', 'double', 'else', 'enum', 'event', 'explicit', 'extern', 'false', 'finally', 'fixed', 'float', 'for', 'foreach', 'goto', 'if', 'implicit', 'in', 'int', 'interface', 'internal', 'is', 'lock', 'long', 'namespace', 'new', 'null', 'object', 'operator', 'out', 'override', 'params', 'private', 'protected', 'public', 'readonly', 'ref', 'return', 'sbyte', 'sealed', 'short', 'sizeof', 'stackalloc', 'static', 'string', 'struct', 'switch', 'this', 'throw', 'true', 'try', 'typeof', 'uint', 'ulong', 'unchecked', 'unsafe', 'ushort', 'using', 'virtual', 'void', 'volatile', 'while'].includes(converted) ? `@${converted}` : converted;
 }
 
+const RESOURCE_RETURN_CLASSES = new Set(['Resource', 'Texture2D', 'AudioStream', 'Image', 'ImageTexture']);
+
 function typeInfo(type, meta) {
   switch (type) {
     case 'void': return { managed: 'void', native: 'void' };
@@ -28,18 +30,27 @@ function typeInfo(type, meta) {
     }
     case 'float': return { managed: meta === 'float' ? 'float' : 'double', native: 'double' };
     case 'Vector2': return { managed: 'Vector2', native: 'Vector2' };
+    case 'Vector2i': return { managed: 'Vector2I', native: 'Vector2I' };
+    case 'Rect2': return { managed: 'Rect2', native: 'Rect2' };
+    case 'Color': return { managed: 'Color', native: 'Color' };
     case 'Node': return { managed: 'Node?', native: 'nint' };
     case 'Resource': return { managed: 'Resource?', native: 'nint' };
+    case 'Texture2D': return { managed: 'Resource?', native: 'nint' };
+    case 'AudioStream': return { managed: 'Resource?', native: 'nint' };
+    case 'Image': return { managed: 'Image?', native: 'nint' };
+    case 'ImageTexture': return { managed: 'ImageTexture?', native: 'nint' };
     case 'String': return { managed: 'string', native: 'nint' };
     case 'StringName': return { managed: 'string', native: 'nint' };
+    case 'NodePath': return { managed: 'string', native: 'nint' };
     case 'Variant': return { managed: 'VariantHandle', native: 'nint' };
     case 'Callable': return { managed: 'CallableHandle', native: 'nint' };
     case 'Array': return { managed: 'ArrayHandle?', native: 'nint' };
     case 'enum::Node.InternalMode': return { managed: 'NodeInternalMode', native: 'long' };
     case 'enum::PackedScene.GenEditState': return { managed: 'PackedSceneGenEditState', native: 'long' };
     case 'enum::ResourceLoader.CacheMode': return { managed: 'ResourceLoaderCacheMode', native: 'long' };
+    case 'enum::Image.Format': return { managed: 'ImageFormat', native: 'long' };
     case 'enum::Error': return { managed: 'Error', native: 'long' };
-    default: throw new Error(`Unsupported Stage 1 API type ${type}`);
+    default: throw new Error(`Unsupported Godot API type ${type}`);
   }
 }
 
@@ -63,9 +74,13 @@ function managedParameter(argument) {
     else if (value === 'null' && argument.type === 'Variant') defaultValue = ' = null';
     else if (argument.type.startsWith('enum::') && /^-?\d+$/.test(value)) defaultValue = ` = (${managed})${value}`;
     else if (argument.type === 'String' && value.startsWith('"') && value.endsWith('"')) defaultValue = ` = ${value}`;
+    else if (argument.type === 'StringName' && value.startsWith('&"') && value.endsWith('"')) defaultValue = ` = ${value.slice(1)}`;
+    else if (argument.type === 'StringName' && value.startsWith('"') && value.endsWith('"')) defaultValue = ` = ${value}`;
     else if (argument.type === 'bool' && ['true', 'false'].includes(value)) defaultValue = ` = ${value}`;
     else if (argument.type === 'int' && /^-?\d+$/.test(value)) defaultValue = ` = ${value}`;
-    else throw new Error(`Unsupported default value for ${argument.name}: ${value}`);
+    else if (argument.type === 'float' && /^-?\d+(?:\.\d+)?$/.test(value)) {
+      defaultValue = managed === 'float' ? ` = ${value}f` : ` = ${value}`;
+    } else throw new Error(`Unsupported default value for ${argument.name}: ${value}`);
   }
   return `${managed} ${parameterName(argument.name)}${defaultValue}`;
 }
@@ -73,7 +88,7 @@ function managedParameter(argument) {
 function parameters(method, includeInstance = true) {
   const result = (method.arguments ?? []).map(managedParameter);
   if (method.is_vararg) result.push('ReadOnlySpan<VariantHandle> arguments = default');
-  if (includeInstance) result.unshift('nint instance');
+  if (includeInstance && !method.is_static) result.unshift('nint instance');
   return result.join(', ');
 }
 
@@ -89,6 +104,9 @@ function argumentStorage(method) {
     if (argument.type === 'StringName') {
       lines.push(`            using GodotNative.StringNameScope ${local} = new(${name});`);
       lines.push(`            nativeArguments[${index}] = ${local}.Pointer;`);
+    } else if (argument.type === 'NodePath') {
+      lines.push(`            using GodotNative.NodePathScope ${local} = new(${name});`);
+      lines.push(`            nativeArguments[${index}] = ${local}.Pointer;`);
     } else if (argument.type === 'Variant') {
       lines.push(`            using GodotNative.VariantScope ${local} = new(${name});`);
       lines.push(`            nativeArguments[${index}] = ${local}.Pointer;`);
@@ -100,17 +118,22 @@ function argumentStorage(method) {
     } else if (argument.type === 'Array') {
       lines.push(`            using GodotNative.ArrayScope ${local} = new(${name});`);
       lines.push(`            nativeArguments[${index}] = ${local}.Pointer;`);
-
     } else {
       let value = name;
       if (argument.type === 'bool') value = `${name} ? (byte)1 : (byte)0`;
-      if (argument.type === 'Node') value = `${name} == null ? 0 : ${name}.Handle.Instance`;
+      if (argument.type === 'Node' || RESOURCE_RETURN_CLASSES.has(argument.type)) value = `${name} == null ? 0 : ${name}.Handle.Instance`;
       if (argument.type.startsWith('enum::')) value = `(long)${name}`;
       lines.push(`            ${typeInfo(argument.type, argument.meta).native} ${local} = ${value};`);
       lines.push(`            nativeArguments[${index}] = (nint)(&${local});`);
     }
   }
   return lines;
+}
+
+function resourceWrapperExpr(returnType) {
+  if (returnType === 'Image') return 'new Image(reference)';
+  if (returnType === 'ImageTexture') return 'new ImageTexture(reference)';
+  return 'new Resource(reference)';
 }
 
 function methodAdapter(method) {
@@ -125,15 +148,18 @@ function methodAdapter(method) {
         }`;
   }
   const returnType = method.return_value?.type ?? 'void';
+  const invokeCall = method.is_static
+    ? (retExpr) => `InvokeStaticPtrcall(GodotApiMethod.${name}, nativeArguments, ${retExpr})`
+    : (retExpr) => `InvokePtrcall(GodotApiMethod.${name}, instance, nativeArguments, ${retExpr})`;
   const lines = [signature, '        {'];
   lines.push(`            nint* nativeArguments = stackalloc nint[${Math.max(1, (method.arguments ?? []).length)}];`);
   lines.push(...argumentStorage(method));
-  if (returnType === 'Resource') {
+  if (RESOURCE_RETURN_CLASSES.has(returnType)) {
     lines.push('            nint reference = CreateResourceReference();');
     lines.push('            try');
     lines.push('            {');
-    lines.push(`                InvokePtrcall(GodotApiMethod.${name}, instance, nativeArguments, reference);`);
-    lines.push('                if (GetResourceObject(reference) != 0) return new Resource(reference);');
+    lines.push(`                ${invokeCall('reference')};`);
+    lines.push(`                if (GetResourceObject(reference) != 0) return ${resourceWrapperExpr(returnType)};`);
     lines.push('            }');
     lines.push('            catch');
     lines.push('            {');
@@ -144,13 +170,17 @@ function methodAdapter(method) {
     lines.push('            return null;');
   } else if (returnType === 'StringName') {
     lines.push('            using StringNameScope result = new(string.Empty);');
-    lines.push(`            InvokePtrcall(GodotApiMethod.${name}, instance, nativeArguments, result.Pointer);`);
+    lines.push(`            ${invokeCall('result.Pointer')};`);
     lines.push('            return ReadStringName(result.Pointer);');
+  } else if (returnType === 'String') {
+    lines.push('            using StringScope result = new(string.Empty);');
+    lines.push(`            ${invokeCall('result.Pointer')};`);
+    lines.push('            return ReadString(result.Pointer);');
   } else if (returnType === 'Variant') {
     lines.push('            nint storage = CreateNilVariant();');
     lines.push('            try');
     lines.push('            {');
-    lines.push(`                InvokePtrcall(GodotApiMethod.${name}, instance, nativeArguments, storage);`);
+    lines.push(`                ${invokeCall('storage')};`);
     lines.push('                return VariantHandle.FromOwned(storage);');
     lines.push('            }');
     lines.push('            catch');
@@ -159,10 +189,10 @@ function methodAdapter(method) {
     lines.push('                throw;');
     lines.push('            }');
   } else if (returnType === 'void') {
-    lines.push(`            InvokePtrcall(GodotApiMethod.${name}, instance, nativeArguments, 0);`);
+    lines.push(`            ${invokeCall('0')};`);
   } else {
     lines.push(`            ${result.native} result = default;`);
-    lines.push(`            InvokePtrcall(GodotApiMethod.${name}, instance, nativeArguments, (nint)(&result));`);
+    lines.push(`            ${invokeCall('(nint)(&result)')};`);
     if (returnType === 'Node') lines.push('            return result == 0 ? null : new Node(new NodeHandle(result));');
     else if (returnType === 'bool') lines.push('            return result != 0;');
     else if (result.managed !== result.native) lines.push(`            return (${result.managed})result;`);
@@ -172,9 +202,9 @@ function methodAdapter(method) {
   return lines.join('\n');
 }
 
-function wrapperSource(className, name, baseName) {
+function wrapperSource(className, name, baseName, extraMembers = []) {
   const seen = new Set();
-  const wrapperMethods = methods.filter(method => method.className === className).flatMap(method => {
+  const wrapperMethods = methods.filter(method => method.className === className && !method.is_static).flatMap(method => {
     const publicName = method.bindingName === `${className}${pascalCase(method.methodName)}` ? pascalCase(method.methodName) : method.bindingName.slice(className.length);
     if (seen.has(publicName)) return [];
     seen.add(publicName);
@@ -183,6 +213,15 @@ function wrapperSource(className, name, baseName) {
     const result = typeInfo(method.return_value?.type ?? 'void', method.return_value?.meta);
     return [`        public ${result.managed} ${publicName}(${parameters(method, false)}) => GodotNative.${methodName(method)}(${argumentsList.join(', ')});`];
   });
+  const staticMethods = methods.filter(method => method.className === className && method.is_static).flatMap(method => {
+    const publicName = pascalCase(method.methodName);
+    if (seen.has(publicName)) return [];
+    seen.add(publicName);
+    const argumentsList = (method.arguments ?? []).map(argument => parameterName(argument.name));
+    const result = typeInfo(method.return_value?.type ?? 'void', method.return_value?.meta);
+    return [`        public static ${result.managed} ${publicName}(${parameters(method, false)}) => GodotNative.${methodName(method)}(${argumentsList.join(', ')});`];
+  });
+  const allMembers = [...wrapperMethods, ...staticMethods, ...extraMembers];
   return [
     `    public class ${name}${baseName ? ` : ${baseName}` : ''}`,
     '    {',
@@ -191,19 +230,73 @@ function wrapperSource(className, name, baseName) {
     '        {',
     ...(!baseName ? ['            Handle = handle;'] : []),
     '        }',
-    '',
-    wrapperMethods.join('\n\n'),
+    ...(allMembers.length > 0 ? ['', allMembers.join('\n\n')] : []),
     '    }',
   ].join('\n');
 }
 
 const internalMode = api.classes.find(type => type.name === 'Node')?.enums?.find(value => value.name === 'InternalMode');
+const imageFormat = api.classes.find(type => type.name === 'Image')?.enums?.find(value => value.name === 'Format');
 const error = api.global_enums?.find(value => value.name === 'Error');
 const delegateDeclarations = methods.map(method => [
   `        public delegate ${typeInfo(method.return_value?.type ?? 'void', method.return_value?.meta).managed} ${methodName(method)}Delegate(${parameters(method)});`,
   `        public static ${methodName(method)}Delegate ${methodName(method)} = null!;`,
 ].join('\n')).join('\n\n');
 const delegateInitializers = methods.map(method => `            ${methodName(method)} = Invoke${methodName(method)};`).join('\n');
+
+const nodeExtraMembers = [
+  `        public CanvasItem? GetCanvasItem(string path) { Node? n = GetNodeOrNull(path); return n != null && GodotNative.IsInstanceOfClass(n.Handle.Instance, "CanvasItem") ? new CanvasItem(n.Handle) : null; }`,
+  `        public Node2D? GetNode2D(string path) { Node? n = GetNodeOrNull(path); return n != null && GodotNative.IsInstanceOfClass(n.Handle.Instance, "Node2D") ? new Node2D(n.Handle) : null; }`,
+  `        public Control? GetControl(string path) { Node? n = GetNodeOrNull(path); return n != null && GodotNative.IsInstanceOfClass(n.Handle.Instance, "Control") ? new Control(n.Handle) : null; }`,
+  `        public BaseButton? GetBaseButton(string path) { Node? n = GetNodeOrNull(path); return n != null && GodotNative.IsInstanceOfClass(n.Handle.Instance, "BaseButton") ? new BaseButton(n.Handle) : null; }`,
+  `        public Range? GetRange(string path) { Node? n = GetNodeOrNull(path); return n != null && GodotNative.IsInstanceOfClass(n.Handle.Instance, "Range") ? new Range(n.Handle) : null; }`,
+  `        public Label? GetLabel(string path) { Node? n = GetNodeOrNull(path); return n != null && GodotNative.IsInstanceOfClass(n.Handle.Instance, "Label") ? new Label(n.Handle) : null; }`,
+  `        public Button? GetButton(string path) { Node? n = GetNodeOrNull(path); return n != null && GodotNative.IsInstanceOfClass(n.Handle.Instance, "Button") ? new Button(n.Handle) : null; }`,
+  `        public TextureButton? GetTextureButton(string path) { Node? n = GetNodeOrNull(path); return n != null && GodotNative.IsInstanceOfClass(n.Handle.Instance, "TextureButton") ? new TextureButton(n.Handle) : null; }`,
+  `        public TextureRect? GetTextureRect(string path) { Node? n = GetNodeOrNull(path); return n != null && GodotNative.IsInstanceOfClass(n.Handle.Instance, "TextureRect") ? new TextureRect(n.Handle) : null; }`,
+  `        public ColorRect? GetColorRect(string path) { Node? n = GetNodeOrNull(path); return n != null && GodotNative.IsInstanceOfClass(n.Handle.Instance, "ColorRect") ? new ColorRect(n.Handle) : null; }`,
+  `        public ProgressBar? GetProgressBar(string path) { Node? n = GetNodeOrNull(path); return n != null && GodotNative.IsInstanceOfClass(n.Handle.Instance, "ProgressBar") ? new ProgressBar(n.Handle) : null; }`,
+  `        public HSlider? GetHSlider(string path) { Node? n = GetNodeOrNull(path); return n != null && GodotNative.IsInstanceOfClass(n.Handle.Instance, "HSlider") ? new HSlider(n.Handle) : null; }`,
+  `        public CheckBox? GetCheckBox(string path) { Node? n = GetNodeOrNull(path); return n != null && GodotNative.IsInstanceOfClass(n.Handle.Instance, "CheckBox") ? new CheckBox(n.Handle) : null; }`,
+  `        public Panel? GetPanel(string path) { Node? n = GetNodeOrNull(path); return n != null && GodotNative.IsInstanceOfClass(n.Handle.Instance, "Panel") ? new Panel(n.Handle) : null; }`,
+  `        public Sprite2D? GetSprite2D(string path) { Node? n = GetNodeOrNull(path); return n != null && GodotNative.IsInstanceOfClass(n.Handle.Instance, "Sprite2D") ? new Sprite2D(n.Handle) : null; }`,
+  `        public AnimatedSprite2D? GetAnimatedSprite2D(string path) { Node? n = GetNodeOrNull(path); return n != null && GodotNative.IsInstanceOfClass(n.Handle.Instance, "AnimatedSprite2D") ? new AnimatedSprite2D(n.Handle) : null; }`,
+  `        public Camera2D? GetCamera2D(string path) { Node? n = GetNodeOrNull(path); return n != null && GodotNative.IsInstanceOfClass(n.Handle.Instance, "Camera2D") ? new Camera2D(n.Handle) : null; }`,
+  `        public Timer? GetTimer(string path) { Node? n = GetNodeOrNull(path); return n != null && GodotNative.IsInstanceOfClass(n.Handle.Instance, "Timer") ? new Timer(n.Handle) : null; }`,
+  `        public AudioStreamPlayer? GetAudioStreamPlayer(string path) { Node? n = GetNodeOrNull(path); return n != null && GodotNative.IsInstanceOfClass(n.Handle.Instance, "AudioStreamPlayer") ? new AudioStreamPlayer(n.Handle) : null; }`,
+  `        public CanvasLayer? GetCanvasLayer(string path) { Node? n = GetNodeOrNull(path); return n != null && GodotNative.IsInstanceOfClass(n.Handle.Instance, "CanvasLayer") ? new CanvasLayer(n.Handle) : null; }`,
+];
+
+const baseButtonExtraMembers = [
+  `        public void SetButtonPressed(bool pressed) => SetPressed(pressed);`,
+];
+
+const wrapperSpecs = [
+  ['Object', 'GodotObject', null, []],
+  ['Node', 'Node', 'GodotObject', nodeExtraMembers],
+  ['CanvasItem', 'CanvasItem', 'Node', []],
+  ['CanvasLayer', 'CanvasLayer', 'Node', []],
+  ['Node2D', 'Node2D', 'CanvasItem', []],
+  ['Sprite2D', 'Sprite2D', 'Node2D', []],
+  ['AnimatedSprite2D', 'AnimatedSprite2D', 'Node2D', []],
+  ['Camera2D', 'Camera2D', 'Node2D', []],
+  ['Control', 'Control', 'CanvasItem', []],
+  ['ColorRect', 'ColorRect', 'Control', []],
+  ['Label', 'Label', 'Control', []],
+  ['BaseButton', 'BaseButton', 'Control', baseButtonExtraMembers],
+  ['Button', 'Button', 'BaseButton', []],
+  ['CheckBox', 'CheckBox', 'Button', []],
+  ['TextureButton', 'TextureButton', 'BaseButton', []],
+  ['TextureRect', 'TextureRect', 'Control', []],
+  ['Range', 'Range', 'Control', []],
+  ['ProgressBar', 'ProgressBar', 'Range', []],
+  ['HSlider', 'HSlider', 'Range', []],
+  ['Panel', 'Panel', 'Control', []],
+  ['Timer', 'Timer', 'Node', []],
+  ['AudioStreamPlayer', 'AudioStreamPlayer', 'Node', []],
+  ['ResourceLoader', 'ResourceLoader', 'GodotObject', []],
+  ['ClassDB', 'ClassDB', 'GodotObject', []],
+];
 
 const source = `// Generated from extension_api.json. Do not edit.
 // IDs and method selection are shared with generate-godot-api-table.cjs.
@@ -228,6 +321,8 @@ ${enumSource('PackedSceneGenEditState', api.classes.find(type => type.name === '
 
 ${enumSource('ResourceLoaderCacheMode', api.classes.find(type => type.name === 'ResourceLoader')?.enums?.find(value => value.name === 'CacheMode')?.values)}
 
+${enumSource('ImageFormat', imageFormat?.values)}
+
 ${enumSource('Error', error?.values)}
 
     [StructLayout(LayoutKind.Sequential)]
@@ -239,10 +334,160 @@ ${enumSource('Error', error?.values)}
     }
 
     [StructLayout(LayoutKind.Sequential)]
-    public struct Vector2
+    public struct Vector2 : IEquatable<Vector2>
     {
         public float X;
         public float Y;
+
+        public Vector2(float x, float y)
+        {
+            X = x;
+            Y = y;
+        }
+
+        public static Vector2 Zero => new(0f, 0f);
+        public static Vector2 One => new(1f, 1f);
+
+        public readonly float LengthSquared() => X * X + Y * Y;
+        public readonly float Length() => MathF.Sqrt(X * X + Y * Y);
+        public readonly Vector2 Normalized()
+        {
+            float len = Length();
+            return len > 0f ? new Vector2(X / len, Y / len) : Zero;
+        }
+        public readonly float DistanceTo(Vector2 to)
+        {
+            float dx = to.X - X;
+            float dy = to.Y - Y;
+            return MathF.Sqrt(dx * dx + dy * dy);
+        }
+        public readonly Vector2 Lerp(Vector2 to, float weight) => new(X + (to.X - X) * weight, Y + (to.Y - Y) * weight);
+
+        public static Vector2 operator +(Vector2 a, Vector2 b) => new(a.X + b.X, a.Y + b.Y);
+        public static Vector2 operator -(Vector2 a, Vector2 b) => new(a.X - b.X, a.Y - b.Y);
+        public static Vector2 operator -(Vector2 v) => new(-v.X, -v.Y);
+        public static Vector2 operator *(Vector2 v, float s) => new(v.X * s, v.Y * s);
+        public static Vector2 operator *(float s, Vector2 v) => new(v.X * s, v.Y * s);
+        public static Vector2 operator *(Vector2 a, Vector2 b) => new(a.X * b.X, a.Y * b.Y);
+        public static bool operator ==(Vector2 a, Vector2 b) => a.X == b.X && a.Y == b.Y;
+        public static bool operator !=(Vector2 a, Vector2 b) => !(a == b);
+        public readonly bool Equals(Vector2 other) => X == other.X && Y == other.Y;
+        public readonly override bool Equals(object? obj) => obj is Vector2 other && Equals(other);
+        public readonly override int GetHashCode() => HashCode.Combine(X, Y);
+        public readonly override string ToString() => $"({X}, {Y})";
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct Vector2I : IEquatable<Vector2I>
+    {
+        public int X;
+        public int Y;
+
+        public Vector2I(int x, int y)
+        {
+            X = x;
+            Y = y;
+        }
+
+        public static Vector2I Zero => new(0, 0);
+        public static Vector2I One => new(1, 1);
+
+        public static Vector2I operator +(Vector2I a, Vector2I b) => new(a.X + b.X, a.Y + b.Y);
+        public static Vector2I operator -(Vector2I a, Vector2I b) => new(a.X - b.X, a.Y - b.Y);
+        public static Vector2I operator -(Vector2I v) => new(-v.X, -v.Y);
+        public static Vector2I operator *(Vector2I v, int s) => new(v.X * s, v.Y * s);
+        public static Vector2I operator *(int s, Vector2I v) => new(v.X * s, v.Y * s);
+        public static bool operator ==(Vector2I a, Vector2I b) => a.X == b.X && a.Y == b.Y;
+        public static bool operator !=(Vector2I a, Vector2I b) => !(a == b);
+        public readonly bool Equals(Vector2I other) => X == other.X && Y == other.Y;
+        public readonly override bool Equals(object? obj) => obj is Vector2I other && Equals(other);
+        public readonly override int GetHashCode() => HashCode.Combine(X, Y);
+        public readonly override string ToString() => $"({X}, {Y})";
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct Rect2 : IEquatable<Rect2>
+    {
+        public Vector2 Position;
+        public Vector2 Size;
+
+        public Rect2(Vector2 position, Vector2 size)
+        {
+            Position = position;
+            Size = size;
+        }
+
+        public Rect2(float x, float y, float width, float height)
+        {
+            Position = new Vector2(x, y);
+            Size = new Vector2(width, height);
+        }
+
+        public readonly Vector2 End => new(Position.X + Size.X, Position.Y + Size.Y);
+
+        public readonly bool HasPoint(Vector2 point)
+        {
+            if (point.X < Position.X || point.Y < Position.Y) return false;
+            if (point.X >= Position.X + Size.X || point.Y >= Position.Y + Size.Y) return false;
+            return true;
+        }
+
+        public readonly bool Intersects(Rect2 b, bool includeBorders = false)
+        {
+            if (includeBorders)
+            {
+                if (Position.X > b.Position.X + b.Size.X) return false;
+                if (Position.X + Size.X < b.Position.X) return false;
+                if (Position.Y > b.Position.Y + b.Size.Y) return false;
+                if (Position.Y + Size.Y < b.Position.Y) return false;
+            }
+            else
+            {
+                if (Position.X >= b.Position.X + b.Size.X) return false;
+                if (Position.X + Size.X <= b.Position.X) return false;
+                if (Position.Y >= b.Position.Y + b.Size.Y) return false;
+                if (Position.Y + Size.Y <= b.Position.Y) return false;
+            }
+            return true;
+        }
+
+        public static bool operator ==(Rect2 a, Rect2 b) => a.Position == b.Position && a.Size == b.Size;
+        public static bool operator !=(Rect2 a, Rect2 b) => !(a == b);
+        public readonly bool Equals(Rect2 other) => Position.Equals(other.Position) && Size.Equals(other.Size);
+        public readonly override bool Equals(object? obj) => obj is Rect2 other && Equals(other);
+        public readonly override int GetHashCode() => HashCode.Combine(Position, Size);
+        public readonly override string ToString() => $"[P: {Position}, S: {Size}]";
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct Color : IEquatable<Color>
+    {
+        public float R;
+        public float G;
+        public float B;
+        public float A;
+
+        public Color(float r, float g, float b, float a = 1.0f)
+        {
+            R = r;
+            G = g;
+            B = b;
+            A = a;
+        }
+
+        public static Color White => new(1f, 1f, 1f, 1f);
+        public static Color Black => new(0f, 0f, 0f, 1f);
+        public static Color Red => new(1f, 0f, 0f, 1f);
+        public static Color Green => new(0f, 1f, 0f, 1f);
+        public static Color Blue => new(0f, 0f, 1f, 1f);
+        public static Color Transparent => new(0f, 0f, 0f, 0f);
+
+        public static bool operator ==(Color a, Color b) => a.R == b.R && a.G == b.G && a.B == b.B && a.A == b.A;
+        public static bool operator !=(Color a, Color b) => !(a == b);
+        public readonly bool Equals(Color other) => R == other.R && G == other.G && B == other.B && A == other.A;
+        public readonly override bool Equals(object? obj) => obj is Color other && Equals(other);
+        public readonly override int GetHashCode() => HashCode.Combine(R, G, B, A);
+        public readonly override string ToString() => $"({R}, {G}, {B}, {A})";
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -281,6 +526,11 @@ ${enumSource('Error', error?.values)}
         public uint RuntimeVariant;
         public uint CallableCustomInfoSize;
         public uint CallableCustomCallOffset;
+        public nint StringToUtf8Fn;
+        public nint NodePathNewWithUtf8Fn;
+        public nint NodePathDestroyFn;
+        public uint NodePathSize;
+        public nint IsInstanceOfClassFn;
     }
 
     public sealed unsafe class VariantHandle : IDisposable
@@ -358,11 +608,15 @@ ${enumSource('Error', error?.values)}
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate void StringNameNewDelegate(nint storage, byte* bytes, long byteCount);
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate void NodePathNewUtf8Delegate(nint storage, byte* bytes, int byteCount);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate void NativeConstructorDelegate(nint destination, nint* arguments);
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate void DestructorDelegate(nint storage);
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-        private delegate int StringNameToUtf8Delegate(nint storage, byte* buffer, int capacity);
+        private delegate int StringToUtf8Delegate(nint storage, byte* buffer, int capacity);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate byte IsInstanceOfClassDelegate(nint objectPtr, byte* utf8ClassName, int length);
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate void VariantConstructorDelegate(nint destination, nint source);
         [StructLayout(LayoutKind.Sequential)]
@@ -392,7 +646,11 @@ ${enumSource('Error', error?.values)}
         private static CallDelegate _call = null!;
         private static StringNameNewDelegate _stringNameNew = null!;
         private static DestructorDelegate _stringNameDestroy = null!;
-        private static StringNameToUtf8Delegate _stringNameToUtf8 = null!;
+        private static StringToUtf8Delegate _stringNameToUtf8 = null!;
+        private static StringToUtf8Delegate _stringToUtf8 = null!;
+        private static NodePathNewUtf8Delegate _nodePathNew = null!;
+        private static DestructorDelegate _nodePathDestroy = null!;
+        private static IsInstanceOfClassDelegate _isInstanceOfClass = null!;
         private static DestructorDelegate _variantNewNil = null!;
         private static DestructorDelegate _variantDestroy = null!;
         private static VariantConstructorDelegate _variantFromStringName = null!;
@@ -402,6 +660,7 @@ ${enumSource('Error', error?.values)}
         private static RefSetObjectDelegate _refSetObject = null!;
         private static uint _refSize;
         private static uint _stringNameSize;
+        private static uint _nodePathSize;
         private static uint _variantSize;
         private static uint _stringSize;
         private static uint _callableSize;
@@ -429,6 +688,8 @@ ${delegateDeclarations}
                 throw new InvalidOperationException($"Godot API layout mismatch. Native size={api.StructSize}, methods offset={api.MethodsOffset}, count={api.MethodCount}. Managed size={sizeof(GodotCSXNativeApi)}, offset={methodsOffset}, count={(int)GodotApiMethod.Count}.");
             if (api.PtrcallFn == 0 || api.CallFn == 0 ||
                 api.StringNameNewWithUtf8CharsAndLenFn == 0 || api.StringNameDestroyFn == 0 || api.StringNameToUtf8Fn == 0 ||
+                api.StringToUtf8Fn == 0 || api.NodePathNewWithUtf8Fn == 0 || api.NodePathDestroyFn == 0 || api.NodePathSize == 0 ||
+                api.IsInstanceOfClassFn == 0 ||
                 api.VariantNewNilFn == 0 || api.VariantDestroyFn == 0 || api.VariantFromStringNameFn == 0 || api.VariantToIntFn == 0 ||
                 api.StringNewWithUtf8CharsAndLenFn == 0 || api.StringDestroyFn == 0 || api.CallableDestroyFn == 0 ||
                 api.ArrayNewFn == 0 || api.ArrayDestroyFn == 0 || api.CallableCustomCreate2Fn == 0 ||
@@ -441,7 +702,12 @@ ${delegateDeclarations}
             _call = Marshal.GetDelegateForFunctionPointer<CallDelegate>(api.CallFn);
             _stringNameNew = Marshal.GetDelegateForFunctionPointer<StringNameNewDelegate>(api.StringNameNewWithUtf8CharsAndLenFn);
             _stringNameDestroy = Marshal.GetDelegateForFunctionPointer<DestructorDelegate>(api.StringNameDestroyFn);
-            _stringNameToUtf8 = Marshal.GetDelegateForFunctionPointer<StringNameToUtf8Delegate>(api.StringNameToUtf8Fn);
+            _stringNameToUtf8 = Marshal.GetDelegateForFunctionPointer<StringToUtf8Delegate>(api.StringNameToUtf8Fn);
+            _stringToUtf8 = Marshal.GetDelegateForFunctionPointer<StringToUtf8Delegate>(api.StringToUtf8Fn);
+            _nodePathNew = Marshal.GetDelegateForFunctionPointer<NodePathNewUtf8Delegate>(api.NodePathNewWithUtf8Fn);
+            _nodePathDestroy = Marshal.GetDelegateForFunctionPointer<DestructorDelegate>(api.NodePathDestroyFn);
+            _nodePathSize = api.NodePathSize;
+            _isInstanceOfClass = Marshal.GetDelegateForFunctionPointer<IsInstanceOfClassDelegate>(api.IsInstanceOfClassFn);
             _variantNewNil = Marshal.GetDelegateForFunctionPointer<DestructorDelegate>(api.VariantNewNilFn);
             _variantDestroy = Marshal.GetDelegateForFunctionPointer<DestructorDelegate>(api.VariantDestroyFn);
             _variantFromStringName = Marshal.GetDelegateForFunctionPointer<VariantConstructorDelegate>(api.VariantFromStringNameFn);
@@ -478,6 +744,21 @@ ${delegateInitializers}
         {
             if (instance == 0) throw new ObjectDisposedException(nameof(instance));
             _ptrcall(_methodBinds[(int)method], instance, arguments, (void*)result);
+        }
+
+        private static void InvokeStaticPtrcall(GodotApiMethod method, nint* arguments, nint result)
+        {
+            _ptrcall(_methodBinds[(int)method], 0, arguments, (void*)result);
+        }
+
+        public static bool IsInstanceOfClass(nint objectPtr, string className)
+        {
+            if (objectPtr == 0 || string.IsNullOrEmpty(className)) return false;
+            byte[] bytes = Encoding.UTF8.GetBytes(className);
+            fixed (byte* buffer = bytes)
+            {
+                return _isInstanceOfClass(objectPtr, buffer, bytes.Length) != 0;
+            }
         }
 
         internal static nint CreateResourceReference()
@@ -631,6 +912,25 @@ ${delegateInitializers}
             public void Dispose() { _stringDestroy(Pointer); NativeMemory.Free((void*)Pointer); }
         }
 
+        internal ref struct NodePathScope
+        {
+            public nint Pointer { get; }
+            public NodePathScope(string value)
+            {
+                ArgumentNullException.ThrowIfNull(value);
+                byte[] bytes = Encoding.UTF8.GetBytes(value);
+                Pointer = (nint)NativeMemory.Alloc(_nodePathSize);
+                if (Pointer == 0) throw new OutOfMemoryException();
+                byte empty = 0;
+                fixed (byte* buffer = bytes) _nodePathNew(Pointer, bytes.Length == 0 ? &empty : buffer, bytes.Length);
+            }
+            public void Dispose()
+            {
+                _nodePathDestroy(Pointer);
+                NativeMemory.Free((void*)Pointer);
+            }
+        }
+
         internal ref struct ArrayScope
         {
             public nint Pointer { get; }
@@ -662,11 +962,26 @@ ${delegateInitializers}
         {
             int byteCount = _stringNameToUtf8(storage, null, 0);
             if (byteCount < 0) throw new InvalidOperationException("Godot returned an invalid StringName length.");
+            if (byteCount == 0) return string.Empty;
             byte[] bytes = new byte[byteCount];
             fixed (byte* buffer = bytes)
             {
                 int written = _stringNameToUtf8(storage, buffer, byteCount);
                 if (written != byteCount) throw new InvalidOperationException("Godot StringName conversion changed length.");
+            }
+            return Encoding.UTF8.GetString(bytes);
+        }
+
+        private static string ReadString(nint storage)
+        {
+            int byteCount = _stringToUtf8(storage, null, 0);
+            if (byteCount < 0) throw new InvalidOperationException("Godot returned an invalid String length.");
+            if (byteCount == 0) return string.Empty;
+            byte[] bytes = new byte[byteCount];
+            fixed (byte* buffer = bytes)
+            {
+                int written = _stringToUtf8(storage, buffer, byteCount);
+                if (written != byteCount) throw new InvalidOperationException("Godot String conversion changed length.");
             }
             return Encoding.UTF8.GetString(bytes);
         }
@@ -713,7 +1028,7 @@ ${delegateInitializers}
 ${methods.map(methodAdapter).join('\n\n')}
     }
 
-${[['Object', 'GodotObject', null], ['Node', 'Node', 'GodotObject'], ['CanvasItem', 'CanvasItem', 'Node'], ['Node2D', 'Node2D', 'CanvasItem'], ['Control', 'Control', 'CanvasItem'], ['ResourceLoader', 'ResourceLoader', 'GodotObject'], ['ClassDB', 'ClassDB', 'GodotObject']].map(([className, name, baseName]) => wrapperSource(className, name, baseName)).join('\n\n')}
+${wrapperSpecs.map(([className, name, baseName, extra]) => wrapperSource(className, name, baseName, extra)).join('\n\n')}
 
     public class Resource : GodotObject, IDisposable
     {
@@ -738,6 +1053,30 @@ ${[['Object', 'GodotObject', null], ['Node', 'Node', 'GodotObject'], ['CanvasIte
             _reference = 0;
             Handle = default;
         }
+    }
+
+    public sealed class Image : Resource
+    {
+        internal Image(nint reference) : base(reference) { }
+        public static Image? CreateEmpty(int width, int height, bool useMipmaps, ImageFormat format) =>
+            GodotNative.ImageCreateEmpty(width, height, useMipmaps, format);
+        public void Fill(Color color) => GodotNative.ImageFill(Handle.Instance, color);
+        public int GetWidth() => GodotNative.ImageGetWidth(Handle.Instance);
+        public int GetHeight() => GodotNative.ImageGetHeight(Handle.Instance);
+    }
+
+    public class Texture2D : Resource
+    {
+        internal Texture2D(nint reference) : base(reference) { }
+        protected Texture2D(Resource resource) : base(resource) { }
+    }
+
+    public sealed class ImageTexture : Texture2D
+    {
+        internal ImageTexture(nint reference) : base(reference) { }
+        public static ImageTexture? CreateFromImage(Image? image) => GodotNative.ImageTextureCreateFromImage(image);
+        public void SetImage(Image? image) => GodotNative.ImageTextureSetImage(Handle.Instance, image);
+        public void Update(Image? image) => GodotNative.ImageTextureUpdate(Handle.Instance, image);
     }
 
     public sealed class PackedScene : Resource

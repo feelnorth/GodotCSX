@@ -100,7 +100,7 @@ const scriptMarkers = [
 ];
 
 const normalRequiredMarkers = [
-  'GODOTCSX_API_TABLE=PASS methods=38 ',
+  'GODOTCSX_API_TABLE=PASS methods=',
   'GODOTCSX_CHECK_EXPORT_PROPERTY=PASS',
   'GODOTCSX_CHECK_SCRIPT_REVERT=PASS',
   'GODOTCSX_CHECK_SCRIPT_CALL=PASS',
