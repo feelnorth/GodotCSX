@@ -44,13 +44,32 @@ function sleepSync(ms) {
   }
 }
 
+const BYTES_PER_MB = 1048576;
+const toMB = bytes => Number((bytes / BYTES_PER_MB).toFixed(4));
+
 function runAndroidAdbCheck(options = {}) {
   const tStart = Date.now();
   const ifOnline = Boolean(options.ifOnline);
-  const apkPath = options.apk ? path.resolve(options.apk) : null;
-  const packageId = options.packageId || 'com.godotcsx.arena3dandroid';
+  const projectDir = options.project ? path.resolve(options.project) : null;
+  let apkPath = options.apk ? path.resolve(options.apk) : null;
+  if (!apkPath && projectDir && fs.existsSync(projectDir)) {
+    const searchDirs = [
+      path.join(projectDir, 'build', 'android'),
+      path.join(projectDir, 'dist', 'android'),
+      projectDir,
+    ];
+    for (const d of searchDirs) {
+      if (!fs.existsSync(d)) continue;
+      const found = fs.readdirSync(d).find(f => f.toLowerCase().endsWith('.apk'));
+      if (found) { apkPath = path.join(d, found); break; }
+    }
+  }
+  const apkReady = Boolean(apkPath && fs.existsSync(apkPath));
+  const apkSizeMB = apkReady ? toMB(fs.statSync(apkPath).size) : 0;
+  const packageId = options.packageName || options.packageId || 'com.godotcsx.arena3dandroid';
   const activity = options.activity || 'com.godot.game.GodotApp';
   const waitMarker = options.waitMarker || 'STAGE3_003_ANDROID_RUN=PASS';
+  const reversePort = options.reversePort ? Number(options.reversePort) : 0;
   const timeoutMs = Number(options.timeoutMs || 60000);
 
   const env = probeAndroidEnvironment({ sdkRoot: options.androidSdk });
@@ -62,10 +81,15 @@ function runAndroidAdbCheck(options = {}) {
       status: ifOnline ? 'offline_skipped' : 'failed_no_device',
       passed: ifOnline,
       ifOnline,
+      apkPath: apkReady ? apkPath : null,
+      apkReady,
+      apkSizeMB,
+      unitStandard: 'MB (1 MB = 1,048,576 bytes), ms',
       adbPath: adbExe || null,
       adbAvailable: probe.adbAvailable,
       onlineDevices: 0,
       allDevices: probe.allDevices,
+      reversePort: reversePort || null,
       markerFound: false,
       elapsedMs: Date.now() - tStart,
       note: 'No online Android device/emulator detected via adb devices; offline ELF + signed APK unpack verification stands, and real-device logcat verification can be re-run immediately when a device/emulator is online.',
@@ -77,12 +101,18 @@ function runAndroidAdbCheck(options = {}) {
     return result;
   }
 
-  if (!apkPath || !fs.existsSync(apkPath)) {
+  if (!apkReady) {
     throw new Error(`--apk file is required when an Android device is online (got '${apkPath}')`);
   }
 
   const serial = options.serial || probe.onlineDevices[0].serial;
   const adbRun = (args, timeout = 60000) => spawnSync(adbExe, ['-s', serial, ...args], { encoding: 'utf8', timeout });
+
+  let reverseConfigured = false;
+  if (reversePort > 0) {
+    const rev = adbRun(['reverse', `tcp:${reversePort}`, `tcp:${reversePort}`], 15000);
+    reverseConfigured = rev.status === 0;
+  }
 
   adbRun(['logcat', '-c'], 15000);
   const installRes = adbRun(['install', '-r', apkPath], 120000);
@@ -117,6 +147,12 @@ function runAndroidAdbCheck(options = {}) {
     adbPath: adbExe,
     adbAvailable: true,
     serial,
+    apkPath,
+    apkReady: true,
+    apkSizeMB,
+    reversePort: reversePort || null,
+    reverseConfigured,
+    unitStandard: 'MB (1 MB = 1,048,576 bytes), ms',
     onlineDevices: probe.onlineDevices.length,
     allDevices: probe.allDevices,
     packageId,
@@ -140,8 +176,13 @@ function parseArgs(argv) {
     if (a === '--if-online') opts.ifOnline = true;
     else if (a === '--apk' && argv[i + 1]) opts.apk = argv[++i];
     else if (a.startsWith('--apk=')) opts.apk = a.slice('--apk='.length);
-    else if (a === '--package-id' && argv[i + 1]) opts.packageId = argv[++i];
+    else if (a === '--project' && argv[i + 1]) opts.project = argv[++i];
+    else if (a.startsWith('--project=')) opts.project = a.slice('--project='.length);
+    else if ((a === '--package-id' || a === '--package-name') && argv[i + 1]) opts.packageId = argv[++i];
     else if (a.startsWith('--package-id=')) opts.packageId = a.slice('--package-id='.length);
+    else if (a.startsWith('--package-name=')) opts.packageId = a.slice('--package-name='.length);
+    else if (a === '--reverse-port' && argv[i + 1]) opts.reversePort = Number(argv[++i]);
+    else if (a.startsWith('--reverse-port=')) opts.reversePort = Number(a.slice('--reverse-port='.length));
     else if (a === '--wait-marker' && argv[i + 1]) opts.waitMarker = argv[++i];
     else if (a.startsWith('--wait-marker=')) opts.waitMarker = a.slice('--wait-marker='.length);
     else if (a === '--timeout-ms' && argv[i + 1]) opts.timeoutMs = Number(argv[++i]);

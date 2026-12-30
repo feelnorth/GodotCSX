@@ -8,10 +8,18 @@ reloadable = true
 
 windows.debug.x86_64 = "res://addons/godotcsx_runtime/bin/godotcsx_runtime.windows.template_debug.x86_64.dll"
 windows.release.x86_64 = "res://addons/godotcsx_runtime/bin/godotcsx_runtime.windows.template_release.x86_64.dll"
+linux.debug.x86_64 = "res://addons/godotcsx_runtime/bin/libgodotcsx_runtime.linux.template_debug.x86_64.so"
+linux.release.x86_64 = "res://addons/godotcsx_runtime/bin/libgodotcsx_runtime.linux.template_release.x86_64.so"
+linux.debug.arm64 = "res://addons/godotcsx_runtime/bin/libgodotcsx_runtime.linux.template_debug.arm64.so"
+linux.release.arm64 = "res://addons/godotcsx_runtime/bin/libgodotcsx_runtime.linux.template_release.arm64.so"
+macos.debug = "res://addons/godotcsx_runtime/bin/libgodotcsx_runtime.macos.template_debug.framework"
+macos.release = "res://addons/godotcsx_runtime/bin/libgodotcsx_runtime.macos.template_release.framework"
 android.debug.arm64 = "res://addons/godotcsx_runtime/bin/libgodotcsx_runtime.android.template_debug.arm64.so"
 android.release.arm64 = "res://addons/godotcsx_runtime/bin/libgodotcsx_runtime.android.template_release.arm64.so"
 android.debug.x86_64 = "res://addons/godotcsx_runtime/bin/libgodotcsx_runtime.android.template_debug.x86_64.so"
 android.release.x86_64 = "res://addons/godotcsx_runtime/bin/libgodotcsx_runtime.android.template_release.x86_64.so"
+ios.debug.arm64 = "res://addons/godotcsx_runtime/bin/libgodotcsx_runtime.ios.template_debug.arm64.xcframework"
+ios.release.arm64 = "res://addons/godotcsx_runtime/bin/libgodotcsx_runtime.ios.template_release.arm64.xcframework"
 
 [dependencies]
 

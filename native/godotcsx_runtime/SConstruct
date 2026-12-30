@@ -23,6 +23,12 @@ if platform == "windows":
     else:
         env.Append(CXXFLAGS=["/std:c++17", "/EHsc", "/utf-8", "/bigobj"])
         env.Append(CPPDEFINES=["WIN32_LEAN_AND_MEAN", "NOMINMAX"])
+elif platform == "linux":
+    env.Append(CXXFLAGS=["-std=c++17", "-fPIC", "-fexceptions", "-frtti"])
+    env.Append(LINKFLAGS=["-ldl", "-lpthread"])
+elif platform == "macos":
+    env.Append(CXXFLAGS=["-std=c++17", "-fPIC", "-fexceptions", "-frtti"])
+    env.Append(LINKFLAGS=["-ldl", "-lpthread"])
 elif platform == "android":
     if not mono_include_dir or not os.path.isdir(mono_include_dir):
         raise ValueError(f"Android build requires valid mono_include_dir (got '{mono_include_dir}')")
@@ -51,8 +57,11 @@ sources = Glob("src/*.cpp")
 
 out_dir = os.path.join("bin")
 os.makedirs(out_dir, exist_ok=True)
-lib_prefix = "lib" if platform == "android" else ""
-lib_name = f"{lib_prefix}godotcsx_runtime.{platform}.{target}.{arch}{env['SHLIBSUFFIX']}"
+lib_prefix = "lib" if platform in ("android", "linux", "macos") else ""
+if platform == "macos":
+    lib_name = f"{lib_prefix}godotcsx_runtime.macos.{target}.framework{env['SHLIBSUFFIX']}"
+else:
+    lib_name = f"{lib_prefix}godotcsx_runtime.{platform}.{target}.{arch}{env['SHLIBSUFFIX']}"
 library = env.SharedLibrary(
     target=os.path.join(out_dir, lib_name),
     source=sources,

@@ -17,7 +17,8 @@ const REAL_WX_APPID_RE = /\bwx[0-9a-f]{16}\b/i;
 test('STAGE4-001: CLI preserves STAGE3_SUBCOMMANDS (14) and exposes STAGE4_SUBCOMMANDS (pack-release), ALL_SUBCOMMANDS, package:release, and .gitignore rules', () => {
   assert.equal(cli.STAGE3_SUBCOMMANDS.length, 14);
   assert.ok(cli.STAGE4_SUBCOMMANDS.includes('pack-release'));
-  assert.equal(cli.ALL_SUBCOMMANDS.length, 15);
+  assert.ok(cli.ALL_SUBCOMMANDS.length >= 15);
+  assert.equal(cli.ALL_SUBCOMMANDS.length, cli.STAGE3_SUBCOMMANDS.length + cli.STAGE4_SUBCOMMANDS.length);
   assert.ok(cli.MANAGED_EXCLUDE_RULES.includes('libs/godotcsx/*'));
   assert.ok(cli.MANAGED_EXCLUDE_RULES.includes('libs/godotcsx/**'));
   assert.ok(cli.MANAGED_EXCLUDE_RULES.includes('NuGet.Config'));

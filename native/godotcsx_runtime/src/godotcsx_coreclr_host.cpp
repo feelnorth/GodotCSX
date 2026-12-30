@@ -23,11 +23,50 @@
 
 #ifdef _WIN32
 #include <windows.h>
+#else
+#include <dlfcn.h>
+#include <unistd.h>
 #endif
 
+#if defined(__APPLE__)
+#if defined(__has_include)
+#if __has_include(<TargetConditionals.h>)
+#include <TargetConditionals.h>
+#endif
+#endif
+#if !defined(TARGET_OS_IPHONE) || !TARGET_OS_IPHONE
+#include <mach-o/dyld.h>
+#endif
+#endif
+
+#if (defined(__APPLE__) && defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE) || defined(GODOTCSX_FORCE_IOS_SYNTAX_CHECK)
+#define GODOTCSX_IS_IOS 1
+#else
+#define GODOTCSX_IS_IOS 0
+#endif
+
+#if defined(__OHOS__)
+#define GODOTCSX_IS_OHOS 1
+#else
+#define GODOTCSX_IS_OHOS 0
+#endif
+
+#if defined(__ANDROID__) || GODOTCSX_IS_IOS || GODOTCSX_IS_OHOS
+#define GODOTCSX_USE_MONO_VM 1
+#else
+#define GODOTCSX_USE_MONO_VM 0
+#endif
+
+#if defined(_WIN32) || ((defined(__linux__) || defined(__APPLE__)) && !GODOTCSX_USE_MONO_VM)
+#define GODOTCSX_USE_DESKTOP_CORECLR 1
+#else
+#define GODOTCSX_USE_DESKTOP_CORECLR 0
+#endif
+
+#if GODOTCSX_USE_MONO_VM
 #ifdef __ANDROID__
 #include <android/log.h>
-#include <dlfcn.h>
+#endif
 #include <mono/jit/jit.h>
 #include <mono/jit/mono-private-unstable.h>
 #include <mono/metadata/assembly.h>
@@ -48,6 +87,9 @@ void log_info(const String &msg) {
 #ifdef __ANDROID__
     CharString u8 = msg.utf8();
     __android_log_print(ANDROID_LOG_INFO, "GodotCSX", "%s", u8.get_data());
+#elif GODOTCSX_IS_OHOS
+    CharString u8 = msg.utf8();
+    std::fprintf(stdout, "[GodotCSX][OHOS] %s\n", u8.get_data());
 #endif
 }
 
@@ -56,6 +98,9 @@ void log_error(const String &msg) {
 #ifdef __ANDROID__
     CharString u8 = msg.utf8();
     __android_log_print(ANDROID_LOG_ERROR, "GodotCSX", "%s", u8.get_data());
+#elif GODOTCSX_IS_OHOS
+    CharString u8 = msg.utf8();
+    std::fprintf(stderr, "[GodotCSX][OHOS][ERR] %s\n", u8.get_data());
 #endif
 }
 
@@ -80,9 +125,16 @@ bool write_disk_file_bytes(const fs::path &p, const uint8_t *data, size_t len) {
     return ofs.good();
 }
 
+#if GODOTCSX_USE_DESKTOP_CORECLR
 #ifdef _WIN32
 using char_t = wchar_t;
 #define GODOTCSX_CALLTYPE __cdecl
+#define GODOTCSX_STR(x) L##x
+#else
+using char_t = char;
+#define GODOTCSX_CALLTYPE
+#define GODOTCSX_STR(x) x
+#endif
 #define UNMANAGEDCALLERSONLY_METHOD ((const char_t *)-1)
 
 struct hostfxr_initialize_parameters {
@@ -121,6 +173,9 @@ using load_assembly_and_get_function_pointer_fn = int32_t(GODOTCSX_CALLTYPE *)(
     const char_t *delegate_type_name,
     void *reserved,
     void **delegate);
+#endif // GODOTCSX_USE_DESKTOP_CORECLR
+
+#ifdef _WIN32
 
 fs::path get_current_module_dir() {
     HMODULE hm = nullptr;
@@ -296,6 +351,7 @@ bool locate_or_stage_runtime_dll(const fs::path &project_root, fs::path &out_dll
         search_dirs.push_back(project_root / L"addons" / L"godotcsx_runtime" / L"bin");
     }
     if (!exe_dir.empty()) {
+        search_dirs.push_back(exe_dir / L"godotcsx_managed");
         search_dirs.push_back(exe_dir / L"runtime");
         search_dirs.push_back(exe_dir / L".godotcsx" / L"bin");
         search_dirs.push_back(exe_dir);
@@ -376,9 +432,169 @@ fs::path resolve_hotupdate_root() {
     return {};
 }
 
+#if GODOTCSX_USE_DESKTOP_CORECLR
+fs::path get_current_module_dir() {
+    Dl_info info{};
+    if (dladdr(reinterpret_cast<void *>(&get_current_module_dir), &info) != 0 && info.dli_fname != nullptr) {
+        return fs::path(info.dli_fname).parent_path();
+    }
+    return {};
+}
+
+fs::path get_exe_dir() {
+#if defined(__APPLE__)
+    uint32_t sz = 0;
+    _NSGetExecutablePath(nullptr, &sz);
+    if (sz > 0) {
+        std::string buf(sz, '\0');
+        if (_NSGetExecutablePath(buf.data(), &sz) == 0) {
+            return fs::path(buf.c_str()).parent_path();
+        }
+    }
+#elif defined(__linux__)
+    char buf[4096]{};
+    ssize_t len = readlink("/proc/self/exe", buf, sizeof(buf) - 1);
+    if (len > 0) {
+        buf[len] = '\0';
+        return fs::path(buf).parent_path();
+    }
+#endif
+    return {};
+}
+
+fs::path find_hostfxr_in_dotnet_root(const fs::path &dotnet_root) {
+    if (dotnet_root.empty()) return {};
+    fs::path fxr_dir = dotnet_root / "host" / "fxr";
+    std::error_code ec;
+    if (!fs::exists(fxr_dir, ec) || !fs::is_directory(fxr_dir, ec)) return {};
+
+#if defined(__APPLE__)
+    const char *lib_name = "libhostfxr.dylib";
+#else
+    const char *lib_name = "libhostfxr.so";
 #endif
 
-#ifdef __ANDROID__
+    std::vector<fs::path> versions;
+    for (const auto &entry : fs::directory_iterator(fxr_dir, ec)) {
+        if (entry.is_directory(ec)) {
+            fs::path cand = entry.path() / lib_name;
+            if (fs::exists(cand, ec)) {
+                versions.push_back(cand);
+            }
+        }
+    }
+    if (versions.empty()) return {};
+    std::sort(versions.begin(), versions.end());
+    for (auto it = versions.rbegin(); it != versions.rend(); ++it) {
+        std::string ver = it->parent_path().filename().string();
+        if (ver.rfind("10.", 0) == 0) {
+            return *it;
+        }
+    }
+    return versions.back();
+}
+
+bool locate_dotnet_root_and_hostfxr(const fs::path &project_root, fs::path &out_dotnet_root, fs::path &out_hostfxr) {
+    std::vector<fs::path> candidates;
+    const fs::path exe_dir = get_exe_dir();
+    const fs::path mod_dir = get_current_module_dir();
+
+    if (!exe_dir.empty()) {
+        candidates.push_back(exe_dir / "dotnet_runtime");
+        candidates.push_back(exe_dir / "dotnet-runtime");
+        candidates.push_back(exe_dir / "runtime" / "dotnet-runtime");
+        candidates.push_back(exe_dir.parent_path() / "Resources" / "dotnet_runtime");
+    }
+    if (!mod_dir.empty()) {
+        candidates.push_back(mod_dir / "dotnet_runtime");
+        candidates.push_back(mod_dir / "dotnet-runtime");
+        candidates.push_back(mod_dir.parent_path() / "dotnet_runtime");
+    }
+    if (!project_root.empty()) {
+        candidates.push_back(project_root / "dotnet_runtime");
+        candidates.push_back(project_root / "dotnet-runtime");
+        candidates.push_back(project_root / ".godotcsx" / "dotnet-runtime");
+    }
+
+    const char *env_csx = std::getenv("GODOTCSX_DOTNET_ROOT");
+    if (env_csx != nullptr && env_csx[0] != '\0') candidates.push_back(fs::path(env_csx));
+    const char *env_dotnet = std::getenv("DOTNET_ROOT");
+    if (env_dotnet != nullptr && env_dotnet[0] != '\0') candidates.push_back(fs::path(env_dotnet));
+
+    candidates.push_back(fs::path("/usr/share/dotnet"));
+    candidates.push_back(fs::path("/usr/local/share/dotnet"));
+    const char *home = std::getenv("HOME");
+    if (home != nullptr && home[0] != '\0') {
+        candidates.push_back(fs::path(home) / ".dotnet");
+    }
+
+    for (const auto &root : candidates) {
+        fs::path fxr = find_hostfxr_in_dotnet_root(root);
+        if (!fxr.empty()) {
+            out_dotnet_root = root;
+            out_hostfxr = fxr;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool locate_or_stage_runtime_dll(const fs::path &project_root, fs::path &out_dll, fs::path &out_cfg) {
+    std::error_code ec;
+    const fs::path exe_dir = get_exe_dir();
+    const fs::path mod_dir = get_current_module_dir();
+
+    std::vector<fs::path> search_dirs;
+    if (!project_root.empty()) {
+        search_dirs.push_back(project_root / ".godotcsx" / "bin");
+        search_dirs.push_back(project_root / "godotcsx_managed");
+        search_dirs.push_back(project_root / "addons" / "godotcsx_runtime" / "bin");
+    }
+    if (!exe_dir.empty()) {
+        search_dirs.push_back(exe_dir / "godotcsx_managed");
+        search_dirs.push_back(exe_dir.parent_path() / "Resources" / "godotcsx_managed");
+        search_dirs.push_back(exe_dir / "runtime");
+        search_dirs.push_back(exe_dir / ".godotcsx" / "bin");
+        search_dirs.push_back(exe_dir);
+    }
+    if (!mod_dir.empty()) {
+        search_dirs.push_back(mod_dir);
+    }
+
+    for (const auto &dir : search_dirs) {
+        fs::path dll = dir / "GodotCSX.Runtime.dll";
+        fs::path cfg = dir / "GodotCSX.Runtime.runtimeconfig.json";
+        if (fs::exists(dll, ec) && fs::exists(cfg, ec)) {
+            out_dll = dll;
+            out_cfg = cfg;
+            return true;
+        }
+    }
+
+    const char *res_dll = "res://.godotcsx/bin/GodotCSX.Runtime.dll";
+    const char *res_cfg = "res://.godotcsx/bin/GodotCSX.Runtime.runtimeconfig.json";
+    if (FileAccess::file_exists(res_dll) && FileAccess::file_exists(res_cfg)) {
+        PackedByteArray dll_bytes = FileAccess::get_file_as_bytes(res_dll);
+        PackedByteArray cfg_bytes = FileAccess::get_file_as_bytes(res_cfg);
+        if (dll_bytes.size() > 0 && cfg_bytes.size() > 0) {
+            fs::path stage_dir = fs::temp_directory_path(ec) / ("godotcsx_rt_" + std::to_string(static_cast<long>(getpid())));
+            fs::path dll = stage_dir / "GodotCSX.Runtime.dll";
+            fs::path cfg = stage_dir / "GodotCSX.Runtime.runtimeconfig.json";
+            if (write_disk_file_bytes(dll, dll_bytes.ptr(), static_cast<size_t>(dll_bytes.size())) &&
+                write_disk_file_bytes(cfg, cfg_bytes.ptr(), static_cast<size_t>(cfg_bytes.size()))) {
+                out_dll = dll;
+                out_cfg = cfg;
+                return true;
+            }
+        }
+    }
+    return false;
+}
+#endif // GODOTCSX_USE_DESKTOP_CORECLR
+
+#endif // _WIN32
+
+#if GODOTCSX_USE_MONO_VM
 uint16_t read_u16_le(const uint8_t *p) {
     return static_cast<uint16_t>(p[0]) | (static_cast<uint16_t>(p[1]) << 8);
 }
@@ -429,15 +645,19 @@ bool stage_android_bcl_and_runtime(fs::path &out_bcl_dir, std::vector<fs::path> 
     fs::create_directories(out_bcl_dir, ec);
     out_tpa_files.clear();
 
-    // Option A: Compressed GCSX BCL bundle (official Android export non-dot dir or .godotcsx dir)
+    // Option A: Compressed GCSX BCL bundle (Android / iOS / HarmonyOS NEXT non-dot or .godotcsx dir)
     const char *bundle_candidates[] = {
         "res://godotcsx_android/bcl-bundle.gz",
+        "res://godotcsx_ios_managed/bcl-bundle.gz",
+        "res://godotcsx/bcl-bundle.gz",
         "res://.godotcsx/android-bcl/bcl-bundle.gz",
         "res://.godotcsx/runtime/bcl-bundle.gz",
     };
 
     const char *runtime_dll_candidates[] = {
         "res://godotcsx_android/GodotCSX.Runtime.dll",
+        "res://godotcsx_ios_managed/GodotCSX.Runtime.dll",
+        "res://godotcsx/GodotCSX.Runtime.dll",
         "res://.godotcsx/bin/GodotCSX.Runtime.dll",
     };
 
@@ -729,7 +949,7 @@ bool GodotCSXCoreClrHost::ensure_initialized() {
     prepare_hotupdate_before_scene_load();
     init_attempted_ = true;
 
-#ifdef _WIN32
+#if GODOTCSX_USE_DESKTOP_CORECLR
     fs::path project_root;
     if (ProjectSettings::get_singleton() != nullptr) {
         String root_str = ProjectSettings::get_singleton()->globalize_path("res://");
@@ -741,7 +961,7 @@ bool GodotCSXCoreClrHost::ensure_initialized() {
     fs::path dotnet_root;
     fs::path hostfxr_path;
     if (!locate_dotnet_root_and_hostfxr(project_root, dotnet_root, hostfxr_path)) {
-        log_error("[GodotCSX] Failed to locate .NET 10 hostfxr.dll. Set GODOTCSX_DOTNET_ROOT or bundle dotnet-runtime/.");
+        log_error("[GodotCSX] Failed to locate .NET 10 hostfxr library. Set GODOTCSX_DOTNET_ROOT or bundle dotnet_runtime/.");
         return false;
     }
 
@@ -752,6 +972,7 @@ bool GodotCSXCoreClrHost::ensure_initialized() {
         return false;
     }
 
+#ifdef _WIN32
     HMODULE fxr_mod = LoadLibraryW(hostfxr_path.c_str());
     if (fxr_mod == nullptr) {
         log_error("[GodotCSX] LoadLibraryW(hostfxr.dll) failed.");
@@ -765,6 +986,22 @@ bool GodotCSXCoreClrHost::ensure_initialized() {
         GetProcAddress(fxr_mod, "hostfxr_get_runtime_delegate"));
     auto close_fn = reinterpret_cast<hostfxr_close_fn>(
         GetProcAddress(fxr_mod, "hostfxr_close"));
+#else
+    void *fxr_mod = dlopen(hostfxr_path.c_str(), RTLD_LAZY | RTLD_LOCAL);
+    if (fxr_mod == nullptr) {
+        const char *dl_err = dlerror();
+        log_error(String("[GodotCSX] dlopen(libhostfxr) failed: ") + String::utf8(dl_err ? dl_err : "unknown"));
+        return false;
+    }
+    hostfxr_module_ = fxr_mod;
+
+    auto init_for_cfg = reinterpret_cast<hostfxr_initialize_for_runtime_config_fn>(
+        dlsym(fxr_mod, "hostfxr_initialize_for_runtime_config"));
+    auto get_delegate = reinterpret_cast<hostfxr_get_runtime_delegate_fn>(
+        dlsym(fxr_mod, "hostfxr_get_runtime_delegate"));
+    auto close_fn = reinterpret_cast<hostfxr_close_fn>(
+        dlsym(fxr_mod, "hostfxr_close"));
+#endif
 
     if (init_for_cfg == nullptr || get_delegate == nullptr || close_fn == nullptr) {
         log_error("[GodotCSX] Missing hostfxr entry points.");
@@ -795,8 +1032,8 @@ bool GodotCSXCoreClrHost::ensure_initialized() {
     void *init_entry_raw = nullptr;
     rc = load_asm_fn(
         runtime_dll.c_str(),
-        L"GodotCSX.Runtime.NativeHostEntry, GodotCSX.Runtime",
-        L"Initialize",
+        GODOTCSX_STR("GodotCSX.Runtime.NativeHostEntry, GodotCSX.Runtime"),
+        GODOTCSX_STR("Initialize"),
         UNMANAGEDCALLERSONLY_METHOD,
         nullptr,
         &init_entry_raw);
@@ -832,14 +1069,14 @@ bool GodotCSXCoreClrHost::ensure_initialized() {
     }
     return true;
 
-#elif defined(__ANDROID__)
+#elif defined(__ANDROID__) || GODOTCSX_IS_IOS || GODOTCSX_IS_OHOS
     setenv("DOTNET_SYSTEM_GLOBALIZATION_INVARIANT", "1", 1);
 
     fs::path bcl_dir;
     std::vector<fs::path> tpa_files;
     fs::path runtime_dll;
     if (!stage_android_bcl_and_runtime(bcl_dir, tpa_files, runtime_dll)) {
-        log_error("GODOTCSX_ANDROID_MONO_BOOT=FAIL_STAGE_BCL");
+        log_error("GODOTCSX_MONO_VM_BOOT=FAIL_STAGE_BCL");
         return false;
     }
 
@@ -867,16 +1104,22 @@ bool GodotCSXCoreClrHost::ensure_initialized() {
         "true",
     };
 
+#if GODOTCSX_IS_IOS || GODOTCSX_IS_OHOS
+    // Strictly enforce interpreter-only mode (no runtime JIT RWX pages) for App Store & HarmonyOS NEXT compliance,
+    // while preserving unrestricted dynamic C# .dll HotUpdate!
+    mono_jit_set_aot_mode(MONO_AOT_MODE_INTERP_ONLY);
+#endif
+
     int vm_rc = monovm_initialize(5, prop_keys, prop_values);
     if (vm_rc != 0) {
-        log_error(String("GODOTCSX_ANDROID_MONO_BOOT=FAIL_MONOVM_INIT rc=") + String::num_int64(vm_rc));
+        log_error(String("GODOTCSX_MONO_VM_BOOT=FAIL_MONOVM_INIT rc=") + String::num_int64(vm_rc));
         return false;
     }
 
     mono_set_assemblies_path(bcl_dir_str.c_str());
     MonoDomain *domain = mono_jit_init_version("GodotCSX", "v4.0.30319");
     if (domain == nullptr) {
-        log_error("GODOTCSX_ANDROID_MONO_BOOT=FAIL_JIT_INIT");
+        log_error("GODOTCSX_MONO_VM_BOOT=FAIL_JIT_INIT");
         return false;
     }
     mono_domain_ = domain;
@@ -885,7 +1128,7 @@ bool GodotCSXCoreClrHost::ensure_initialized() {
     std::string rt_dll_str = runtime_dll.string();
     MonoAssembly *rt_asm = mono_assembly_open_full(rt_dll_str.c_str(), &open_status, 0);
     if (rt_asm == nullptr || open_status != MONO_IMAGE_OK) {
-        log_error(String("GODOTCSX_ANDROID_MONO_BOOT=FAIL_OPEN_RUNTIME status=") + String::num_int64(static_cast<int64_t>(open_status)));
+        log_error(String("GODOTCSX_MONO_VM_BOOT=FAIL_OPEN_RUNTIME status=") + String::num_int64(static_cast<int64_t>(open_status)));
         return false;
     }
 
@@ -893,7 +1136,7 @@ bool GodotCSXCoreClrHost::ensure_initialized() {
     MonoClass *entry_cls = rt_img ? mono_class_from_name(rt_img, "GodotCSX.Runtime", "NativeHostEntry") : nullptr;
     MonoMethod *init_fn = entry_cls ? mono_class_get_method_from_name(entry_cls, "InitializeFromMono", 2) : nullptr;
     if (init_fn == nullptr) {
-        log_error("GODOTCSX_ANDROID_MONO_BOOT=FAIL_MISSING_INITIALIZE_FROM_MONO");
+        log_error("GODOTCSX_MONO_VM_BOOT=FAIL_MISSING_INITIALIZE_FROM_MONO");
         return false;
     }
 
@@ -904,22 +1147,28 @@ bool GodotCSXCoreClrHost::ensure_initialized() {
     MonoObject *exc = nullptr;
     MonoObject *ret = mono_runtime_invoke(init_fn, nullptr, invoke_args, &exc);
     if (exc != nullptr) {
-        log_mono_exception("GODOTCSX_ANDROID_MONO_BOOT=FAIL_INIT_EXCEPTION ", exc);
+        log_mono_exception("GODOTCSX_MONO_VM_BOOT=FAIL_INIT_EXCEPTION ", exc);
         return false;
     }
 
     int32_t rc = ret != nullptr ? *static_cast<int32_t *>(mono_object_unbox(ret)) : -1;
     if (rc != 0 || managed_exports_.load_user_assembly_bytes == nullptr) {
-        log_error(String("GODOTCSX_ANDROID_MONO_BOOT=FAIL_INIT_RC rc=") + String::num_int64(rc));
+        log_error(String("GODOTCSX_MONO_VM_BOOT=FAIL_INIT_RC rc=") + String::num_int64(rc));
         return false;
     }
 
     godotcsx_set_active_managed_exports(&managed_exports_);
     initialized_ = true;
+#if GODOTCSX_IS_OHOS
+    log_info("GODOTCSX_OHOS_MONO_INTERP_BOOT=PASS aot_mode=MONO_AOT_MODE_INTERP_ONLY");
+#elif GODOTCSX_IS_IOS
+    log_info("GODOTCSX_IOS_MONO_INTERP_BOOT=PASS aot_mode=MONO_AOT_MODE_INTERP_ONLY");
+#else
     log_info("GODOTCSX_ANDROID_MONO_BOOT=PASS");
+#endif
 
     if (!load_initial_user_assembly()) {
-        log_error("[GodotCSX][Android] Warning: MonoVM booted, but initial user assembly could not be loaded.");
+        log_error("[GodotCSX][MonoVM] Warning: MonoVM booted, but initial user assembly could not be loaded.");
     }
     return true;
 
@@ -947,6 +1196,10 @@ bool GodotCSXCoreClrHost::load_initial_user_assembly() {
         if (OS::get_singleton() != nullptr) {
             String exe_dir = OS::get_singleton()->get_executable_path().get_base_dir();
             if (!exe_dir.is_empty()) {
+                String p0 = exe_dir.path_join("godotcsx_managed").path_join(fname);
+                if (FileAccess::file_exists(p0)) return p0;
+                String p0mac = exe_dir.get_base_dir().path_join("Resources/godotcsx_managed").path_join(fname);
+                if (FileAccess::file_exists(p0mac)) return p0mac;
                 String p1 = exe_dir.path_join("runtime").path_join(fname);
                 if (FileAccess::file_exists(p1)) return p1;
                 String p2 = exe_dir.path_join(".godotcsx/bin").path_join(fname);
@@ -1090,16 +1343,21 @@ void GodotCSXCoreClrHost::shutdown() {
         managed_exports_ = {};
         initialized_ = false;
     }
-#ifdef _WIN32
+#if GODOTCSX_USE_DESKTOP_CORECLR
     if (hostfxr_module_ != nullptr && hostfxr_context_ != nullptr) {
+#ifdef _WIN32
         auto close_fn = reinterpret_cast<hostfxr_close_fn>(
             GetProcAddress(static_cast<HMODULE>(hostfxr_module_), "hostfxr_close"));
+#else
+        auto close_fn = reinterpret_cast<hostfxr_close_fn>(
+            dlsym(hostfxr_module_, "hostfxr_close"));
+#endif
         if (close_fn != nullptr) {
             close_fn(hostfxr_context_);
         }
         hostfxr_context_ = nullptr;
     }
-#elif defined(__ANDROID__)
+#elif GODOTCSX_USE_MONO_VM
     if (mono_domain_ != nullptr) {
         mono_jit_cleanup(static_cast<MonoDomain *>(mono_domain_));
         mono_domain_ = nullptr;

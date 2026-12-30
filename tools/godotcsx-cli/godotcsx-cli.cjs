@@ -11,6 +11,9 @@ const { probeAndroidEnvironment, detectGodotConsoleBin } = require('../android-e
 const { exportAndroidApk } = require('../export-android-apk.cjs');
 const { exportWebAndWeChatFull } = require('../export-web-and-wechat-full.cjs');
 const { buildHotUpdatePackage } = require('../hotupdate-build.cjs');
+const { exportLinuxPackage } = require('../export-linux.cjs');
+const { exportMacOsApp, prepareIosProject, prepareHarmonyOsNextProject } = require('../export-apple-and-ohos.cjs');
+const { runAndroidAdbCheck } = require('../run-android-adb-check.cjs');
 const { exportWebH5Package, ALL_CHANNELS } = require('./web-h5-packager.cjs');
 const { auditMiniGamePackage } = require('./minigame-auditor.cjs');
 const {
@@ -52,6 +55,11 @@ const STAGE3_SUBCOMMANDS = Object.freeze([
 
 const STAGE4_SUBCOMMANDS = Object.freeze([
   'pack-release',
+  'export-linux',
+  'export-macos',
+  'prepare-ios',
+  'prepare-harmonyos-next',
+  'android-run',
 ]);
 
 const ALL_SUBCOMMANDS = Object.freeze([
@@ -2671,6 +2679,81 @@ function normalizeFlagOptions(flags) {
     privateKey: flags['private-key'],
     certificate: flags.certificate || flags.cert,
     rpkPath: flags.rpk,
+    arch: flags.arch,
+    bundleDotnet: Boolean(flags['bundle-dotnet']),
+    tarGz: Boolean(flags['tar-gz']),
+    bundleId: flags['bundle-id'],
+    bundleName: flags['bundle-name'],
+    apk: flags.apk,
+    reversePort: flags['reverse-port'] ? Number(flags['reverse-port']) : undefined,
+    waitMarker: flags['wait-marker'],
+    ifOnline: Boolean(flags['if-online']),
+    serial: flags.serial,
+    timeoutMs: flags['timeout-ms'] ? Number(flags['timeout-ms']) : undefined,
+  };
+}
+
+async function cmdExportLinux(options) {
+  const projectDir = path.resolve(String(options.project || ''));
+  if (!options.project || !fs.existsSync(projectDir)) {
+    throw new Error(`Invalid --project directory: ${projectDir}`);
+  }
+  if (!options.skipDotnetBuild) {
+    runSingleBuild(projectDir, options.configuration || 'Release');
+  }
+  return exportLinuxPackage({
+    ...options,
+    project: projectDir,
+    excludeRules: [...MANAGED_EXCLUDE_RULES, '*.dll', '*.so'],
+  });
+}
+
+function cmdExportMacOs(options) {
+  const projectDir = path.resolve(String(options.project || ''));
+  if (!options.project || !fs.existsSync(projectDir)) {
+    throw new Error(`Invalid --project directory: ${projectDir}`);
+  }
+  if (!options.skipDotnetBuild) {
+    runSingleBuild(projectDir, options.configuration || 'Release');
+  }
+  return exportMacOsApp({ ...options, project: projectDir });
+}
+
+function cmdPrepareIos(options) {
+  const projectDir = path.resolve(String(options.project || ''));
+  if (!options.project || !fs.existsSync(projectDir)) {
+    throw new Error(`Invalid --project directory: ${projectDir}`);
+  }
+  if (!options.skipDotnetBuild) {
+    runSingleBuild(projectDir, options.configuration || 'Release');
+  }
+  return prepareIosProject({ ...options, project: projectDir });
+}
+
+function cmdPrepareHarmonyOsNext(options) {
+  const projectDir = path.resolve(String(options.project || ''));
+  if (!options.project || !fs.existsSync(projectDir)) {
+    throw new Error(`Invalid --project directory: ${projectDir}`);
+  }
+  if (!options.skipDotnetBuild) {
+    runSingleBuild(projectDir, options.configuration || 'Release');
+  }
+  return prepareHarmonyOsNextProject({ ...options, project: projectDir });
+}
+
+function cmdAndroidRun(options) {
+  return {
+    command: 'android-run',
+    ...runAndroidAdbCheck({
+      project: options.project,
+      apk: options.apk,
+      packageName: options.packageName,
+      reversePort: options.reversePort,
+      waitMarker: options.waitMarker,
+      ifOnline: options.ifOnline,
+      serial: options.serial,
+      timeoutMs: options.timeoutMs,
+    }),
   };
 }
 
@@ -2700,14 +2783,19 @@ Commands:
   new-script        --project <dir> --name <ClassName> [--base Node3D] [--dir scripts] [--force]
   build             --project <dir> [--configuration Debug|Release] [--watch]
   codegen           --project <dir>
-  export-windows    --project <dir> --out <dir> [--name <Exe>] [--write-report]
-  export-android    --project <dir> --out <apk> [--archs arm64|arm64,x86_64] [--package-name <id>] [--write-report]
-  export-web-h5     --project <dir> [--channel ${ALL_CHANNELS.join('|')}] [--compression br-gz|gz|br|none] [--max-dpr 2] [--scale-mode responsive] --out <dir> [--zip]
-  export-minigame   --project <dir> --platform wechat [--out <dir>] [--orientation landscape|portrait] [--app-id <id>] [--remote-url <url>] [--use-saved-profile]
-  hotupdate-build   --project <dir> --version <ver> [--version-code <int>] [--target windows|android|web|minigame|all] [--patch-assets <dir>] --out <dir>
-  audit-minigame    --project <dir> [--minigame-dir <dir>] [--platform wechat] [--fail-on-error] [--json]
-  open-devtools     --project <dir> [--minigame-dir <dir>] --platform wechat [--dry-run]
-  pack-release      [--version 1.1.0] [--release-tag v1.1.0] --out <dir>
+  export-windows         --project <dir> --out <dir> [--name <Exe>] [--write-report]
+  export-linux           --project <dir> --out <dir> [--name <Exe>] [--arch x86_64|arm64] [--bundle-dotnet] [--tar-gz] [--write-report]
+  export-macos           --project <dir> --out <dir> [--name <App>] [--bundle-id <id>]
+  prepare-ios            --project <dir> --out <dir> [--name <App>] [--bundle-id <id>]
+  prepare-harmonyos-next --project <dir> --out <dir> --bundle-name <com.org.app> [--orientation landscape|portrait]
+  export-android         --project <dir> --out <apk> [--archs arm64|arm64,x86_64] [--package-name <id>] [--write-report]
+  android-run            --project <dir> [--apk <apk>] [--package-name <id>] [--reverse-port <port>] [--wait-marker <str>] [--if-online] [--json]
+  export-web-h5          --project <dir> [--channel ${ALL_CHANNELS.join('|')}] [--compression br-gz|gz|br|none] [--max-dpr 2] [--scale-mode responsive] --out <dir> [--zip]
+  export-minigame        --project <dir> --platform <13 platforms> [--out <dir>] [--orientation landscape|portrait] [--app-id <id>] [--package-name <pkg>] [--remote-url <url>] [--use-saved-profile]
+  hotupdate-build        --project <dir> --version <ver> [--version-code <int>] [--target windows|android|web|minigame|all] [--patch-assets <dir>] --out <dir>
+  audit-minigame         --project <dir> [--minigame-dir <dir>] [--platform <13 platforms>] [--fail-on-error] [--json]
+  open-devtools          --project <dir> [--minigame-dir <dir>] --platform wechat|douyin [--dry-run]
+  pack-release           [--version 1.1.0] [--release-tag v1.1.0] --out <dir>
 `);
 }
 
@@ -2798,6 +2886,32 @@ async function runCli(argv) {
       console.log(JSON.stringify(res, null, 2));
       return res;
     }
+    case 'export-linux': {
+      const res = await cmdExportLinux(opts);
+      console.log(JSON.stringify(res, null, 2));
+      return res;
+    }
+    case 'export-macos': {
+      const res = cmdExportMacOs(opts);
+      console.log(JSON.stringify(res, null, 2));
+      return res;
+    }
+    case 'prepare-ios': {
+      const res = cmdPrepareIos(opts);
+      console.log(JSON.stringify(res, null, 2));
+      return res;
+    }
+    case 'prepare-harmonyos-next': {
+      const res = cmdPrepareHarmonyOsNext(opts);
+      console.log(JSON.stringify(res, null, 2));
+      return res;
+    }
+    case 'android-run': {
+      const res = cmdAndroidRun(opts);
+      console.log(JSON.stringify(res, null, 2));
+      if (!res.passed) process.exitCode = 1;
+      return res;
+    }
     default:
       throw new Error(`Unknown command '${command}'. Run 'godotcsx help' for usage.`);
   }
@@ -2846,5 +2960,10 @@ module.exports = {
   cmdAuditMiniGame,
   cmdOpenDevTools,
   cmdPackRelease,
+  cmdExportLinux,
+  cmdExportMacOs,
+  cmdPrepareIos,
+  cmdPrepareHarmonyOsNext,
+  cmdAndroidRun,
   runCli,
 };

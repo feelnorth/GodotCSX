@@ -229,6 +229,9 @@ async function packageGodotCsxRelease(options = {}) {
       'tools/audit-android-elf.cjs',
       'tools/run-android-adb-check.cjs',
       'tools/export-web-and-wechat-full.cjs',
+      'tools/export-linux.cjs',
+      'tools/fetch-linux-dotnet-runtime.cjs',
+      'tools/export-apple-and-ohos.cjs',
       'tools/hotupdate-build.cjs',
       'tools/fetch-android-mono-runtime.cjs',
       'stage0/web/editor/pck-tools.cjs',
@@ -258,6 +261,10 @@ async function packageGodotCsxRelease(options = {}) {
     copyFileEnsured(
       path.join(REPO_ROOT, 'native', 'godotcsx_runtime', 'godotcsx_runtime.gdextension.template'),
       path.join(tcBase, 'native', 'godotcsx_runtime', 'godotcsx_runtime.gdextension.template')
+    );
+    copyFileEnsured(
+      path.join(REPO_ROOT, 'native', 'godotcsx_runtime', 'CMakeLists.txt'),
+      path.join(tcBase, 'native', 'godotcsx_runtime', 'CMakeLists.txt')
     );
 
     // 4d. Offline NuGet package

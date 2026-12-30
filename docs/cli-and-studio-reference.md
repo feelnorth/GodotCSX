@@ -4,13 +4,13 @@
 
 ---
 
-## 1. `godotcsx-cli` 全部 15 个商业子命令速查
+## 1. `godotcsx-cli` 全部 20 个商业子命令速查
 
 CLI 入口：
 - **源码仓库模式**：`npm run godotcsx -- <command> [options]`（或 `node tools/godotcsx-cli/godotcsx-cli.cjs <command> [options]`）；
 - **独立工程模式（`v1.1.0`）**：`node ./libs/godotcsx/tools/godotcsx-cli/godotcsx-cli.cjs <command> [options]`（完全脱离源码仓库，支持离线 NuGet 与缓存运行库）。
 
-所有命令默认输出结构化 JSON，零第三方 `npm` 依赖，可直接集成进 CI/CD 与编辑器插件（其中 `STAGE3_SUBCOMMANDS` 保持 14 项向后兼容，`STAGE4_SUBCOMMANDS` 新增 `pack-release`，合计 `ALL_SUBCOMMANDS` 共 15 项）。
+所有命令默认输出结构化 JSON，零第三方 `npm` 依赖，可直接集成进 CI/CD 与编辑器插件（其中 `STAGE3_SUBCOMMANDS` 保持 14 项向后兼容，`STAGE4_SUBCOMMANDS` 包含 `pack-release`、`export-linux`、`export-macos`、`prepare-ios`、`prepare-harmonyos-next`、`android-run` 共 6 项，合计 `ALL_SUBCOMMANDS` 共 20 项）。
 
 ### 1.1 子命令总览表
 
@@ -30,7 +30,12 @@ CLI 入口：
 | 12 | **`hotupdate-build`** | 构建跨平台双槽 C# `.dll` + 可选 `patch.pck` 热更新补丁包与四端 SHA-256 清单 | `--project <dir>` `--version <ver>` `[--version-code <int>]` `[--target windows\|android\|web\|minigame\|all]` `[--patch-assets <dir>]` `--out <dir>` |
 | 13 | **`audit-minigame`** | 按所选 13 平台精确体检 `MB` 包体配额（`30.0000 MB` vs `20.0000 MB`）、`.rpk` 签名与布局、GDPC `.pck` Top-10 大文件归因、敏感/调试文件（`.pdb`/`.pem`/真实 `wx`/`tt` AppID）防泄漏与移动端 `ETC2/ASTC` 贴图防黑块风险 | `--project <dir>` `[--minigame-dir <dir>]` `[--platform <13平台之一>]` `[--fail-on-error]` `[--json]` |
 | 14 | **`open-devtools`** | 调起本机微信开发者工具或**抖音开发者工具**（`bytedanceide:?path=<encoded>&project-type=microgame`）打开已导出的小游戏工程（支持 `--dry-run` 预检命令行与 URI） | `--project <dir>` `[--minigame-dir <dir>]` `--platform wechat\|douyin` `[--dry-run]` |
-| 15 | **`pack-release`** | （`v1.1.0` 新增 · 源码仓库）一键打包全套独立发行资产：`GodotCSX.Runtime.<ver>.nupkg`、`godotcsx-addon.zip`、`godotcsx-assetlib.zip`、`godotcsx-toolchain.tar.gz`、分平台/全平台运行库 `.tar.gz`、`SHA256SUMS.txt` 与 `release-manifest.json`（亦可运行 `npm run package:release`） | `[--version 1.1.0]` `[--release-tag v1.1.0]` `[--out release/v1.1.0]` |
+| 15 | **`pack-release`** | （`v1.1.0` · 源码仓库）一键打包全套独立发行资产：`GodotCSX.Runtime.<ver>.nupkg`、`godotcsx-addon.zip`、`godotcsx-assetlib.zip`、`godotcsx-toolchain.tar.gz`、分平台/全平台运行库 `.tar.gz`、`SHA256SUMS.txt` 与 `release-manifest.json` | `[--version 1.1.0]` `[--release-tag v1.1.0]` `[--out release/v1.1.0]` |
+| 16 | **`export-linux`** | 基于官方 Godot 4.6.2 `linux_release.<arch>` 模板导出 Linux / Steam Deck ELF64 发行包，支持 `--bundle-dotnet` 内置微软官方 `.NET 10` Linux 运行时、纯 LF `launch.sh`、防虚胖 `.pck` 与 `.tar.gz` | `--project <dir>` `--out <dir>` `[--name <Exe>]` `[--arch x86_64\|arm64]` `[--bundle-dotnet]` `[--tar-gz]` `[--write-report]` |
+| 17 | **`export-macos`** | 基于官方 `macos.zip` 模板构建标准 Mach-O Universal `<Name>.app` 与 `<Name>-macos-universal.zip`（含防虚胖 `.pck` 与托管目录） | `--project <dir>` `--out <dir>` `[--name <App>]` `[--bundle-id <id>]` |
+| 18 | **`prepare-ios`** | 基于官方 `ios.zip` 模板准备 iOS Xcode 交付舞台与 `ios-hotupdate-compliance.json`（强制 `MONO_AOT_MODE_INTERP_ONLY` App Store 合规热更） | `--project <dir>` `--out <dir>` `[--name <App>]` `[--bundle-id <id>]` |
+| 19 | **`prepare-harmonyos-next`** | 生成符合华为 AppGallery 规范的 HarmonyOS NEXT DevEco Studio Stage 模型工程（严格三段式 `--bundle-name` 校验、`__OHOS__` jitless Mono `CMakeLists.txt` 与 `rawfile/` 载荷） | `--project <dir>` `--out <dir>` `--bundle-name <com.org.app>` `[--orientation landscape\|portrait]` |
+| 20 | **`android-run`** | 一键 Android 真机/模拟器 ADB 安装、反向代理端口转发（`--reverse-port`）与 `logcat` 异常采集（无在线设备时支持 `--if-online` 优雅跳过） | `--project <dir>` `[--apk <apk>]` `[--package-name <id>]` `[--reverse-port <port>]` `[--wait-marker <str>]` `[--if-online]` `[--json]` |
 
 ### 1.2 常用命令组合示例
 
@@ -73,7 +78,7 @@ GodotCSX Studio (addons/godotcsx_editor/)
 │   ├── 一键解压 godotcsx-toolchain.tar.gz -> 初始化离线 NuGet.Config/.csproj -> 安装所选三端运行库 -> 离线编译 -> doctor
 │   └── 仅在真实 GUI 编辑器且缺失运行库时延迟自动弹出（无头 --headless 模式绝不弹窗阻塞）
 ├── 独立全平台构建发布中心窗口 (1060 × 700)
-│   ├── 左侧搜索框 + 5 大平台入口：Windows x64 / Android APK / WebGL2 & Overseas H5 / 国内 13 平台小游戏与快游戏 (.rpk) / C# HotUpdate
+│   ├── 左侧搜索框 + 8 大平台导航：Windows x64 / Linux & Steam Deck / Android APK (+ ADB android-run 按钮) / Apple (macOS & iOS) / HarmonyOS NEXT / WebGL2 & Overseas H5 / 国内 13 平台小游戏与快游戏 (.rpk) / C# HotUpdate
 │   ├── 小游戏页签内置 13 平台下拉选择、实时 MB 配额上限提示与一键 Export / Audit / Open DevTools (微信 & 抖音)
 │   └── 配置自动持久化至 .godotcsx/export-profiles.json（关闭重开自动回填）
 └── GodotCSXUniversalExporter (EditorExportPlugin)

@@ -8,7 +8,10 @@ const DEFAULT_WINDOW_SIZE: Vector2i = Vector2i(1060, 700)
 
 const PLATFORM_IDS: PackedStringArray = [
 	"windows",
+	"linux",
 	"android",
+	"apple",
+	"harmonyos",
 	"web_h5",
 	"wechat",
 	"hotupdate",
@@ -74,11 +77,31 @@ func _default_profiles() -> Dictionary:
 			"configuration": "Release",
 			"writeReport": true,
 		},
+		"linux": {
+			"outDir": "build/linux",
+			"exeName": "Game",
+			"arch": "x86_64",
+			"bundleDotnet": true,
+			"tarGz": true,
+			"writeReport": true,
+		},
 		"android": {
 			"outApk": "build/android/Game-release.apk",
 			"archs": "arm64",
 			"packageName": "com.godotcsx.game",
+			"reversePort": "18080",
 			"writeReport": true,
+		},
+		"apple": {
+			"target": "macos",
+			"outDir": "build/apple",
+			"appName": "Game",
+			"bundleId": "com.godotcsx.game",
+		},
+		"harmonyos": {
+			"outDir": "build/harmonyos-next",
+			"bundleName": "com.godotcsx.game",
+			"orientation": "landscape",
 		},
 		"web_h5": {
 			"outDir": "build/web-h5",
@@ -110,8 +133,14 @@ func _platform_display_name(platform_id: String) -> String:
 	match platform_id:
 		"windows":
 			return I18n.t("PC 桌面端 [Windows x64]", "Desktop [Windows x64]")
+		"linux":
+			return I18n.t("Linux / Steam Deck [x86_64 / arm64]", "Linux / Steam Deck [x86_64 / arm64]")
 		"android":
-			return I18n.t("原生移动端 [Android APK]", "Mobile [Android APK]")
+			return I18n.t("原生移动端 [Android APK + ADB]", "Mobile [Android APK + ADB]")
+		"apple":
+			return I18n.t("Apple 生态 [macOS .app / iOS 合规热更]", "Apple [macOS .app / iOS Interp HotUpdate]")
+		"harmonyos":
+			return I18n.t("鸿蒙原生 [HarmonyOS NEXT Stage]", "HarmonyOS NEXT [Stage / Jitless Mono]")
 		"web_h5":
 			return I18n.t("WebGL2 / 出海 H5 [5 渠道]", "WebGL2 / Overseas H5 [5 Channels]")
 		"wechat":
@@ -236,8 +265,12 @@ func _rebuild_platform_tree(filter_text: String) -> void:
 
 	var categories := [
 		{
-			"label": I18n.t("桌面与移动端", "Desktop & Mobile"),
-			"ids": ["windows", "android"],
+			"label": I18n.t("桌面端", "Desktop"),
+			"ids": ["windows", "linux"],
+		},
+		{
+			"label": I18n.t("原生移动端与鸿蒙", "Native Mobile & HarmonyOS"),
+			"ids": ["android", "apple", "harmonyos"],
 		},
 		{
 			"label": I18n.t("Web 与小游戏", "Web & MiniGames"),
@@ -395,11 +428,33 @@ func _render_active_form() -> void:
 			_add_text_field("exeName", I18n.t("可执行文件名 (--name)", "Executable Name (--name)"), str(p.get("exeName", "Game")))
 			_add_option_field("configuration", I18n.t("编译配置", "Configuration"), PackedStringArray(["Release", "Debug"]), str(p.get("configuration", "Release")))
 			_add_bool_field("writeReport", I18n.t("写入 MB 分布报告 (distribution.json)", "Write MB report (distribution.json)"), bool(p.get("writeReport", true)))
+		"linux":
+			_add_text_field("outDir", I18n.t("输出目录 (--out)", "Output Directory (--out)"), str(p.get("outDir", "build/linux")))
+			_add_text_field("exeName", I18n.t("可执行文件名 (--name)", "Executable Name (--name)"), str(p.get("exeName", "Game")))
+			_add_option_field("arch", I18n.t("目标架构 (--arch)", "Architecture (--arch)"), PackedStringArray(["x86_64", "arm64"]), str(p.get("arch", "x86_64")))
+			_add_bool_field("bundleDotnet", I18n.t("内置自包含 .NET 10 Linux 运行时 (--bundle-dotnet)", "Bundle self-contained Linux .NET 10 (--bundle-dotnet)"), bool(p.get("bundleDotnet", true)))
+			_add_bool_field("tarGz", I18n.t("打包发行归档 .tar.gz (--tar-gz)", "Create release .tar.gz (--tar-gz)"), bool(p.get("tarGz", true)))
+			_add_bool_field("writeReport", I18n.t("写入 MB 报告 (distribution.json)", "Write MB report (distribution.json)"), bool(p.get("writeReport", true)))
 		"android":
 			_add_text_field("outApk", I18n.t("输出 APK 路径 (--out)", "Output APK Path (--out)"), str(p.get("outApk", "build/android/Game-release.apk")))
 			_add_option_field("archs", I18n.t("目标架构 (--archs)", "Architectures (--archs)"), PackedStringArray(["arm64", "arm64,x86_64"]), str(p.get("archs", "arm64")))
 			_add_text_field("packageName", I18n.t("包名 (--package-name)", "Package Name (--package-name)"), str(p.get("packageName", "com.godotcsx.game")))
+			_add_text_field("reversePort", I18n.t("ADB 反向代理端口 (--reverse-port)", "ADB Reverse Port (--reverse-port)"), str(p.get("reversePort", "18080")))
 			_add_bool_field("writeReport", I18n.t("写入 MB 体检报告", "Write MB report"), bool(p.get("writeReport", true)))
+			var adb_btn := Button.new()
+			adb_btn.name = "AndroidAdbRunButton"
+			adb_btn.text = I18n.t("通过 ADB 安装并真机运行 (android-run)", "Install & Run via ADB (android-run)")
+			adb_btn.pressed.connect(_on_android_run_pressed)
+			_form_container.add_child(adb_btn)
+		"apple":
+			_add_option_field("target", I18n.t("Apple 目标平台", "Apple Target"), PackedStringArray(["macos", "ios"]), str(p.get("target", "macos")))
+			_add_text_field("outDir", I18n.t("输出目录 (--out)", "Output Directory (--out)"), str(p.get("outDir", "build/apple")))
+			_add_text_field("appName", I18n.t("应用名称 (--name)", "App Name (--name)"), str(p.get("appName", "Game")))
+			_add_text_field("bundleId", I18n.t("Bundle ID (--bundle-id)", "Bundle ID (--bundle-id)"), str(p.get("bundleId", "com.godotcsx.game")))
+		"harmonyos":
+			_add_text_field("outDir", I18n.t("输出目录 (--out)", "Output Directory (--out)"), str(p.get("outDir", "build/harmonyos-next")))
+			_add_text_field("bundleName", I18n.t("三段式包名 (--bundle-name)", "3-Segment Bundle Name (--bundle-name)"), str(p.get("bundleName", "com.godotcsx.game")))
+			_add_option_field("orientation", I18n.t("屏幕方向 (--orientation)", "Orientation (--orientation)"), PackedStringArray(["landscape", "portrait"]), str(p.get("orientation", "landscape")))
 		"web_h5":
 			_add_text_field("outDir", I18n.t("输出目录 (--out)", "Output Directory (--out)"), str(p.get("outDir", "build/web-h5")))
 			_add_option_field("channel", I18n.t("分发渠道 (--channel)", "Channel (--channel)"), PackedStringArray(["standard", "itch", "poki", "discord", "telegram"]), str(p.get("channel", "standard")))
@@ -548,6 +603,26 @@ func _on_open_output_pressed() -> void:
 	_append_log("[OUTPUT DIR] " + full)
 
 
+func _on_android_run_pressed() -> void:
+	save_profiles()
+	if not _cli_runner.is_valid():
+		return
+	var p: Dictionary = _profiles.get("android", {}) as Dictionary
+	var args: Array = [
+		"android-run",
+		"--apk", str(p.get("outApk", "build/android/Game-release.apk")),
+		"--package-name", str(p.get("packageName", "com.godotcsx.game")),
+		"--if-online",
+		"--json",
+	]
+	var rport: String = str(p.get("reversePort", "")).strip_edges()
+	if not rport.is_empty():
+		args.append("--reverse-port")
+		args.append(rport)
+	var res: Dictionary = _cli_runner.call(args)
+	_append_log("[ANDROID-RUN ok=%s]\n%s" % [str(res.get("ok", false)), str(res.get("output", res.get("error", "")))])
+
+
 func _on_export_pressed() -> void:
 	save_profiles()
 	if not _cli_runner.is_valid():
@@ -559,6 +634,20 @@ func _on_export_pressed() -> void:
 			args = ["export-windows", "--out", str(p.get("outDir", "build/windows")), "--name", str(p.get("exeName", "Game")), "--configuration", str(p.get("configuration", "Release"))]
 			if bool(p.get("writeReport", true)):
 				args.append("--write-report")
+		"linux":
+			args = ["export-linux", "--out", str(p.get("outDir", "build/linux")), "--name", str(p.get("exeName", "Game")), "--arch", str(p.get("arch", "x86_64"))]
+			if bool(p.get("bundleDotnet", true)):
+				args.append("--bundle-dotnet")
+			if bool(p.get("tarGz", true)):
+				args.append("--tar-gz")
+			if bool(p.get("writeReport", true)):
+				args.append("--write-report")
+		"apple":
+			var apple_tgt: String = str(p.get("target", "macos")).strip_edges().to_lower()
+			var apple_cmd: String = "prepare-ios" if apple_tgt == "ios" else "export-macos"
+			args = [apple_cmd, "--out", str(p.get("outDir", "build/apple")), "--name", str(p.get("appName", "Game")), "--bundle-id", str(p.get("bundleId", "com.godotcsx.game"))]
+		"harmonyos":
+			args = ["prepare-harmonyos-next", "--out", str(p.get("outDir", "build/harmonyos-next")), "--bundle-name", str(p.get("bundleName", "com.godotcsx.game")), "--orientation", str(p.get("orientation", "landscape"))]
 		"android":
 			args = ["export-android", "--out", str(p.get("outApk", "build/android/Game-release.apk")), "--archs", str(p.get("archs", "arm64")), "--package-name", str(p.get("packageName", "com.godotcsx.game"))]
 			if bool(p.get("writeReport", true)):

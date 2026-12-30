@@ -10,7 +10,7 @@
 ### 1.1 基础开发环境
 - **Godot 4.6.2 官方标准版**（Windows `Godot_v4.6.2-stable_win64_console.exe` / 桌面编辑器，无需 `.NET` 版 Godot，零引擎编辑器修改）
 - **`.NET 10` SDK**（用于编译无限制 C# 13 业务程序集与 Roslyn 元数据生成器）
-- **Node.js `20.0.0+`**（运行 `godotcsx-cli` 全部 15 个商业子命令）
+- **Node.js `20.0.0+`**（运行 `godotcsx-cli` 全部 20 个商业子命令）
 - **VS Code + C# Dev Kit / C# 扩展**（可选，支持 `F5` CoreCLR 源码断点调试）
 
 ### 1.2 平台导出可选环境
@@ -184,12 +184,31 @@ npm run godotcsx -- export-web-h5 --project samples/squash-the-creeps-3d --chann
 - 严格 CSP（零内联 `<script>`、零 `eval`）、首屏触控音频自动解锁、自动生成 `_headers`（Cloudflare Pages/Netlify）、`vercel.json` 与 `nginx-brotli.conf` 预压缩流式配置；
 - 完整引擎 `godot.wasm.br` 仅 **`7.1061 MB`**，`godot.pck.br` 为 **`7.3736 MB`**，业务改代码无需重编 WASM。
 
-### 6.3 Android（双架构 `arm64-v8a` + `x86_64` 签名 `.apk`）
+### 6.3 Android（双架构 `arm64-v8a` + `x86_64` 签名 `.apk` 与 `android-run` 真机联调）
 ```powershell
 npm run godotcsx -- export-android --project samples/squash-the-creeps-3d --archs arm64,x86_64 --package-name com.godotcsx.squashthecreeps3d --out dist/squash3d-android/SquashTheCreeps3D.apk --write-report
+npm run godotcsx -- android-run --project samples/squash-the-creeps-3d --apk dist/squash3d-android/SquashTheCreeps3D.apk --package-name com.godotcsx.squashthecreeps3d --reverse-port 18080 --if-online --json
 ```
 - 基于官方未修改 `android_release.apk` 模板注入 NDK `28.1` `16 KB` 页对齐 `GDExtension`（`libgodotcsx_runtime.android.template_release.*.so`）与微软官方 `.NET 10` Mono Android 运行时；
-- 导出后自动执行 `apksigner` v2/v3 验签、ZIP `16 KB` `.so` 对齐与防泄漏审计（双架构签名 `.apk` 实测 `66.7646 MB`）。
+- 导出后自动执行 `apksigner` v2/v3 验签、ZIP `16 KB` `.so` 对齐与防泄漏审计（双架构签名 `.apk` 实测 `66.7646 MB`）；
+- `android-run` 支持 `adb install -r`、`adb reverse tcp:<port> tcp:<port>`（供真机直连开发机本地热更服务）、`logcat` C# 异常栈采集及无设备时的 `--if-online` 优雅跳过。
+
+### 6.3b Linux / Steam Deck、macOS Universal、iOS 合规热更与 HarmonyOS NEXT
+原生 `GDExtension`（`native/godotcsx_runtime/`，提供 `CMakeLists.txt` + `SConstruct` 双构建系统）现已覆盖 POSIX 桌面 CoreCLR（`dlopen("libhostfxr.so" / "libhostfxr.dylib")`）与无 JIT 移动平台纯解释器模式（`MONO_AOT_MODE_INTERP_ONLY`，兼容 Apple App Store 与 HarmonyOS NEXT 无 `RUN_DYN_CODE` 权限要求且保留完整 C# `.dll` 热更新）：
+
+```powershell
+# Linux / Steam Deck（官方 ELF64 x86_64 + 自包含 .NET 10 + 纯 LF launch.sh + .tar.gz 实测 60.9282 MB）
+npm run godotcsx -- export-linux --project samples/squash-the-creeps-3d --out dist/linux/SquashTheCreeps3D --name SquashTheCreeps3D --arch x86_64 --bundle-dotnet --tar-gz --write-report
+
+# macOS Universal（官方 .app 180.3269 MB / .zip 60.9753 MB）
+npm run godotcsx -- export-macos --project samples/squash-the-creeps-3d --out dist/macos --name SquashTheCreeps3D --bundle-id com.godotcsx.squashthecreeps3d
+
+# Apple iOS Stage（MONO_AOT_MODE_INTERP_ONLY 合规热更工程舞台）
+npm run godotcsx -- prepare-ios --project samples/squash-the-creeps-3d --out dist/ios-stage --name SquashTheCreeps3D --bundle-id com.godotcsx.squashthecreeps3d
+
+# 华为鸿蒙 HarmonyOS NEXT（DevEco Studio Stage 模型，严格三段式包名校验，rawfile 11.4530 MB）
+npm run godotcsx -- prepare-harmonyos-next --project samples/squash-the-creeps-3d --out dist/harmonyos-next --bundle-name com.godotcsx.squashthecreeps3d --orientation landscape
+```
 
 ### 6.4 微信、抖音及国内 13 平台小游戏与厂商快游戏（`.rpk`）
 `export-minigame` 与 `audit-minigame` 原生支持国内 **13 大主流小游戏与快游戏平台**（共享同一套 `godot.wasm.br = 7.1061 MB` 完整 2D+3D 引擎静态模板，零 WASM 重编）：
