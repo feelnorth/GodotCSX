@@ -14,6 +14,22 @@ const PLATFORM_IDS: PackedStringArray = [
 	"hotupdate",
 ]
 
+const MINIGAME_13_PLATFORMS: PackedStringArray = [
+	"wechat",
+	"douyin",
+	"kuaishou",
+	"bilibili",
+	"qq",
+	"alipay",
+	"taobao",
+	"meituan",
+	"oppo",
+	"vivo",
+	"xiaomi",
+	"huawei",
+	"honor",
+]
+
 var _cli_runner: Callable = Callable()
 var _profiles: Dictionary = {}
 var _active_platform: String = "windows"
@@ -73,9 +89,11 @@ func _default_profiles() -> Dictionary:
 			"zip": true,
 		},
 		"wechat": {
+			"targetPlatform": "wechat",
 			"outDir": "build/wechat-minigame",
 			"orientation": "landscape",
 			"appId": "touristappid",
+			"packageName": "com.godotcsx.quickgame.demo",
 			"remoteUrl": "",
 		},
 		"hotupdate": {
@@ -97,7 +115,7 @@ func _platform_display_name(platform_id: String) -> String:
 		"web_h5":
 			return I18n.t("WebGL2 / 出海 H5 [5 渠道]", "WebGL2 / Overseas H5 [5 Channels]")
 		"wechat":
-			return I18n.t("微信小游戏 [本地分包 / 远程 CDN]", "WeChat MiniGame [Local / Remote CDN]")
+			return I18n.t("国内小游戏 / 快游戏 [13 平台 · 微信 / 抖音 / .rpk]", "Domestic MiniGames / QuickGames [13 Platforms]")
 		"hotupdate":
 			return I18n.t("C# 热更新 [HotUpdate]", "C# HotUpdate [Dual-Slot]")
 		_:
@@ -346,6 +364,20 @@ func _add_bool_field(key: String, label_text: String, current_val: bool) -> void
 	_form_controls[key] = cb
 
 
+static func get_minigame_quota_hint(target_platform: String) -> String:
+	var pid: String = target_platform.strip_edges().to_lower()
+	var is_30mb: bool = pid in ["wechat", "douyin", "kuaishou", "bilibili", "qq"]
+	var is_rpk: bool = pid in ["oppo", "vivo", "xiaomi", "huawei", "honor"]
+	var total_mb: String = "30.0000 MB" if is_30mb else "20.0000 MB"
+	var sub_mb: String = "20.0000 MB" if is_30mb else "16.0000 MB"
+	var kind: String = "QuickGame .rpk" if is_rpk else "MiniGame"
+	return "Platform=%s (%s) | Main <= 4.0000 MB | Subpackage <= %s | Total <= %s" % [pid, kind, sub_mb, total_mb]
+
+
+func get_supported_minigame_platforms() -> PackedStringArray:
+	return MINIGAME_13_PLATFORMS
+
+
 func _render_active_form() -> void:
 	if _form_container == null:
 		return
@@ -376,9 +408,21 @@ func _render_active_form() -> void:
 			_add_option_field("scaleMode", I18n.t("画布适配 (--scale-mode)", "Scale Mode (--scale-mode)"), PackedStringArray(["responsive", "fit-landscape", "fit-portrait"]), str(p.get("scaleMode", "responsive")))
 			_add_bool_field("zip", I18n.t("打包渠道分发 ZIP (--zip)", "Create Channel ZIP (--zip)"), bool(p.get("zip", true)))
 		"wechat":
+			var cur_mg: String = str(p.get("targetPlatform", "wechat"))
+			_add_option_field("targetPlatform", I18n.t("目标小游戏/快游戏平台 (13 平台)", "Target MiniGame/QuickGame (13 Platforms)"), MINIGAME_13_PLATFORMS, cur_mg)
+			var quota_lbl := Label.new()
+			quota_lbl.name = "MiniGameQuotaHintLabel"
+			quota_lbl.text = get_minigame_quota_hint(cur_mg)
+			_form_container.add_child(quota_lbl)
+			if _form_controls.has("targetPlatform") and _form_controls["targetPlatform"] is OptionButton:
+				var mg_opt: OptionButton = _form_controls["targetPlatform"] as OptionButton
+				mg_opt.item_selected.connect(func(idx: int) -> void:
+					quota_lbl.text = get_minigame_quota_hint(mg_opt.get_item_text(idx))
+				)
 			_add_text_field("outDir", I18n.t("输出目录 (--out)", "Output Directory (--out)"), str(p.get("outDir", "build/wechat-minigame")))
 			_add_option_field("orientation", I18n.t("屏幕方向 (--orientation)", "Orientation (--orientation)"), PackedStringArray(["landscape", "portrait"]), str(p.get("orientation", "landscape")))
-			_add_text_field("appId", I18n.t("AppID (--app-id，占位 touristappid)", "AppID (--app-id, placeholder touristappid)"), str(p.get("appId", "touristappid")))
+			_add_text_field("appId", I18n.t("AppID (--app-id，占位不入库)", "AppID (--app-id, placeholder only)"), str(p.get("appId", "touristappid")))
+			_add_text_field("packageName", I18n.t("快游戏包名 (.rpk --package-name)", "QuickGame Package (.rpk --package-name)"), str(p.get("packageName", "com.godotcsx.quickgame.demo")))
 			_add_text_field("remoteUrl", I18n.t("远程 CDN URL（留空=本地分包）", "Remote CDN URL (empty = local subpackage)"), str(p.get("remoteUrl", "")))
 		"hotupdate":
 			_add_text_field("outDir", I18n.t("输出目录 (--out)", "Output Directory (--out)"), str(p.get("outDir", "build/hotupdate")))
@@ -468,18 +512,28 @@ func _on_close_requested() -> void:
 	hide()
 
 
+func _resolve_selected_minigame_platform() -> String:
+	_capture_form_into_profiles()
+	var mg_p: Dictionary = _profiles.get("wechat", {}) as Dictionary
+	var plat: String = str(mg_p.get("targetPlatform", "wechat")).strip_edges().to_lower()
+	return plat if MINIGAME_13_PLATFORMS.has(plat) else "wechat"
+
+
 func _on_audit_pressed() -> void:
 	if not _cli_runner.is_valid():
 		return
-	var res: Dictionary = _cli_runner.call(["audit-minigame", "--platform", "wechat", "--json"])
-	_append_log("[AUDIT] " + str(res.get("output", res.get("error", ""))))
+	var plat: String = _resolve_selected_minigame_platform()
+	var res: Dictionary = _cli_runner.call(["audit-minigame", "--platform", plat, "--json"])
+	_append_log("[AUDIT %s] %s" % [plat, str(res.get("output", res.get("error", "")))])
 
 
 func _on_devtools_pressed() -> void:
 	if not _cli_runner.is_valid():
 		return
-	var res: Dictionary = _cli_runner.call(["open-devtools", "--platform", "wechat"])
-	_append_log("[DEVTOOLS] " + str(res.get("output", res.get("error", ""))))
+	var plat: String = _resolve_selected_minigame_platform()
+	var dt_plat: String = "douyin" if plat == "douyin" else "wechat"
+	var res: Dictionary = _cli_runner.call(["open-devtools", "--platform", dt_plat])
+	_append_log("[DEVTOOLS %s] %s" % [dt_plat, str(res.get("output", res.get("error", "")))])
 
 
 func _on_open_output_pressed() -> void:
@@ -521,13 +575,18 @@ func _on_export_pressed() -> void:
 			if bool(p.get("zip", true)):
 				args.append("--zip")
 		"wechat":
+			var mg_plat: String = _resolve_selected_minigame_platform()
 			args = [
 				"export-minigame",
-				"--platform", "wechat",
-				"--out", str(p.get("outDir", "build/wechat-minigame")),
+				"--platform", mg_plat,
+				"--out", str(p.get("outDir", "build/" + mg_plat + "-minigame")),
 				"--orientation", str(p.get("orientation", "landscape")),
 				"--app-id", str(p.get("appId", "touristappid")),
 			]
+			var pkg_name: String = str(p.get("packageName", "")).strip_edges()
+			if not pkg_name.is_empty():
+				args.append("--package-name")
+				args.append(pkg_name)
 			var rurl: String = str(p.get("remoteUrl", "")).strip_edges()
 			if not rurl.is_empty():
 				args.append("--remote-url")

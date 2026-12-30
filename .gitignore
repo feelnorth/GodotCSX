@@ -32,6 +32,8 @@ libs/godotcsx/
 *.dylib
 *.exe
 *.apk
+*.rpk
+*.pem
 *.keystore
 *.jks
 *.idsig

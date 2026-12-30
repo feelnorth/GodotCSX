@@ -54,8 +54,27 @@ function toFiniteNumber(value, fallback = 0) {
 class Stage0MiniGameHost {
   constructor(platform = globalThis, options = {}) {
     this.platform = platform;
-    this.api = options.api || platform.wx || platform.tt;
-    this.wasm = platform.WXWebAssembly || platform.TTWebAssembly || this.api?.WXWebAssembly;
+    const detectedNamespace = options.api
+      ? null
+      : (platform.tt ? { id: "douyin", api: platform.tt }
+        : platform.wx ? { id: "wechat", api: platform.wx }
+          : platform.ks ? { id: "kuaishou", api: platform.ks }
+            : platform.bl ? { id: "bilibili", api: platform.bl }
+              : platform.qq ? { id: "qq", api: platform.qq }
+                : platform.mt ? { id: "meituan", api: platform.mt }
+                  : platform.my ? { id: "alipay", api: platform.my }
+                    : platform.qg ? { id: "oppo", api: platform.qg }
+                      : null);
+    this.platformId = String(
+      options.platformId ||
+      platform.__GODOTCSX_PLATFORM_ID__ ||
+      (detectedNamespace ? detectedNamespace.id : "wechat")
+    ).trim().toLowerCase();
+    this.api = options.api || (detectedNamespace ? detectedNamespace.api : (platform.wx || platform.tt || platform.ks || platform.bl || platform.qq || platform.mt || platform.my || platform.qg));
+    this.wasm = platform.WXWebAssembly || platform.TTWebAssembly || this.api?.WXWebAssembly || this.api?.TTWebAssembly || platform.WebAssembly;
+    this.keyboardStats = { keyDowns: 0, keyUps: 0, lastKey: "", lastCode: "" };
+    this._platformBridgeTasks = new Map();
+    this._platformBridgeNextId = 1;
     this.createModule = options.createModule;
     this.arguments = Array.isArray(options.arguments)
       ? options.arguments.slice()
@@ -677,6 +696,8 @@ class Stage0MiniGameHost {
     safeSetProperty(platform, "__godotcsxHostAudioCommand", (actionCode, sourceCode, triggerSeq) =>
       this.handleHostAudioCommand(actionCode, sourceCode, triggerSeq));
     safeSetProperty(platform, "__godotcsxHostSaveStorage", this.createHostSaveStorageBridge(api));
+    safeSetProperty(platform, "__GodotCSXPlatformBridge", this.createPlatformSdkBridge(api));
+    this._bindEagerHostKeyboard();
     this.log(`GODOTCSX_AUDIO_CAPABILITIES=${JSON.stringify(this.audioCapabilities)}`);
     if (!platform.performance) safeSetProperty(platform, "performance", { now: () => this.monotonicNowMs() });
 
@@ -764,6 +785,8 @@ class Stage0MiniGameHost {
       case "touchmove": return { channel: "touchmove", on: "onTouchMove", off: "offTouchMove" };
       case "touchend": return { channel: "touchend", on: "onTouchEnd", off: "offTouchEnd" };
       case "touchcancel": return { channel: "touchcancel", on: "onTouchCancel", off: "offTouchCancel" };
+      case "keydown": return { channel: "keydown", on: "onKeyDown", off: "offKeyDown" };
+      case "keyup": return { channel: "keyup", on: "onKeyUp", off: "offKeyUp" };
       case "resize": return { channel: "resize", on: "onWindowResize", off: "offWindowResize" };
       case "blur": return { channel: "hide", on: "onHide", off: "offHide" };
       case "focus": return { channel: "show", on: "onShow", off: "offShow" };
@@ -783,6 +806,8 @@ class Stage0MiniGameHost {
     const handler = event => {
       if (spec.channel === "touchstart" || spec.channel === "touchmove" || spec.channel === "touchend" || spec.channel === "touchcancel") {
         this.handleWxTouch(spec.channel, event || {}, (event && event.__godotcsxSource) || "wx-platform");
+      } else if (spec.channel === "keydown" || spec.channel === "keyup") {
+        this.handleHostKeyEvent(spec.channel, event || {});
       } else if (spec.channel === "hide") {
         this.handleWxHide(event || {}, (event && event.__godotcsxSource) || "wx-platform");
       } else if (spec.channel === "show") {
@@ -795,6 +820,334 @@ class Stage0MiniGameHost {
     if (typeof this.api[spec.on] === "function") {
       this.api[spec.on](handler);
     }
+  }
+
+  _bindEagerHostKeyboard() {
+    if (!this.api) return;
+    if (typeof this.api.onKeyDown === "function") {
+      this._bindWxChannel({ channel: "keydown", on: "onKeyDown", off: "offKeyDown" });
+    }
+    if (typeof this.api.onKeyUp === "function") {
+      this._bindWxChannel({ channel: "keyup", on: "onKeyUp", off: "offKeyUp" });
+    }
+  }
+
+  handleHostKeyEvent(eventName, rawEvent = {}) {
+    const rawKey = String(rawEvent.key ?? rawEvent.code ?? "");
+    const rawCode = String(rawEvent.code ?? rawEvent.key ?? "");
+    const keyMap = {
+      Space: { key: " ", code: "Space", keyCode: 32 },
+      " ": { key: " ", code: "Space", keyCode: 32 },
+      Enter: { key: "Enter", code: "Enter", keyCode: 13 },
+      ArrowUp: { key: "ArrowUp", code: "ArrowUp", keyCode: 38 },
+      ArrowDown: { key: "ArrowDown", code: "ArrowDown", keyCode: 40 },
+      ArrowLeft: { key: "ArrowLeft", code: "ArrowLeft", keyCode: 37 },
+      ArrowRight: { key: "ArrowRight", code: "ArrowRight", keyCode: 39 },
+      KeyW: { key: "w", code: "KeyW", keyCode: 87 },
+      KeyA: { key: "a", code: "KeyA", keyCode: 65 },
+      KeyS: { key: "s", code: "KeyS", keyCode: 83 },
+      KeyD: { key: "d", code: "KeyD", keyCode: 68 },
+    };
+    const mapped = keyMap[rawCode] || keyMap[rawKey] || {
+      key: rawKey || "Unidentified",
+      code: rawCode || rawKey || "Unidentified",
+      keyCode: Number(rawEvent.keyCode || 0),
+    };
+    if (eventName === "keydown") this.keyboardStats.keyDowns++;
+    else this.keyboardStats.keyUps++;
+    this.keyboardStats.lastKey = mapped.key;
+    this.keyboardStats.lastCode = mapped.code;
+    const dispatched = this._dispatchToListeners(eventName, target => ({
+      type: eventName,
+      key: mapped.key,
+      code: mapped.code,
+      keyCode: mapped.keyCode,
+      which: mapped.keyCode,
+      repeat: Boolean(rawEvent.repeat),
+      altKey: Boolean(rawEvent.altKey),
+      ctrlKey: Boolean(rawEvent.ctrlKey),
+      shiftKey: Boolean(rawEvent.shiftKey),
+      metaKey: Boolean(rawEvent.metaKey),
+      location: 0,
+      target: this.canvas,
+      currentTarget: target,
+      timeStamp: this.monotonicNowMs(),
+      cancelable: true,
+      preventDefault() {},
+      stopPropagation() {},
+    }));
+    if ((eventName === "keydown" && this.keyboardStats.keyDowns === 1) || (eventName === "keyup" && this.keyboardStats.keyUps === 1)) {
+      this.log(`GODOTCSX_HOST_KEY_BRIDGE=PASS platform=${this.platformId} type=${eventName} code=${mapped.code} listeners=${dispatched}`);
+    }
+    return dispatched;
+  }
+
+  createPlatformSdkBridge(api) {
+    const host = this;
+    const platformId = this.platformId || "wechat";
+    const quickGameIds = new Set(["oppo", "vivo", "xiaomi", "huawei", "honor"]);
+    const family = quickGameIds.has(platformId) ? "quickgame-rpk" : "minigame";
+
+    const readSysInfo = () => {
+      try {
+        if (api && typeof api.getSystemInfoSync === "function") return api.getSystemInfoSync() || {};
+      } catch {}
+      try {
+        if (api && typeof api.getWindowInfo === "function") return api.getWindowInfo() || {};
+      } catch {}
+      return {};
+    };
+
+    const settleTask = (taskId, obj) => {
+      host._platformBridgeTasks.set(taskId, JSON.stringify(obj));
+    };
+
+    return {
+      getPlatformInfoJson() {
+        const sys = readSysInfo();
+        const winW = toFiniteNumber(sys.windowWidth ?? sys.screenWidth, host.windowMetrics.width);
+        const winH = toFiniteNumber(sys.windowHeight ?? sys.screenHeight, host.windowMetrics.height);
+        const dpr = toFiniteNumber(sys.pixelRatio, host.windowMetrics.pixelRatio);
+        let appId = "";
+        try {
+          if (api && typeof api.getAccountInfoSync === "function") {
+            appId = String(api.getAccountInfoSync()?.miniProgram?.appId || "");
+          }
+        } catch {}
+        return JSON.stringify({
+          platformId,
+          family,
+          isMock: false,
+          appId: appId || String(host.platform.__GODOTCSX_APP_ID__ || ""),
+          hostVersion: String(sys.SDKVersion || sys.version || sys.platformVersionName || "1.0.0"),
+          screenWidth: Math.round(winW),
+          screenHeight: Math.round(winH),
+          pixelRatio: dpr,
+        });
+      },
+      getSafeAreaJson() {
+        const sys = readSysInfo();
+        const winW = toFiniteNumber(sys.windowWidth ?? sys.screenWidth, host.windowMetrics.width);
+        const winH = toFiniteNumber(sys.windowHeight ?? sys.screenHeight, host.windowMetrics.height);
+        const sa = sys.safeArea || null;
+        if (sa && typeof sa === "object") {
+          const left = Math.max(0, toFiniteNumber(sa.left, 0));
+          const top = Math.max(0, toFiniteNumber(sa.top, 0));
+          const right = Math.max(0, winW - toFiniteNumber(sa.right, winW));
+          const bottom = Math.max(0, winH - toFiniteNumber(sa.bottom, winH));
+          return JSON.stringify({ left, top, right, bottom });
+        }
+        return JSON.stringify({ left: 0, top: 0, right: 0, bottom: 0 });
+      },
+      vibrateShort(style) {
+        const typeStr = String(style || "medium").toLowerCase();
+        if (api && typeof api.vibrateShort === "function") {
+          try {
+            api.vibrateShort({ type: typeStr });
+            return true;
+          } catch {}
+        }
+        return false;
+      },
+      getKeyStatsJson() {
+        return JSON.stringify(host.keyboardStats);
+      },
+      beginTask(action, payloadJson) {
+        const taskId = `ptask_${host._platformBridgeNextId++}`;
+        let payload = {};
+        try {
+          payload = payloadJson ? JSON.parse(String(payloadJson)) : {};
+        } catch {}
+        const t0 = host.monotonicNowMs();
+
+        if (action === "login") {
+          if (api && typeof api.login === "function") {
+            try {
+              api.login({
+                force: Boolean(payload.force),
+                success(res) {
+                  settleTask(taskId, {
+                    success: true,
+                    platformId,
+                    code: String((res && (res.code || res.authCode || res.token)) || `${platformId}-code`),
+                    anonymousCode: String((res && res.anonymousCode) || ""),
+                    mockUserId: "",
+                    error: "",
+                  });
+                },
+                fail(err) {
+                  settleTask(taskId, {
+                    success: false,
+                    platformId,
+                    code: "",
+                    anonymousCode: "",
+                    mockUserId: "",
+                    error: String((err && (err.errMsg || err.message)) || "login_failed"),
+                  });
+                },
+              });
+              return taskId;
+            } catch (err) {
+              settleTask(taskId, { success: false, platformId, code: "", anonymousCode: "", mockUserId: "", error: String(err?.message || err) });
+              return taskId;
+            }
+          }
+          settleTask(taskId, { success: false, platformId, code: "", anonymousCode: "", mockUserId: "", error: "host_login_unavailable" });
+          return taskId;
+        }
+
+        if (action === "rewardedAd") {
+          const adUnitId = String(payload.adUnitId || "");
+          if (api && typeof api.createRewardedVideoAd === "function") {
+            try {
+              const ad = api.createRewardedVideoAd({ adUnitId, simulateAbort: Boolean(payload.simulateAbort) });
+              let settled = false;
+              const finish = obj => {
+                if (settled) return;
+                settled = true;
+                settleTask(taskId, {
+                  adUnitId,
+                  elapsedMs: roundMs(Math.max(0, host.monotonicNowMs() - t0)) || 0,
+                  ...obj,
+                });
+              };
+              if (ad && typeof ad.onClose === "function") {
+                ad.onClose(res => {
+                  const ended = res === undefined || res === null ? true : Boolean(res.isEnded);
+                  finish({ success: true, rewardGranted: ended, error: "" });
+                });
+              }
+              if (ad && typeof ad.onError === "function") {
+                ad.onError(err => {
+                  finish({ success: false, rewardGranted: false, error: String((err && (err.errMsg || err.message)) || "ad_error") });
+                });
+              }
+              const showRes = ad && typeof ad.show === "function" ? ad.show() : null;
+              if (showRes && typeof showRes.catch === "function") {
+                showRes.catch(err => finish({ success: false, rewardGranted: false, error: String((err && (err.errMsg || err.message)) || "ad_show_failed") }));
+              }
+              return taskId;
+            } catch (err) {
+              settleTask(taskId, { success: false, rewardGranted: false, adUnitId, elapsedMs: 0, error: String(err?.message || err) });
+              return taskId;
+            }
+          }
+          settleTask(taskId, { success: false, rewardGranted: false, adUnitId, elapsedMs: 0, error: "host_rewarded_ad_unavailable" });
+          return taskId;
+        }
+
+        if (action === "payment") {
+          const orderId = String(payload.orderId || "");
+          const productId = String(payload.productId || "");
+          const amountCents = Math.trunc(toFiniteNumber(payload.amountCents, 0));
+          const payFn = api && (api.requestGamePayment || api.requestMidasPayment || api.pay || api.requestPayment);
+          if (typeof payFn === "function") {
+            try {
+              payFn.call(api, {
+                orderId,
+                productId,
+                buyQuantity: Math.max(1, Math.round(amountCents / 100)),
+                amountCents,
+                currency: String(payload.currency || "CNY"),
+                success(res) {
+                  settleTask(taskId, {
+                    success: true,
+                    orderId,
+                    productId,
+                    amountCents,
+                    transactionId: String((res && (res.transactionId || res.orderNo || res.tradeNo)) || `${platformId}-tx-${orderId}`),
+                    error: "",
+                  });
+                },
+                fail(err) {
+                  settleTask(taskId, {
+                    success: false,
+                    orderId,
+                    productId,
+                    amountCents,
+                    transactionId: "",
+                    error: String((err && (err.errMsg || err.message)) || "payment_failed"),
+                  });
+                },
+              });
+              return taskId;
+            } catch (err) {
+              settleTask(taskId, { success: false, orderId, productId, amountCents, transactionId: "", error: String(err?.message || err) });
+              return taskId;
+            }
+          }
+          settleTask(taskId, { success: false, orderId, productId, amountCents, transactionId: "", error: "host_payment_unavailable" });
+          return taskId;
+        }
+
+        if (action === "share") {
+          const title = String(payload.title || "");
+          const query = String(payload.query || "");
+          const imageUrl = String(payload.imageUrl || "");
+          if (api && typeof api.shareAppMessage === "function") {
+            try {
+              let settled = false;
+              const done = (ok, errMsg = "") => {
+                if (settled) return;
+                settled = true;
+                settleTask(taskId, { success: ok, title, query, error: errMsg });
+              };
+              api.shareAppMessage({
+                title,
+                query,
+                imageUrl,
+                success() { done(true); },
+                fail(err) { done(false, String((err && (err.errMsg || err.message)) || "share_failed")); },
+              });
+              // WeChat wx.shareAppMessage does not always invoke success callback synchronously
+              setTimeout(() => done(true), 20);
+              return taskId;
+            } catch (err) {
+              settleTask(taskId, { success: false, title, query, error: String(err?.message || err) });
+              return taskId;
+            }
+          }
+          settleTask(taskId, { success: false, title, query, error: "host_share_unavailable" });
+          return taskId;
+        }
+
+        if (action === "leaderboard") {
+          const boardId = String(payload.boardId || "default");
+          const score = Math.trunc(toFiniteNumber(payload.score, 0));
+          const extraJson = String(payload.extraJson || "");
+          const kv = [{ key: boardId, value: JSON.stringify({ score, extra: extraJson }) }];
+          const reportFn = api && (api.setUserCloudStorage || api.setImRankData);
+          if (typeof reportFn === "function") {
+            try {
+              reportFn.call(api, {
+                KVDataList: kv,
+                dataType: 0,
+                value: String(score),
+                zoneId: boardId,
+                success() { settleTask(taskId, { success: true }); },
+                fail() { settleTask(taskId, { success: false }); },
+              });
+              return taskId;
+            } catch {
+              settleTask(taskId, { success: false });
+              return taskId;
+            }
+          }
+          settleTask(taskId, { success: false });
+          return taskId;
+        }
+
+        settleTask(taskId, { success: false, error: `unknown_action:${action}` });
+        return taskId;
+      },
+      pollTask(taskId) {
+        const key = String(taskId || "");
+        if (!host._platformBridgeTasks.has(key)) return "";
+        const val = host._platformBridgeTasks.get(key);
+        host._platformBridgeTasks.delete(key);
+        return val;
+      },
+    };
   }
 
   _unbindWxChannel(spec) {
@@ -2059,6 +2412,7 @@ class Stage0MiniGameHost {
 
   createHostSaveStorageBridge(api) {
     const keyRe = /^[A-Za-z0-9_-]{1,64}$/;
+    const useObjectArgStorage = this.platformId === "alipay" || this.platformId === "taobao" || (api && api === this.platform.my);
     const hasSyncStorage = Boolean(
       api &&
       typeof api.setStorageSync === "function" &&
@@ -2081,13 +2435,14 @@ class Stage0MiniGameHost {
     };
     const slotFilePath = (dir, slotKey) => `${dir}/${slotKey}.txt`;
     return {
-      backend: hasSyncStorage ? "wx.storageSync" : "wx.userDataFs",
+      backend: hasSyncStorage ? (useObjectArgStorage ? "my.storageSync" : `${this.platformId}.storageSync`) : `${this.platformId}.userDataFs`,
       writeText(slotKey, fullKey, text) {
         if (!keyRe.test(String(slotKey || ""))) return false;
         const payload = String(text ?? "");
         if (hasSyncStorage) {
           try {
-            api.setStorageSync(fullKey, payload);
+            if (useObjectArgStorage) api.setStorageSync({ key: fullKey, data: payload });
+            else api.setStorageSync(fullKey, payload);
             return true;
           } catch {}
         }
@@ -2111,7 +2466,8 @@ class Stage0MiniGameHost {
         if (!keyRe.test(String(slotKey || ""))) return null;
         if (hasSyncStorage) {
           try {
-            const val = api.getStorageSync(fullKey);
+            const raw = useObjectArgStorage ? api.getStorageSync({ key: fullKey }) : api.getStorageSync(fullKey);
+            const val = useObjectArgStorage && raw && typeof raw === "object" ? raw.data : raw;
             if (typeof val === "string" && val.length > 0) return val;
             return null;
           } catch {}
@@ -2129,7 +2485,8 @@ class Stage0MiniGameHost {
         if (!keyRe.test(String(slotKey || ""))) return false;
         if (hasSyncStorage) {
           try {
-            const val = api.getStorageSync(fullKey);
+            const raw = useObjectArgStorage ? api.getStorageSync({ key: fullKey }) : api.getStorageSync(fullKey);
+            const val = useObjectArgStorage && raw && typeof raw === "object" ? raw.data : raw;
             return typeof val === "string" && val.length > 0;
           } catch {}
         }
@@ -2150,7 +2507,8 @@ class Stage0MiniGameHost {
         if (!keyRe.test(String(slotKey || ""))) return false;
         if (hasSyncStorage) {
           try {
-            api.removeStorageSync(fullKey);
+            if (useObjectArgStorage) api.removeStorageSync({ key: fullKey });
+            else api.removeStorageSync(fullKey);
             return true;
           } catch {}
         }

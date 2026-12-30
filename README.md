@@ -25,7 +25,8 @@
 - **100% 无限制现代 `.NET 10` / C# 13 与 `944` 个全量引擎类**：由官方 `extension_api.json` 全量生成 `namespace Godot` 强类型绑定，业务项目可自由使用 `try / catch / finally`、`using`、`async / await`、`ToSignal(...)`、`System.Linq`、`System.Text.Json`、泛型、委托事件与常规反射，彻底取消零 IL 与语法限制。
 - **开发期保状态 HMR 热重载 & VS Code `F5` CoreCLR 断点调试**：编辑器态不加载 CoreCLR、不锁 `.dll`；运行期通过 `godotcsx-cli build --watch` 增量编译，在**不重启 Godot 进程**的情况下保留 `[Export]` 与 `[PersistState]` 字段及 3D 节点状态并秒级生效新代码（实测 `1995.67 ms`）。
 - **生产期双槽 `Godot.HotUpdate` 真实 C# `.dll` 代码 + `.pck` 资源热更新与崩溃自动回滚**：业务 `<Game>.dll` 与宿主彻底解耦，通过 `slot-a` / `slot-b` 原子切换 + 纯托管 RFC 6234 SHA-256 校验 + 单调 `versionCode` 保护 + 启动前连续 3 次崩溃自动回滚（`BeginBootAttempt` / `CheckAndUpdateAsync` / `MarkBootHealthy` / `Rollback`），**无需重新编译 `.exe` 或 `godot.wasm.br`**。
-- **对齐 `GodotTSX` 的 15 命令 `godotcsx-cli`、独立离线发行体系与 `GodotCSX Studio` 发布中心**：内置编辑器底部工作台、`F5` 运行前 `_build()` 编译报错定位、`760 × 540` 一键安装与环境向导（`Installer`，纯 GDScript 强校验 `SHA256SUMS.txt` 并离线安装 `libs/godotcsx/` + `GodotCSX.Runtime.1.1.0.nupkg`）、`1060 × 700` 独立全平台构建发布中心、`GodotCSXUniversalExporter` 自动防虚胖裁剪（含自动剥离 `libs/godotcsx/**` 与 `*.nupkg`）与 `audit-minigame` 包体/PCK/移动端 `ETC2/ASTC` 贴图防黑块体检器。
+- **对齐 `GodotTSX` 的 15 命令 `godotcsx-cli`、独立离线发行体系与 `GodotCSX Studio` 发布中心**：内置编辑器底部工作台、`F5` 运行前 `_build()` 编译报错定位、`760 × 540` 一键安装与环境向导（`Installer`，纯 GDScript 强校验 `SHA256SUMS.txt` 并离线安装 `libs/godotcsx/` + `GodotCSX.Runtime.1.1.0.nupkg`）、`1060 × 700` 独立全平台构建发布中心（内置 13 小游戏/快游戏下拉与实时 `MB` 配额提示）、`GodotCSXUniversalExporter` 自动防虚胖裁剪（自动剥离 `libs/godotcsx/**`、`*.nupkg`、`*.rpk`、`*.pem`）与 `audit-minigame` 包体/PCK/移动端 `ETC2/ASTC` 贴图防黑块体检器。
+- **国内 13 平台小游戏/快游戏矩阵（抖音优先）与统一 `Godot.PlatformSdk`**：`export-minigame` / `audit-minigame` 完整覆盖 **微信、抖音（`tt.*` / `TTWebAssembly` / `ttfile://user` / PC `tt.onKeyDown` / 抖音开发者工具探测）、快手、B站、QQ、支付宝、淘宝、美团** 及 **OPPO、vivo、小米、华为、荣耀（自动签发 `.rpk`）** 共 13 平台，完整 2D+3D 引擎本地分包（`~15.10 MB`）一次性通过 `20.0000 MB` 与 `30.0000 MB` 两档上限；内置强类型 `Godot.PlatformSdk`（登录、激励视频完播发奖/中途关闭不发奖、内购、分享、排行榜、短震动、安全区 `SafeAreaInsets`），零 `eval` / 零 WASM 重编即可跨端运行，桌面/编辑器 `F5` 自带可配置本地 Mock。
 
 > **全局度量规范**：本仓库全部文档、基准表与验收报告中，一切包体、分包与内存指标统一使用 **`MB`（`1 MB = 1,048,576 bytes`）**，耗时统一使用 **`ms`**（除 Android 操作系统专有名词 `16 KB` 页对齐外，文件体积严禁使用 `KB`）。
 
@@ -42,7 +43,9 @@
 | **PC（Windows x86_64 `.exe`）** | 官方 Godot 4.6.2 + `GDExtension`（CoreCLR `.NET 10`） | 3 轮 3D 踩怪 + 60 实体压测 | `PASS` | `v1.0.0 → v1.1.0` + 篡改拦截 + 回滚（`0` `.exe` 重编） | **PASS** |
 | **Web（WebGL2 流式 H5）** | 完整引擎 Web 静态模板 + Mono `.NET 10` 动态装载 | Chrome WebGL2 3 轮 + 60 实体压测 | `PASS` | `v1.0.0 → v1.1.0` + 篡改拦截 + 回滚（`0` WASM 重编） | **PASS** |
 | **Android（双架构 `.apk`）** | 官方 Godot 4.6.2 + `GDExtension`（Mono `.NET 10` `arm64`+`x86_64`） | `16 KB` ELF & ZIP 对齐 + `apksigner` v2/v3 | 兼容 `user://` | `hotupdate-build --target android` 清单与 SHA-256 校验通过 | **PASS** |
-| **微信小游戏（本地分包 / CDN）** | 完整引擎微信 WASM 分包（`strict` & `strict-full` 扫描全通） | Chrome Worker 3 轮 + 触控 + 60 实体压测 + **真实微信开发者工具 IDE（SDK `3.18.3`、`0` fatal）** | `PASS` | `v1.0.0 → v1.1.0` + 篡改拦截 + 回滚（`0` WASM 重编） | **PASS** |
+| **微信小游戏（本地分包 / CDN）** | 完整引擎微信 WASM 分包（`strict` & `strict-full` 扫描全通） | Chrome Worker 3 轮 + 触控 + 60 实体压测 + `PlatformSdk` + **真实微信开发者工具 IDE（SDK `3.18.3`、`0` fatal）** | `PASS` | `v1.0.0 → v1.1.0` + 篡改拦截 + 回滚（`0` WASM 重编） | **PASS** |
+| **抖音小游戏（`douyin` · `tt.*`）** | 完整引擎 `TTWebAssembly` + `ttfile://user` + PC `tt.onKeyDown` | Chrome `douyin-worker` 3 轮 + 60 实体压测 + `PlatformSdk` (`platform=douyin`) + 抖音开发者工具自动探测 | `PASS` | `v1.0.0 → v1.1.0` + 篡改拦截 + 3 次崩溃回滚（`0` WASM 重编） | **PASS** |
+| **其余 11 大国内小游戏 & 厂商快游戏（`.rpk`）** | 快手 / B站 / QQ / 支付宝 / 淘宝 / 美团 + OPPO / vivo / 小米 / 华为 / 荣耀（签名 `.rpk` `14.6182–14.6184 MB`） | 完整 2D+3D 本地分包 **`15.10 MB`** 一次性通过 `20.0000 MB` & `30.0000 MB` 双档配额体检 | 兼容 `my.*` / `qg.*` | 统一 `hotupdate-build --target minigame` | **PASS** |
 
 > 历史 2D `aot-strip` 示范工程 [`samples/commercial-2d-game/`](./samples/commercial-2d-game/project.godot)（《星陨先锋 StarfallVanguard》）完整保留，全部既有 23 组历史回归单测 100% 持续绿灯。
 

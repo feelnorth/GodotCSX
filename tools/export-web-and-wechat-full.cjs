@@ -6,6 +6,8 @@ const crypto = require('node:crypto');
 const zlib = require('node:zlib');
 const { spawnSync } = require('node:child_process');
 const { packPckV3 } = require('../stage0/web/editor/pck-tools.cjs');
+const { getPlatformSpec, buildPlatformConfigFiles } = require('./godotcsx-cli/minigame-platforms.cjs');
+const { buildSignedRpkPackage } = require('./godotcsx-cli/rpk-builder.cjs');
 
 const REPO_ROOT = path.resolve(__dirname, '..');
 const MINIGAME_SRC_DIR = path.join(REPO_ROOT, 'stage0', 'minigame');
@@ -67,6 +69,53 @@ function ensureMetadataGeneratorDll(dotnetExe, projectDir) {
   return metaDll;
 }
 
+function refreshRuntimeDllInBclBundle(bclGzBuf, runtimeDllPath) {
+  if (!runtimeDllPath || !fs.existsSync(runtimeDllPath)) return bclGzBuf;
+  const freshDll = fs.readFileSync(runtimeDllPath);
+  const raw = zlib.gunzipSync(bclGzBuf);
+  if (raw.length < 8 || raw.toString('ascii', 0, 4) !== 'GCSX') return bclGzBuf;
+  const count = raw.readUInt32LE(4);
+  let off = 8;
+  const entries = [];
+  let replaced = false;
+  let unchanged = false;
+  for (let i = 0; i < count; i++) {
+    const nLen = raw.readUInt16LE(off);
+    off += 2;
+    const name = raw.toString('utf8', off, off + nLen);
+    off += nLen;
+    const dLen = raw.readUInt32LE(off);
+    off += 4;
+    const data = raw.subarray(off, off + dLen);
+    off += dLen;
+    if (name === 'GodotCSX.Runtime.dll') {
+      if (data.equals(freshDll)) {
+        unchanged = true;
+      }
+      entries.push({ name, data: freshDll });
+      replaced = true;
+    } else {
+      entries.push({ name, data });
+    }
+  }
+  if (unchanged) return bclGzBuf;
+  if (!replaced) entries.unshift({ name: 'GodotCSX.Runtime.dll', data: freshDll });
+  const chunks = [];
+  const header = Buffer.alloc(8);
+  header.write('GCSX', 0, 'ascii');
+  header.writeUInt32LE(entries.length, 4);
+  chunks.push(header);
+  for (const e of entries) {
+    const nb = Buffer.from(e.name, 'utf8');
+    const nl = Buffer.alloc(2);
+    nl.writeUInt16LE(nb.length, 0);
+    const dl = Buffer.alloc(4);
+    dl.writeUInt32LE(e.data.length, 0);
+    chunks.push(nl, nb, dl, e.data);
+  }
+  return zlib.gzipSync(Buffer.concat(chunks), { level: 9 });
+}
+
 function collectProjectPckEntries(projectDir, templateDir, assemblyName, assemblyDllPath) {
   const entries = new Map();
   const skipDirs = new Set(['bin', 'obj', '.godot', '.godotcsx', 'addons', 'libs', 'build', 'dist', 'export_templates', 'godotcsx_android', 'tools_check', '.git', 'node_modules']);
@@ -115,13 +164,18 @@ function collectProjectPckEntries(projectDir, templateDir, assemblyName, assembl
   // Business <Game>.dll is packed into .pck and loaded dynamically via Assembly.Load(byte[]) — NEVER baked into WASM!
   entries.set(`.godotcsx/bin/${assemblyName}.dll`, fs.readFileSync(assemblyDllPath));
 
-  // Reusable template BCL bundle + runtimeconfig.json
+  // Reusable template BCL bundle + runtimeconfig.json (auto-sync newer GodotCSX.Runtime.dll if present)
   const rtDir = path.join(templateDir, 'runtime');
   const bclBundle = path.join(rtDir, 'bcl-bundle.gz');
   const rtCfg = path.join(rtDir, 'GodotCSX.WebTemplateHost.runtimeconfig.json');
   if (!fs.existsSync(bclBundle)) throw new Error(`Missing template BCL bundle: ${bclBundle}`);
   if (!fs.existsSync(rtCfg)) throw new Error(`Missing template runtimeconfig.json: ${rtCfg}`);
-  entries.set('.godotcsx/runtime/bcl-bundle.gz', fs.readFileSync(bclBundle));
+  const candidateRtDll = [
+    path.join(path.dirname(assemblyDllPath), 'GodotCSX.Runtime.dll'),
+    path.join(projectDir, '.godotcsx', 'bin', 'GodotCSX.Runtime.dll'),
+  ].find(p => fs.existsSync(p));
+  const bclBuf = refreshRuntimeDllInBclBundle(fs.readFileSync(bclBundle), candidateRtDll);
+  entries.set('.godotcsx/runtime/bcl-bundle.gz', bclBuf);
   entries.set('.godotcsx/runtime/GodotCSX.WebTemplateHost.runtimeconfig.json', fs.readFileSync(rtCfg));
 
   return entries;
@@ -194,6 +248,8 @@ function buildDesktopWebIndexHtml(projectTitle) {
       ["save-reset", "GODOTCSX_SAVE_RESET"],
       ["expect-prev-save", "GODOTCSX_EXPECT_PREV_SAVE"],
       ["touch-probe", "GODOTCSX_TOUCH_PROBE"],
+      ["verify-platform-sdk", "GODOTCSX_VERIFY_PLATFORM_SDK"],
+      ["platform-mock", "GODOTCSX_PLATFORM_MOCK"],
     ];
     for (const [paramKey, envName] of envForwardKeys) {
       if (params.has(paramKey)) {
@@ -223,16 +279,26 @@ function buildDesktopWebIndexHtml(projectTitle) {
 `;
 }
 
-function buildMiniGameFullIndexJs(remoteConfig) {
+function buildMiniGameFullIndexJs(remoteConfig, platformSpec) {
+  const pid = (platformSpec && platformSpec.id) || 'wechat';
+  const ns = (platformSpec && platformSpec.apiNamespace) || 'wx';
   return `'use strict';
 
 const { Stage0MiniGameHost } = require('./code/runtime.js');
 const remoteConfig = ${JSON.stringify(remoteConfig, null, 2)};
+const targetPlatformId = ${JSON.stringify(pid)};
+const targetApiNamespace = ${JSON.stringify(ns)};
 
-function installWxFetchPolyfill(platform, api) {
+function resolveHostApi(platform, explicitApi) {
+  if (explicitApi) return explicitApi;
+  if (platform && platform[targetApiNamespace]) return platform[targetApiNamespace];
+  return platform.wx || platform.tt || platform.ks || platform.bl || platform.qq || platform.mt || platform.my || platform.qg;
+}
+
+function installHostFetchPolyfill(platform, api) {
   if (typeof platform.fetch === 'function') return;
   if (!api || typeof api.request !== 'function') return;
-  platform.fetch = function wxFetchPolyfill(url, opts) {
+  platform.fetch = function hostFetchPolyfill(url, opts) {
     const reqOpts = opts || {};
     return new Promise((resolve, reject) => {
       api.request({
@@ -334,16 +400,17 @@ function attachRemotePackSupport(host) {
 }
 
 function startMiniGame(platform = globalThis, options = {}) {
-  const api = options.api || platform.wx || platform.tt;
-  installWxFetchPolyfill(platform, api);
-  const host = new Stage0MiniGameHost(platform, options);
+  const api = resolveHostApi(platform, options.api);
+  platform.__GODOTCSX_PLATFORM_ID__ = options.platformId || targetPlatformId;
+  installHostFetchPolyfill(platform, api);
+  const host = new Stage0MiniGameHost(platform, { ...options, api, platformId: options.platformId || targetPlatformId });
   attachRemotePackSupport(host);
   return host.boot().catch(error => {
     host.fail(error);
   });
 }
 
-module.exports = { startMiniGame, remoteConfig };
+module.exports = { startMiniGame, remoteConfig, targetPlatformId, targetApiNamespace };
 `;
 }
 
@@ -370,9 +437,13 @@ function exportWebAndWeChatFull(options) {
   const configuration = options.configuration || 'Release';
   const skipDotnetBuild = Boolean(options.skipDotnetBuild);
   const remoteUrl = options.remoteUrl ? String(options.remoteUrl).trim() : '';
-  const maxMainMB = Number(options.maxMainMB ?? 4.0);
-  const maxGodotSubpackageMB = Number(options.maxGodotSubpackageMB ?? 20.0);
-  const maxTotalMB = Number(options.maxTotalMB ?? 30.0);
+  const platformSpec = getPlatformSpec(options.platform || 'wechat');
+  const orientation = String(options.orientation || 'landscape').trim().toLowerCase() === 'portrait' ? 'portrait' : 'landscape';
+  const appId = String(options.appId || platformSpec.placeholderAppId).trim() || platformSpec.placeholderAppId;
+  const packageName = String(options.packageName || platformSpec.placeholderAppId).trim() || platformSpec.placeholderAppId;
+  const maxMainMB = Number(options.maxMainMB ?? platformSpec.quotasMB.maxMainPackageMB);
+  const maxGodotSubpackageMB = Number(options.maxGodotSubpackageMB ?? platformSpec.quotasMB.maxSubpackageMB);
+  const maxTotalMB = Number(options.maxTotalMB ?? platformSpec.quotasMB.maxTotalPackageMB);
 
   if (!options.project || !fs.existsSync(projectDir)) {
     throw new Error(`Invalid --project directory: ${projectDir}`);
@@ -449,8 +520,8 @@ function exportWebAndWeChatFull(options) {
   fs.writeFileSync(path.join(webDir, 'godot.pck'), pckBuf);
   fs.writeFileSync(path.join(webDir, 'index.html'), buildDesktopWebIndexHtml(assemblyName), 'utf8');
 
-  // Step 4: Write WeChat MiniGame package (local subpackage or --remote-url CDN cache mode)
-  const pkgDir = path.join(outputDir, 'wechat-minigame');
+  // Step 4: Write Target MiniGame / QuickGame package (local subpackage or --remote-url CDN cache mode)
+  const pkgDir = path.join(outputDir, platformSpec.outputSubdir);
   fs.rmSync(pkgDir, { recursive: true, force: true });
   fs.mkdirSync(path.join(pkgDir, 'code', 'vendor'), { recursive: true });
   fs.mkdirSync(path.join(pkgDir, 'subpackage', 'godot'), { recursive: true });
@@ -461,7 +532,9 @@ function exportWebAndWeChatFull(options) {
   }
 
   fs.copyFileSync(path.join(MINIGAME_SRC_DIR, 'game.js'), path.join(pkgDir, 'game.js'));
-  fs.copyFileSync(path.join(MINIGAME_SRC_DIR, 'project.config.json'), path.join(pkgDir, 'project.config.json'));
+  if (platformSpec.family === 'quickgame-rpk') {
+    fs.copyFileSync(path.join(MINIGAME_SRC_DIR, 'game.js'), path.join(pkgDir, 'main.js'));
+  }
   fs.copyFileSync(path.join(MINIGAME_SRC_DIR, 'runtime.js'), path.join(pkgDir, 'code', 'runtime.js'));
   fs.copyFileSync(path.join(MINIGAME_SRC_DIR, 'data-patch-runtime.js'), path.join(pkgDir, 'code', 'data-patch-runtime.js'));
   fs.copyFileSync(path.join(MINIGAME_SRC_DIR, 'vendor', 'tweetnacl-1.0.3.nacl-fast.min.js'), path.join(pkgDir, 'code', 'vendor', 'tweetnacl-1.0.3.nacl-fast.min.js'));
@@ -481,20 +554,26 @@ function exportWebAndWeChatFull(options) {
   if (epilogue < 0) {
     throw new Error('Template godot.runtime.js missing Emscripten module export footer');
   }
-  runtimeTransformed = `${runtimeTransformed.slice(0, epilogue)}\nmodule.exports = globalThis.GodotCSXCreateModule;\n`;
+  const multiHostPrefix = 'const wx = (typeof globalThis.wx !== "undefined" ? globalThis.wx : (globalThis.tt || globalThis.ks || globalThis.bl || globalThis.qq || globalThis.mt || globalThis.my || globalThis.qg));\n';
+  runtimeTransformed = `${multiHostPrefix}${runtimeTransformed.slice(0, epilogue)}\nmodule.exports = globalThis.GodotCSXCreateModule;\n`;
   fs.writeFileSync(path.join(pkgDir, 'code', 'godot.runtime.js'), runtimeTransformed, 'utf8');
 
-  const gameJson = {
-    deviceOrientation: 'landscape',
-    showStatusBar: false,
-    subpackages: remoteUrl
-      ? [{ name: 'godot', root: 'subpackage/godot/' }]
-      : [
-          { name: 'godot', root: 'subpackage/godot/' },
-          { name: 'assets', root: 'subpackage/assets/' },
-        ],
-  };
-  fs.writeFileSync(path.join(pkgDir, 'game.json'), `${JSON.stringify(gameJson, null, 2)}\n`, 'utf8');
+  const subpackages = remoteUrl
+    ? [{ name: 'godot', root: 'subpackage/godot/' }]
+    : [
+        { name: 'godot', root: 'subpackage/godot/' },
+        { name: 'assets', root: 'subpackage/assets/' },
+      ];
+  const cfgFiles = buildPlatformConfigFiles(platformSpec, {
+    projectName: assemblyName,
+    appId,
+    packageName,
+    orientation,
+    subpackages,
+  });
+  for (const [fname, text] of Object.entries(cfgFiles)) {
+    fs.writeFileSync(path.join(pkgDir, fname), text, 'utf8');
+  }
 
   const remoteConfig = remoteUrl
     ? {
@@ -512,7 +591,7 @@ function exportWebAndWeChatFull(options) {
         pckSizeMB: toMB(pckBuf.length),
       };
 
-  fs.writeFileSync(path.join(pkgDir, 'index.js'), buildMiniGameFullIndexJs(remoteConfig), 'utf8');
+  fs.writeFileSync(path.join(pkgDir, 'index.js'), buildMiniGameFullIndexJs(remoteConfig, platformSpec), 'utf8');
   fs.copyFileSync(path.join(tplSubDir, 'godot.wasm.br'), path.join(pkgDir, 'subpackage', 'godot', 'godot.wasm.br'));
 
   let remoteCdnPckPath = null;
@@ -528,6 +607,9 @@ function exportWebAndWeChatFull(options) {
   // Write package-identity.js for DevTools & telemetry consistency
   const pkgIdentity = {
     schema: 1,
+    platform: platformSpec.id,
+    family: platformSpec.family,
+    apiNamespace: platformSpec.apiNamespace,
     profile: 'full-engine-v3',
     variant: 'full-dynamic',
     moduleProfile: 'full-engine-v3',
@@ -540,7 +622,21 @@ function exportWebAndWeChatFull(options) {
   };
   fs.writeFileSync(path.join(pkgDir, 'code', 'package-identity.js'), `'use strict';\nmodule.exports = ${JSON.stringify(pkgIdentity, null, 2)};\n`, 'utf8');
 
-  // Measure WeChat package sizes in MB (1 MB = 1,048,576 bytes)
+  // Build signed .rpk package for QuickGame platforms (oppo/vivo/xiaomi/huawei/honor)
+  let rpkInfo = null;
+  if (platformSpec.family === 'quickgame-rpk') {
+    rpkInfo = buildSignedRpkPackage({
+      projectDir,
+      stageDir: pkgDir,
+      platformId: platformSpec.id,
+      packageName,
+      outRpkPath: path.join(outputDir, `${packageName}.rpk`),
+      privateKeyPath: options.privateKeyPath,
+      certificatePath: options.certificatePath,
+    });
+  }
+
+  // Measure target package sizes in MB (1 MB = 1,048,576 bytes)
   const godotSubBytes = sumDirectoryBytes(path.join(pkgDir, 'subpackage', 'godot'));
   const assetsSubBytes = remoteUrl ? 0 : sumDirectoryBytes(path.join(pkgDir, 'subpackage', 'assets'));
   const totalPkgBytes = sumDirectoryBytes(pkgDir);
@@ -556,6 +652,7 @@ function exportWebAndWeChatFull(options) {
     godotSubpackageMB: toMB(godotSubBytes),
     assetsSubpackageMB: toMB(assetsSubBytes),
     totalPackageMB: toMB(totalPkgBytes),
+    rpkSizeMB: rpkInfo ? rpkInfo.rpkSizeMB : null,
   };
 
   const budgets = {
@@ -573,7 +670,7 @@ function exportWebAndWeChatFull(options) {
 
   if (!budgets.allPassed) {
     throw new Error(
-      `WeChat MiniGame full-engine package exceeded quota: main=${sizesMB.mainPackageMB}/${maxMainMB} MB, ` +
+      `${platformSpec.displayName} full-engine package exceeded quota: main=${sizesMB.mainPackageMB}/${maxMainMB} MB, ` +
       `godotSub=${sizesMB.godotSubpackageMB}/${maxGodotSubpackageMB} MB, total=${sizesMB.totalPackageMB}/${maxTotalMB} MB`
     );
   }
@@ -613,6 +710,9 @@ function exportWebAndWeChatFull(options) {
 
   const exportManifest = {
     schemaVersion: 1,
+    platform: platformSpec.id,
+    family: platformSpec.family,
+    apiNamespace: platformSpec.apiNamespace,
     profile: 'full-engine-v3',
     unitStandard: 'MB (1 MB = 1,048,576 bytes), ms',
     exportedAtUtc: new Date().toISOString(),
@@ -620,7 +720,9 @@ function exportWebAndWeChatFull(options) {
     remoteMode: Boolean(remoteUrl),
     wasmRebuilt: false,
     webDir,
+    miniGameDir: pkgDir,
     wechatMiniGameDir: pkgDir,
+    rpkInfo,
     remoteCdnPckPath,
     timingsMs: {
       dotnetBuildAndMetadataMs: dotnetBuildMs,

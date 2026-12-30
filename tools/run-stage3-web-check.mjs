@@ -11,7 +11,7 @@ const toMB = bytes => Number((bytes / BYTES_PER_MB).toFixed(4));
 
 function parseArgs(argv) {
   const opts = {
-    mode: 'desktop', // 'desktop' | 'minigame-worker'
+    mode: 'desktop', // 'desktop' | 'minigame-worker' | 'douyin-worker'
     rootDir: '',
     outputPath: '',
     chromeExe: '',
@@ -88,10 +88,10 @@ function safeResolve(baseDir, relPath) {
   return full;
 }
 
-function buildWorkerHarnessHtml() {
+function buildWorkerHarnessHtml(mode) {
   return `<!doctype html>
 <html>
-<head><meta charset="utf-8"><title>GodotCSX Stage3 MiniGame Worker Harness</title></head>
+<head><meta charset="utf-8"><title>GodotCSX Stage4 MiniGame Worker Harness (${mode})</title></head>
 <body>
 <canvas id="canvas" width="640" height="360"></canvas>
 <script>
@@ -113,12 +113,22 @@ function buildWorkerHarnessHtml() {
 </html>`;
 }
 
-function buildWorkerHarnessJs() {
+function buildWorkerHarnessJs(mode = 'minigame-worker') {
+  const isDouyin = mode === 'douyin-worker';
+  const apiGlobalName = isDouyin ? 'tt' : 'wx';
+  const wasmGlobalName = isDouyin ? 'TTWebAssembly' : 'WXWebAssembly';
+  const userDataRoot = isDouyin ? 'ttfile://user' : 'wxfile://usr';
+  const platformId = isDouyin ? 'douyin' : 'wechat';
+  const wasmPassMarker = isDouyin ? 'GODOTCSX_TT_WASM_PATH=PASS' : 'GODOTCSX_WX_WASM_PATH=PASS';
+
   return `'use strict';
 const nativeWasm = globalThis.WebAssembly;
 const nativeCrypto = globalThis.crypto;
 const nativeRaf = globalThis.requestAnimationFrame.bind(globalThis);
 const nativeCaf = globalThis.cancelAnimationFrame.bind(globalThis);
+const HOST_PLATFORM_ID = ${JSON.stringify(platformId)};
+const USER_DATA_ROOT = ${JSON.stringify(userDataRoot)};
+const IS_DOUYIN = ${JSON.stringify(isDouyin)};
 
 for (const level of ['log', 'warn', 'error']) {
   console[level] = (...values) => {
@@ -145,10 +155,12 @@ function wxFsSync(method, relPath, bodyBytes) {
   return { status: xhr.status, text: xhr.responseText };
 }
 
-function normalizeWxPath(filePath) {
+function normalizeHostPath(filePath) {
   const s = String(filePath || '').replace(/\\\\/g, '/');
-  if (s.startsWith('wxfile://usr/')) return s.slice('wxfile://usr/'.length);
-  if (s === 'wxfile://usr') return '';
+  for (const prefix of ['wxfile://usr/', 'ttfile://user/', 'ksfile://usr/', 'internal://files/']) {
+    if (s.startsWith(prefix)) return s.slice(prefix.length);
+  }
+  if (s === 'wxfile://usr' || s === 'ttfile://user' || s === 'ksfile://usr' || s === 'internal://files') return '';
   return s.replace(/^\\/+/, '');
 }
 
@@ -188,12 +200,41 @@ function makeRequire(baseRelDir) {
 }
 
 onmessage = async ({ data }) => {
+  // Assert true Worker isolation before runtime shim boots (no unauthorized window.document!)
+  const hadUnauthorizedDom = (typeof globalThis.document !== 'undefined');
+  if (IS_DOUYIN) {
+    if (hadUnauthorizedDom) {
+      console.error('GODOTCSX_DOUYIN_WORKER_ISOLATED=FAIL reason=unexpected_dom_document');
+    } else {
+      console.log('GODOTCSX_DOUYIN_WORKER_ISOLATED=PASS userData=' + USER_DATA_ROOT);
+    }
+  }
+
   globalThis.__GODOTCSX_EXTRA_ARGS__ = Array.isArray(data.extraArgs) ? data.extraArgs : [];
-  globalThis.wx = {
-    env: { USER_DATA_PATH: 'wxfile://usr' },
+  const keyDownHandlers = new Set();
+  const keyUpHandlers = new Set();
+
+  const hostApi = {
+    env: { USER_DATA_PATH: USER_DATA_ROOT },
     createCanvas: () => data.canvas,
-    getWindowInfo: () => ({ windowWidth: 640, windowHeight: 360, pixelRatio: 1, platform: 'devtools' }),
-    getSystemInfoSync: () => ({ windowWidth: 640, windowHeight: 360, pixelRatio: 1, platform: 'devtools', SDKVersion: '3.7.0' }),
+    getWindowInfo: () => ({
+      windowWidth: 640,
+      windowHeight: 360,
+      pixelRatio: 1,
+      platform: 'devtools',
+      safeArea: { left: 20, top: 36, right: 620, bottom: 348 },
+    }),
+    getSystemInfoSync: () => ({
+      windowWidth: 640,
+      windowHeight: 360,
+      pixelRatio: 1,
+      platform: 'devtools',
+      SDKVersion: IS_DOUYIN ? '3.50.0-tt' : '3.7.0',
+      safeArea: { left: 20, top: 36, right: 620, bottom: 348 },
+    }),
+    getAccountInfoSync: () => ({
+      miniProgram: { appId: IS_DOUYIN ? 'tt0000000000000000' : 'touristappid' },
+    }),
     requestAnimationFrame: nativeRaf,
     cancelAnimationFrame: nativeCaf,
     getRandomValues({ length, success }) {
@@ -209,26 +250,27 @@ onmessage = async ({ data }) => {
     getFileSystemManager() {
       return {
         mkdirSync(dirPath) {
-          wxFsSync('PUT', normalizeWxPath(dirPath));
+          wxFsSync('PUT', normalizeHostPath(dirPath));
         },
         writeFileSync(filePath, content) {
           let bytes;
           if (content instanceof ArrayBuffer) bytes = new Uint8Array(content);
           else if (ArrayBuffer.isView(content)) bytes = new Uint8Array(content.buffer, content.byteOffset, content.byteLength);
           else bytes = new TextEncoder().encode(String(content));
-          const res = wxFsSync('POST', normalizeWxPath(filePath), bytes);
+          const res = wxFsSync('POST', normalizeHostPath(filePath), bytes);
           if (res.status < 200 || res.status >= 300) throw new Error('writeFileSync failed: ' + filePath);
         },
         readFileSync(filePath, encoding) {
-          const norm = normalizeWxPath(filePath);
+          const norm = normalizeHostPath(filePath);
           const res = wxFsSync('GET', norm);
           if (res.status < 200 || res.status >= 300) throw new Error('readFileSync ENOENT: ' + filePath);
           if (encoding === 'utf8') return new TextDecoder().decode(new Uint8Array(res.data));
           return res.data;
         },
         readFile({ filePath, success, fail }) {
-          const url = String(filePath).startsWith('wxfile://usr/')
-            ? '/__s3/wxfs?path=' + encodeURIComponent(normalizeWxPath(filePath))
+          const isUserFile = String(filePath).startsWith('wxfile://usr/') || String(filePath).startsWith('ttfile://user/');
+          const url = isUserFile
+            ? '/__s3/wxfs?path=' + encodeURIComponent(normalizeHostPath(filePath))
             : '/' + String(filePath).replace(/^\\/+/, '');
           fetch(url)
             .then(r => { if (!r.ok) throw new Error('readFile HTTP ' + r.status + ' for ' + filePath); return r.arrayBuffer(); })
@@ -236,12 +278,12 @@ onmessage = async ({ data }) => {
             .catch(fail);
         },
         readdirSync(dirPath) {
-          const res = wxFsSync('OPTIONS', normalizeWxPath(dirPath));
+          const res = wxFsSync('OPTIONS', normalizeHostPath(dirPath));
           if (res.status < 200 || res.status >= 300) throw new Error('readdirSync ENOENT: ' + dirPath);
           return JSON.parse(res.text || '[]');
         },
         unlinkSync(filePath) {
-          wxFsSync('DELETE', normalizeWxPath(filePath));
+          wxFsSync('DELETE', normalizeHostPath(filePath));
         },
       };
     },
@@ -255,6 +297,48 @@ onmessage = async ({ data }) => {
         })
         .catch(err => fail({ errMsg: err.message || String(err) }));
     },
+    login({ success }) {
+      setTimeout(() => success && success({
+        code: HOST_PLATFORM_ID + '-auth-code-001',
+        anonymousCode: HOST_PLATFORM_ID + '-anon-001',
+      }), 8);
+    },
+    createRewardedVideoAd({ adUnitId, simulateAbort }) {
+      let closeCb = null;
+      let errCb = null;
+      return {
+        onClose(cb) { closeCb = cb; },
+        onError(cb) { errCb = cb; },
+        show() {
+          return new Promise(resolve => {
+            setTimeout(() => {
+              resolve();
+              if (closeCb) closeCb({ isEnded: !simulateAbort });
+            }, 12);
+          });
+        },
+      };
+    },
+    requestGamePayment({ orderId, success }) {
+      setTimeout(() => success && success({ transactionId: HOST_PLATFORM_ID + '-tx-' + (orderId || '001') }), 8);
+    },
+    requestMidasPayment({ orderId, success }) {
+      setTimeout(() => success && success({ transactionId: HOST_PLATFORM_ID + '-tx-' + (orderId || '001') }), 8);
+    },
+    shareAppMessage({ success }) {
+      setTimeout(() => success && success({}), 8);
+    },
+    setUserCloudStorage({ success }) {
+      setTimeout(() => success && success({}), 8);
+    },
+    vibrateShort({ type, success }) {
+      if (success) success({});
+      return true;
+    },
+    onKeyDown(cb) { if (typeof cb === 'function') keyDownHandlers.add(cb); },
+    offKeyDown(cb) { keyDownHandlers.delete(cb); },
+    onKeyUp(cb) { if (typeof cb === 'function') keyUpHandlers.add(cb); },
+    offKeyUp(cb) { keyUpHandlers.delete(cb); },
     onTouchStart() {}, offTouchStart() {},
     onTouchMove() {}, offTouchMove() {},
     onTouchEnd() {}, offTouchEnd() {},
@@ -267,7 +351,9 @@ onmessage = async ({ data }) => {
     showToast() {},
   };
 
-  globalThis.WXWebAssembly = {
+  globalThis[${JSON.stringify(apiGlobalName)}] = hostApi;
+
+  globalThis[${JSON.stringify(wasmGlobalName)}] = {
     Memory: nativeWasm.Memory,
     Table: nativeWasm.Table,
     Global: nativeWasm.Global,
@@ -278,9 +364,9 @@ onmessage = async ({ data }) => {
     RuntimeError: nativeWasm.RuntimeError,
     instantiate(wasmPath, imports) {
       if (wasmPath !== 'subpackage/godot/godot.wasm.br') {
-        return Promise.reject(new Error('Unexpected WXWebAssembly path: ' + wasmPath));
+        return Promise.reject(new Error('Unexpected ' + ${JSON.stringify(wasmGlobalName)} + ' path: ' + wasmPath));
       }
-      console.log('GODOTCSX_WX_WASM_PATH=PASS');
+      console.log(${JSON.stringify(wasmPassMarker)});
       return fetch('/__s3/wasm')
         .then(r => { if (!r.ok) throw new Error('WASM HTTP ' + r.status); return r.arrayBuffer(); })
         .then(buf => nativeWasm.instantiate(buf, imports));
@@ -288,9 +374,23 @@ onmessage = async ({ data }) => {
   };
   delete globalThis.WebAssembly;
 
+  if (IS_DOUYIN) {
+    // Emit a real PC tt.onKeyDown / tt.onKeyUp probe shortly after runtime mounts its keyboard bridge!
+    setTimeout(() => {
+      for (const cb of keyDownHandlers) {
+        try { cb({ key: ' ', code: 'Space', keyCode: 32, repeat: false }); } catch {}
+      }
+      setTimeout(() => {
+        for (const cb of keyUpHandlers) {
+          try { cb({ key: ' ', code: 'Space', keyCode: 32, repeat: false }); } catch {}
+        }
+      }, 40);
+    }, 350);
+  }
+
   const rootRequire = makeRequire('');
   const entry = rootRequire('./index.js');
-  entry.startMiniGame(globalThis, { arguments: globalThis.__GODOTCSX_EXTRA_ARGS__ });
+  entry.startMiniGame(globalThis, { arguments: globalThis.__GODOTCSX_EXTRA_ARGS__, platformId: HOST_PLATFORM_ID });
 };
 `;
 }
@@ -309,13 +409,13 @@ async function startServer(opts) {
       res.setHeader('Cache-Control', 'no-store');
 
       if (url.pathname === '/__s3/harness.html') {
-        const html = buildWorkerHarnessHtml();
+        const html = buildWorkerHarnessHtml(opts.mode);
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
         res.end(html);
         return;
       }
       if (url.pathname === '/__s3/worker.js') {
-        const js = buildWorkerHarnessJs();
+        const js = buildWorkerHarnessJs(opts.mode);
         res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8' });
         res.end(js);
         return;
@@ -548,11 +648,12 @@ async function run() {
     // Resolve placeholder __ORIGIN__ inside query params or extraArgs
     const origin = `http://127.0.0.1:${port}`;
     const resolvedExtraArgs = opts.extraArgs.map(s => s.replace(/__ORIGIN__/g, origin));
-    const navUrl = new URL(opts.mode === 'minigame-worker' ? `${origin}/__s3/harness.html` : `${origin}/index.html`);
+    const isWorkerMode = opts.mode === 'minigame-worker' || opts.mode === 'douyin-worker';
+    const navUrl = new URL(isWorkerMode ? `${origin}/__s3/harness.html` : `${origin}/index.html`);
     for (const [k, v] of Object.entries(opts.queryParams)) {
       navUrl.searchParams.set(k, String(v).replace(/__ORIGIN__/g, origin));
     }
-    if (opts.mode === 'minigame-worker') {
+    if (isWorkerMode) {
       navUrl.searchParams.set('extra-args', JSON.stringify(resolvedExtraArgs));
     }
 

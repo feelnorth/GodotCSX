@@ -55,6 +55,9 @@ public partial class Main : Node
     [GodotNode("MobTimer")]
     private Timer? _mobTimer = null;
 
+    [GodotNode("UserInterface/HudRoot")]
+    private Control? _hudRoot = null;
+
     [GodotNode("UserInterface/HudRoot/ScoreLabel")]
     private ScoreLabel? _scoreLabel = null;
 
@@ -130,21 +133,33 @@ public partial class Main : Node
         }
 
         _hotUpdateBanner?.RefreshStatus(_rules.rulesVersion, _rules.bannerNote);
+        ApplySafeAreaInsetsToHud();
         UpdateHud();
 
         int autoPlayRounds = ReadIntOption("auto-play-rounds", "GODOTCSX_AUTO_PLAY_ROUNDS", 0);
         int stressMobs = ReadIntOption("stress-mobs", "GODOTCSX_STRESS_MOBS", StressMobBurst);
         bool hmrTest = System.Environment.GetEnvironmentVariable("GODOTCSX_HMR_TEST") == "1";
+        bool verifyPlatformSdk = ReadIntOption("verify-platform-sdk", "GODOTCSX_VERIFY_PLATFORM_SDK", 0) == 1;
 
-        if (autoPlayRounds > 0 || stressMobs > 0 || hmrTest)
+        if (autoPlayRounds > 0 || stressMobs > 0 || hmrTest || verifyPlatformSdk)
         {
-            _ = RunAutomatedScenarioAsync(autoPlayRounds, stressMobs, hmrTest);
+            _ = RunAutomatedScenarioAsync(autoPlayRounds, stressMobs, hmrTest, verifyPlatformSdk);
         }
         else
         {
             HotUpdate.MarkBootHealthy();
             _mobTimer?.Start();
         }
+    }
+
+    private void ApplySafeAreaInsetsToHud()
+    {
+        if (_hudRoot == null) return;
+        SafeAreaInsets insets = PlatformSdk.GetSafeAreaInsets();
+        _hudRoot.SetOffset(Side.Left, insets.Left);
+        _hudRoot.SetOffset(Side.Top, insets.Top);
+        _hudRoot.SetOffset(Side.Right, -insets.Right);
+        _hudRoot.SetOffset(Side.Bottom, -insets.Bottom);
     }
 
     public override void _UnhandledInput(InputEvent @event)
@@ -291,7 +306,7 @@ public partial class Main : Node
         _player.SetAutoPilotInput(moveDir, shouldJump);
     }
 
-    private async Task RunAutomatedScenarioAsync(int autoPlayRounds, int stressMobs, bool hmrTest)
+    private async Task RunAutomatedScenarioAsync(int autoPlayRounds, int stressMobs, bool hmrTest, bool verifyPlatformSdk = false)
     {
         try
         {
@@ -300,6 +315,16 @@ public partial class Main : Node
                 GD.PrintErr("SQUASH3D_RUN=FAIL reason=missing_scene_nodes");
                 FinishProcess(10);
                 return;
+            }
+
+            if (verifyPlatformSdk)
+            {
+                bool sdkOk = await RunPlatformSdkVerificationAsync();
+                if (!sdkOk)
+                {
+                    FinishProcess(25);
+                    return;
+                }
             }
 
             // 1. Verify multi-touch virtual joystick + JUMP button pipeline
@@ -503,6 +528,57 @@ public partial class Main : Node
         }
     }
 
+    private async Task<bool> RunPlatformSdkVerificationAsync()
+    {
+        PlatformInfo info = PlatformSdk.GetPlatformInfo();
+        SafeAreaInsets safe = PlatformSdk.GetSafeAreaInsets();
+        PlatformLoginResult login = await PlatformSdk.LoginAsync(new PlatformLoginOptions { Force = false });
+
+        // 1. Rewarded video watched to completion -> shield bonus granted (+50 score)
+        RewardedAdResult adCompleted = await PlatformSdk.ShowRewardedVideoAdAsync("adunit-squash3d-shield-reward");
+        int shieldBonus = adCompleted.Success && adCompleted.RewardGranted ? 50 : 0;
+
+        // 2. Rewarded video closed early (aborted) -> Success == true, RewardGranted == false (NO bonus!)
+        PlatformMockConfig savedMock = PlatformSdk.GetMockConfig();
+        bool prevGrant = savedMock.RewardedAdGrantsReward;
+        savedMock.RewardedAdGrantsReward = false;
+        RewardedAdResult adAborted = await PlatformSdk.ShowRewardedVideoAdAsync("adunit-squash3d-early-abort");
+        savedMock.RewardedAdGrantsReward = prevGrant;
+
+        PlatformPaymentResult pay = await PlatformSdk.RequestPaymentAsync(new PlatformPaymentOrder
+        {
+            OrderId = "ord-squash3d-001",
+            ProductId = "prod_shield_pack",
+            AmountCents = 600,
+            Currency = "CNY",
+            Description = "Squash3D Shield Pack",
+        });
+
+        PlatformShareResult share = await PlatformSdk.ShareAppMessageAsync(new PlatformSharePayload
+        {
+            Title = "Squash the Creeps 3D",
+            Query = "from=squash3d&mode=verify",
+        });
+
+        bool lbOk = await PlatformSdk.ReportLeaderboardScoreAsync("squash3d_best", Math.Max(100, _save.BestScore + shieldBonus));
+        bool vibOk = PlatformSdk.VibrateShort(VibrationStyle.Light);
+
+        bool allOk =
+            !string.IsNullOrWhiteSpace(info.PlatformId) &&
+            safe.Left >= 0f && safe.Top >= 0f && safe.Right >= 0f && safe.Bottom >= 0f &&
+            login.Success && !string.IsNullOrWhiteSpace(login.Code) &&
+            adCompleted.Success && adCompleted.RewardGranted && shieldBonus == 50 &&
+            adAborted.Success && !adAborted.RewardGranted &&
+            pay.Success && !string.IsNullOrWhiteSpace(pay.TransactionId) &&
+            share.Success &&
+            lbOk &&
+            vibOk;
+
+        GD.Print(string.Create(CultureInfo.InvariantCulture,
+            $"SQUASH3D_PLATFORM_SDK={(allOk ? "PASS" : "FAIL")} platform={info.PlatformId} family={info.Family} provider={PlatformSdk.GetActiveProviderName()} isMock={info.IsMock} safeTop={safe.Top:0.##} loginOk={login.Success} adGrant={adCompleted.RewardGranted} adAbortGrant={adAborted.RewardGranted} payOk={pay.Success} shareOk={share.Success} lbOk={lbOk} vibOk={vibOk}"));
+        return allOk;
+    }
+
     private async Task RunStressBenchmarkAsync(int mobCount, int targetFrames)
     {
         ClearAllMobs();
@@ -605,6 +681,7 @@ public partial class Main : Node
     {
         _roundSquashes++;
         _sessionTotalSquashes++;
+        PlatformSdk.VibrateShort(VibrationStyle.Light);
         int combo = _player?.CurrentCombo ?? 1;
         int earned = points + Math.Max(0, combo - 1) * _rules.comboBonus;
         _roundScore += earned;

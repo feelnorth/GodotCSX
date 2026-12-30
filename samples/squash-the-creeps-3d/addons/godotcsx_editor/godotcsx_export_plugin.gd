@@ -19,6 +19,7 @@ const UNIVERSAL_SKIP_PREFIXES: PackedStringArray = [
 const UNIVERSAL_SKIP_EXTENSIONS: PackedStringArray = [
 	".pdb",
 	".nupkg",
+	".rpk",
 	".key",
 	".keystore",
 	".jks",

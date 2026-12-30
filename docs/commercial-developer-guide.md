@@ -191,16 +191,48 @@ npm run godotcsx -- export-android --project samples/squash-the-creeps-3d --arch
 - 基于官方未修改 `android_release.apk` 模板注入 NDK `28.1` `16 KB` 页对齐 `GDExtension`（`libgodotcsx_runtime.android.template_release.*.so`）与微软官方 `.NET 10` Mono Android 运行时；
 - 导出后自动执行 `apksigner` v2/v3 验签、ZIP `16 KB` `.so` 对齐与防泄漏审计（双架构签名 `.apk` 实测 `66.7646 MB`）。
 
-### 6.4 微信小游戏（本地分包 & `--remote-url` CDN 双模式）
+### 6.4 微信、抖音及国内 13 平台小游戏与厂商快游戏（`.rpk`）
+`export-minigame` 与 `audit-minigame` 原生支持国内 **13 大主流小游戏与快游戏平台**（共享同一套 `godot.wasm.br = 7.1061 MB` 完整 2D+3D 引擎静态模板，零 WASM 重编）：
+- **8 大小程序/小游戏系**：`wechat`（`wx`，`<= 30.0000 MB`）、`douyin`（`tt` + `TTWebAssembly` + `ttfile://user` + PC `tt.onKeyDown`，`<= 30.0000 MB`）、`kuaishou`（`ks`，`<= 30.0000 MB`）、`bilibili`（`bl`，`<= 30.0000 MB`）、`qq`（`qq`，`<= 30.0000 MB`）、`alipay`（`my` 对象参数式存储，`mini.project.json`，`<= 20.0000 MB`）、`taobao`（`my`，`mini.project.json`，`<= 20.0000 MB`）、`meituan`（`mt` 小写分包目录，`<= 20.0000 MB`）；
+- **5 大手机厂商快游戏 `.rpk` 系**（`qg`，自动在 `.godotcsx/quickgame-cert/` 生成调试密钥并产出带 `META-INF/` 签名的 `<packageName>.rpk`，默认 `.gitignore` 且绝不打入 `.pck`）：`oppo`（`minPlatformVersion: 1090`）、`vivo`（`1080` + `minigame.config.json`）、`xiaomi`（`1080`）、`huawei`（`1078`）、`honor`（`1078`），总包上限 `<= 20.0000 MB`（实测《Squash the Creeps 3D》全本地分包 `15.10 MB`，签名 `.rpk` 仅 `14.6182 MB`，留有近 `5 MB` 余量）。
+
 ```powershell
-# 本地分包模式（主包 0.5280 MB / godot 分包 7.1061 MB / assets 分包 7.4482 MB / 总计 15.0822 MB）
+# 1. 抖音小游戏（本地分包 15.1009 MB，自动生成 project.config.json + game.json + tt.* 桥接）
+npm run godotcsx -- export-minigame --project samples/squash-the-creeps-3d --platform douyin --orientation landscape --out dist/squash3d-douyin
+npm run godotcsx -- audit-minigame --project samples/squash-the-creeps-3d --minigame-dir dist/squash3d-douyin/douyin-minigame --platform douyin --fail-on-error --json
+npm run godotcsx -- open-devtools --project samples/squash-the-creeps-3d --minigame-dir dist/squash3d-douyin/douyin-minigame --platform douyin
+
+# 2. OPPO / vivo / 华为等手机厂商快游戏（自动产出签名 .rpk，约 14.6182 MB）
+npm run godotcsx -- export-minigame --project samples/squash-the-creeps-3d --platform oppo --package-name com.godotcsx.squash3d --out dist/squash3d-oppo
+npm run godotcsx -- audit-minigame --project samples/squash-the-creeps-3d --minigame-dir dist/squash3d-oppo/oppo-quickgame --platform oppo --fail-on-error --json
+
+# 3. 微信小游戏本地分包与 --remote-url CDN 持久化缓存模式（本地仅 7.6340 MB）
 npm run godotcsx -- export-minigame --project samples/squash-the-creeps-3d --platform wechat --orientation landscape --out dist/squash3d-wechat
-
-# 远程 CDN 持久化缓存模式（本地总包仅 7.6340 MB，godot.pck 7.4482 MB 由 CDN 拉取并按 SHA-256 本地缓存）
 npm run godotcsx -- export-minigame --project samples/squash-the-creeps-3d --platform wechat --orientation landscape --remote-url https://cdn.example.com/squash3d/ --out dist/squash3d-wechat-remote
-
-# 发布前强制包体、PCK 归因与 ETC2/ASTC 贴图防黑块体检
 npm run godotcsx -- audit-minigame --project samples/squash-the-creeps-3d --minigame-dir dist/squash3d-wechat/wechat-minigame --platform wechat --fail-on-error --json
+```
+
+### 6.5 统一跨平台商业渠道 SDK（`Godot.PlatformSdk`）
+`GodotCSX.FullRuntime` 在 `namespace Godot` 中内置零第三方依赖、全异步强类型商业 SDK 门面 **`PlatformSdk`**（**零 `eval`、零 WASM 重编**）：
+- **编辑器 `F5` / Windows PC / 标准 Web H5**：内置确定性可配置 Local Mock（支持 `PlatformSdk.ConfigureMock(...)`、环境变量 `GODOTCSX_PLATFORM_MOCK` 或 `--platform-mock=...`），按 `F5` 即可联调登录、激励广告完播发奖 vs 中途关闭不发奖、内购回调与异形屏安全区 UI；
+- **13 大国内小游戏 / 快游戏**：通过 `JavaScriptBridge.Singleton.GetInterface("__GodotCSXPlatformBridge")`（纯属性代理调用，完全兼容严格 CSP 与微信/抖音禁用 `eval` 规范）无缝桥接 `wx.*` / `tt.*` / `ks.*` / `bl.*` / `qq.*` / `my.*` / `mt.*` / `qg.*` 宿主 API；
+- **Android 原生宿主**：默认读取 `DisplayServer.Singleton.GetDisplaySafeArea()` 与 `Input.Singleton.VibrateHandheld(...)`，并支持通过 `PlatformSdk.RegisterProvider(IPlatformSdkProvider)` 注入自定义原生渠道插件。
+
+```csharp
+// 1. 适配刘海屏与小游戏右上角胶囊安全区
+SafeAreaInsets safe = PlatformSdk.GetSafeAreaInsets();
+_hudRoot.SetOffset(Side.Left, safe.Left);
+_hudRoot.SetOffset(Side.Top, safe.Top);
+
+// 2. 登录 + 激励视频广告（严格区分完播发奖与中途关闭不发奖）+ 排行榜 + 短震动
+PlatformLoginResult login = await PlatformSdk.LoginAsync();
+RewardedAdResult ad = await PlatformSdk.ShowRewardedVideoAdAsync("adunit-revive-001");
+if (ad.Success && ad.RewardGranted)
+{
+    GrantShieldBonus();
+    PlatformSdk.VibrateShort(VibrationStyle.Light);
+}
+await PlatformSdk.ReportLeaderboardScoreAsync("global_best", bestScore);
 ```
 
 ---

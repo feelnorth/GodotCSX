@@ -13,6 +13,12 @@ const { exportWebAndWeChatFull } = require('../export-web-and-wechat-full.cjs');
 const { buildHotUpdatePackage } = require('../hotupdate-build.cjs');
 const { exportWebH5Package, ALL_CHANNELS } = require('./web-h5-packager.cjs');
 const { auditMiniGamePackage } = require('./minigame-auditor.cjs');
+const {
+  ALL_MINIGAME_PLATFORM_IDS,
+  getPlatformSpec,
+  detectDouyinDevToolsExe,
+  buildDouyinLaunchUri,
+} = require('./minigame-platforms.cjs');
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
 const CLI_SCRIPT_PATH = path.resolve(__filename);
@@ -68,6 +74,8 @@ const MANAGED_EXCLUDE_RULES = [
   'NuGet.Config',
   '*.nupkg',
   '*.pdb',
+  '*.rpk',
+  '*.pem',
   '*.key',
   '*.keystore',
   '*.jks',
@@ -1603,6 +1611,7 @@ function cmdDoctor(options) {
   const winExportTpl = envProbe.templatesDir ? path.join(envProbe.templatesDir, 'windows_release_x86_64.exe') : null;
   const andExportTpl = envProbe.templatesDir ? path.join(envProbe.templatesDir, 'android_release.apk') : null;
   const wechatCli = detectWeChatDevToolsCli();
+  const douyinExe = detectDouyinDevToolsExe();
 
   let projectChecks = null;
   if (projectDir && fs.existsSync(projectDir)) {
@@ -1662,6 +1671,11 @@ function cmdDoctor(options) {
       ok: Boolean(wechatCli),
       found: Boolean(wechatCli),
     },
+    douyinDevTools: {
+      ok: Boolean(douyinExe),
+      found: Boolean(douyinExe),
+    },
+    supportedMiniGamePlatforms: ALL_MINIGAME_PLATFORM_IDS,
   };
 
   const coreReady = checks.node.ok && checks.dotnet10.ok && checks.godot462.ok && checks.runtimes.windows.ok;
@@ -2366,58 +2380,59 @@ function cmdExportMiniGame(options) {
   if (!options.project || !fs.existsSync(projectDir)) {
     throw new Error(`Invalid --project directory: ${projectDir}`);
   }
-  const platform = String(options.platform || 'wechat').trim().toLowerCase();
-  if (platform !== 'wechat') {
-    throw new Error(`Unsupported --platform '${platform}'. Currently supported: wechat`);
-  }
+  const platformSpec = getPlatformSpec(options.platform || 'wechat');
+  const platform = platformSpec.id;
 
-  const savedProfile = options.useSavedProfile ? readSavedProfile(projectDir, 'wechat') : {};
-  let cfgWechat = {};
+  const savedProfile = options.useSavedProfile
+    ? (readSavedProfile(projectDir, platform) && Object.keys(readSavedProfile(projectDir, platform)).length > 0
+      ? readSavedProfile(projectDir, platform)
+      : readSavedProfile(projectDir, 'wechat'))
+    : {};
+  let cfgPlatform = {};
   const cfgPath = path.join(projectDir, 'godotcsx.minigame.json');
   if (fs.existsSync(cfgPath)) {
-    try { cfgWechat = JSON.parse(fs.readFileSync(cfgPath, 'utf8')).wechat || {}; } catch {}
+    try {
+      const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+      cfgPlatform = parsed[platform] || (platform === 'wechat' ? parsed.wechat : {}) || {};
+    } catch {}
   }
 
   const outDir = path.resolve(String(
-    options.out || options.outputDir || savedProfile.outDir || path.join(projectDir, 'build', 'wechat-minigame')
+    options.out || options.outputDir || savedProfile.outDir || path.join(projectDir, 'build', platformSpec.outputSubdir)
   ));
-  const orientation = String(options.orientation || savedProfile.orientation || cfgWechat.orientation || 'landscape');
-  const appId = String(options.appId || savedProfile.appId || cfgWechat.appId || 'touristappid');
+  const orientation = String(options.orientation || savedProfile.orientation || cfgPlatform.orientation || 'landscape');
+  const appId = String(options.appId || savedProfile.appId || cfgPlatform.appId || platformSpec.placeholderAppId);
+  const packageName = String(options.packageName || savedProfile.packageName || cfgPlatform.packageName || platformSpec.placeholderAppId);
   const remoteUrl = options.remoteUrl !== undefined
     ? String(options.remoteUrl || '').trim()
-    : String(savedProfile.remoteUrl || cfgWechat.remoteUrl || '').trim();
+    : String(savedProfile.remoteUrl || cfgPlatform.remoteUrl || '').trim();
 
   const res = exportWebAndWeChatFull({
     project: projectDir,
+    platform,
     templateDir: resolveWebTemplateDirForProject(projectDir, options.templateDir),
     outputDir: outDir,
     configuration: options.configuration || 'Release',
     skipDotnetBuild: Boolean(options.skipDotnetBuild),
     remoteUrl: remoteUrl || undefined,
+    orientation,
+    appId,
+    packageName,
+    privateKeyPath: options.privateKey,
+    certificatePath: options.certificate,
     maxMainMB: options.maxMainMB,
     maxGodotSubpackageMB: options.maxSubpackageMB,
     maxTotalMB: options.maxTotalMB,
   });
 
-  // Apply orientation to game.json & appId to project.config.json
-  const gameJsonPath = path.join(res.wechatMiniGameDir, 'game.json');
-  if (fs.existsSync(gameJsonPath)) {
-    const gj = JSON.parse(fs.readFileSync(gameJsonPath, 'utf8'));
-    gj.deviceOrientation = orientation;
-    fs.writeFileSync(gameJsonPath, `${JSON.stringify(gj, null, 2)}\n`, 'utf8');
-  }
-  const projCfgPath = path.join(res.wechatMiniGameDir, 'project.config.json');
-  if (fs.existsSync(projCfgPath)) {
-    const pc = JSON.parse(fs.readFileSync(projCfgPath, 'utf8'));
-    pc.appid = appId;
-    fs.writeFileSync(projCfgPath, `${JSON.stringify(pc, null, 2)}\n`, 'utf8');
-  }
-
   return {
     command: 'export-minigame',
     platform,
+    family: platformSpec.family,
+    apiNamespace: platformSpec.apiNamespace,
     orientation,
     appId,
+    packageName,
     usedSavedProfile: Boolean(options.useSavedProfile),
     ...res,
   };
@@ -2514,21 +2529,25 @@ function cmdOpenDevTools(options) {
     throw new Error(`Invalid --project directory: ${projectDir}`);
   }
   const platform = String(options.platform || 'wechat').trim().toLowerCase();
-  if (platform !== 'wechat') {
-    throw new Error(`Unsupported --platform '${platform}' for open-devtools. Supported: wechat`);
+  if (platform !== 'wechat' && platform !== 'douyin') {
+    throw new Error(`Unsupported --platform '${platform}' for open-devtools. Supported: wechat, douyin`);
   }
 
+  const spec = getPlatformSpec(platform);
   const miniGameDir = options.minigameDir
     ? path.resolve(String(options.minigameDir))
     : (() => {
-        const c1 = path.join(projectDir, 'build', 'wechat-minigame', 'wechat-minigame');
+        const c1 = path.join(projectDir, 'build', spec.outputSubdir, spec.outputSubdir);
         if (fs.existsSync(path.join(c1, 'game.json'))) return c1;
-        return path.join(projectDir, 'build', 'wechat-minigame');
+        return path.join(projectDir, 'build', spec.outputSubdir);
       })();
 
-  const cliPath = options.cliPath || detectWeChatDevToolsCli();
+  const cliPath = options.cliPath || (platform === 'douyin' ? detectDouyinDevToolsExe() : detectWeChatDevToolsCli());
   const dryRun = Boolean(options.dryRun);
-  const args = ['open', '--project', miniGameDir];
+  const launchUri = platform === 'douyin' ? buildDouyinLaunchUri(miniGameDir) : null;
+  const args = platform === 'douyin'
+    ? [launchUri]
+    : ['open', '--project', miniGameDir];
 
   if (dryRun) {
     return {
@@ -2539,22 +2558,26 @@ function cmdOpenDevTools(options) {
       miniGameDirExists: fs.existsSync(miniGameDir),
       cliFound: Boolean(cliPath),
       cliPath: cliPath || null,
+      launchUri,
       launchArgs: args,
       elapsedMs: Date.now() - tStart,
     };
   }
 
   if (!fs.existsSync(miniGameDir)) {
-    throw new Error(`MiniGame output directory does not exist: ${miniGameDir}. Run export-minigame first.`);
+    throw new Error(`MiniGame output directory does not exist: ${miniGameDir}. Run export-minigame --platform ${platform} first.`);
   }
   if (!cliPath) {
-    throw new Error('WeChat DevTools CLI not found. Set GODOTCSX_WECHAT_DEVTOOLS_CLI or install WeChat Web DevTools.');
+    const hint = platform === 'douyin'
+      ? 'Douyin DevTools not found. Set GODOTCSX_DOUYIN_DEVTOOLS_EXE or install Douyin DevTools.'
+      : 'WeChat DevTools CLI not found. Set GODOTCSX_WECHAT_DEVTOOLS_CLI or install WeChat Web DevTools.';
+    throw new Error(hint);
   }
 
   const child = spawn(cliPath, args, {
     detached: true,
     stdio: 'ignore',
-    shell: process.platform === 'win32',
+    shell: process.platform === 'win32' && platform === 'wechat',
   });
   child.unref();
 
@@ -2566,6 +2589,7 @@ function cmdOpenDevTools(options) {
     pid: child.pid,
     miniGameDir,
     cliPath,
+    launchUri,
     launchArgs: args,
     elapsedMs: Date.now() - tStart,
   };
@@ -2644,6 +2668,9 @@ function normalizeFlagOptions(flags) {
     releaseTag: flags['release-tag'],
     allowOnlineNuget: Boolean(flags['allow-online-nuget']),
     skipRuntimeInstall: Boolean(flags['skip-runtime-install']),
+    privateKey: flags['private-key'],
+    certificate: flags.certificate || flags.cert,
+    rpkPath: flags.rpk,
   };
 }
 
@@ -2791,6 +2818,7 @@ module.exports = {
   STAGE3_SUBCOMMANDS,
   STAGE4_SUBCOMMANDS,
   ALL_SUBCOMMANDS,
+  ALL_MINIGAME_PLATFORM_IDS,
   MANAGED_EXCLUDE_RULES,
   sanitizeIdentifier,
   detectToolchainMode,

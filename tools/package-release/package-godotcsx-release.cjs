@@ -220,6 +220,8 @@ async function packageGodotCsxRelease(options = {}) {
     const cliScripts = [
       'tools/godotcsx-cli/godotcsx-cli.cjs',
       'tools/godotcsx-cli/minigame-auditor.cjs',
+      'tools/godotcsx-cli/minigame-platforms.cjs',
+      'tools/godotcsx-cli/rpk-builder.cjs',
       'tools/godotcsx-cli/web-h5-packager.cjs',
       'tools/godotcsx-cli/zip-builder.cjs',
       'tools/android-env-probe.cjs',

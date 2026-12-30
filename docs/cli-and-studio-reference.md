@@ -19,17 +19,17 @@ CLI 入口：
 | 1 | **`init`** | 初始化完整引擎无限制 C# 工程（`project.godot`、`.csproj`、独立模式下的离线 `NuGet.Config`、`.vscode/` F5 调试配置、防虚胖 `export_presets.cfg`、`godotcsx.minigame.json`、`GodotCSX Studio` 插件） | `--project <dir>` `[--name <Name>]` `[--with-starter]` `[--allow-online-nuget]` `[--version <tag>]` `[--cache-dir <dir>]` `[--no-enable-plugin]` `[--force]` |
 | 2 | **`install-runtime`** | 按平台安装受管原生运行库与 Web 静态模板元信息（独立缓存模式下先按 `SHA256SUMS.txt` 强校验再解压，同版本未修改自动 `skipped: true`），并写入 `.godotcsx/runtime-ownership.json` | `--project <dir>` `[--platforms host\|windows,android,web\|all]` `[--version <tag>]` `[--cache-dir <dir>]` `[--with-starter]` `[--force]` |
 | 3 | **`upgrade`** | 升级编辑器插件、`godotcsx_runtime.gdextension`、`.csproj` SDK / NuGet 引用、离线 `NuGet.Config` 与防虚胖导出排除规则，**100% 保留用户脚本与场景** | `--project <dir>` `[--allow-online-nuget]` `[--dry-run]` |
-| 4 | **`doctor`** | 一键体检 Node.js、`.NET 10`、Godot `4.6.2`、PC/Android/Web 运行库（兼容工程本地 `.godotcsx/runtime-cache/`）、官方导出模板、Android NDK/JDK/Build-Tools 与微信开发者工具 | `[--project <dir>]` `[--json]` |
+| 4 | **`doctor`** | 一键体检 Node.js、`.NET 10`、Godot `4.6.2`、PC/Android/Web 运行库（兼容工程本地 `.godotcsx/runtime-cache/`）、官方导出模板、Android NDK/JDK/Build-Tools、微信开发者工具与**抖音开发者工具** | `[--project <dir>]` `[--json]` |
 | 5 | **`new-script`** | 生成带 `[Export]` 与生命周期骨架的强类型 C# 13 脚本 | `--project <dir>` `--name <ClassName>` `[--base Node3D]` `[--dir scripts]` `[--force]` |
 | 6 | **`build`** | 编译 `<Game>.csproj`（禁用构建后台服务防编辑器管道阻塞）、拷贝 `.dll`/`.pdb` 并运行 Roslyn `MetadataGenerator`（独立模式直调预编译程序集）；加 `--watch` 开启保存自动增量编译与运行期保状态 HMR | `--project <dir>` `[--configuration Debug\|Release]` `[--watch]` |
 | 7 | **`codegen`** | 扫描工程内全部 `.tscn` 场景，生成 `.godotcsx/generated/SceneNodes.g.cs` 强类型节点路径与 `Get<Node>()` 访问器 | `--project <dir>` `[--skip-build]` |
 | 8 | **`export-windows`** | 基于官方 Godot 4.6.2 模板导出 Windows x86_64 独立 `.exe` + `.pck` + `GDExtension` + 自包含 `.NET 10` 运行时与 `distribution.json`（自动剔除 `libs/godotcsx/**` 与 `*.nupkg`） | `--project <dir>` `--out <dir>` `[--name <Exe>]` `[--configuration Release\|Debug]` `[--write-report]` |
 | 9 | **`export-android`** | 基于官方模板导出 `arm64` / `x86_64` 双架构 `16 KB` 页对齐签名 `.apk`（支持从 `.godotcsx/runtime-cache/android/` 全离线组装），自动执行 `apksigner` v2/v3 验签与防泄漏审计 | `--project <dir>` `--out <apk>` `[--archs arm64\|arm64,x86_64]` `[--package-name <id>]` `[--write-report]` |
 | 10 | **`export-web-h5`** | 导出严格 CSP（零内联、零 `eval`）WebGL2 流式 H5 包（支持 5 大渠道、Brotli/Gzip 预压缩、服务器配置与一键上传 ZIP，支持离线读取 `.godotcsx/runtime-cache/web/`） | `--project <dir>` `[--channel standard\|itch\|poki\|discord\|telegram]` `[--compression br-gz\|gz\|br\|none]` `[--max-dpr 2]` `[--scale-mode responsive\|fit-landscape\|fit-portrait]` `--out <dir>` `[--zip]` |
-| 11 | **`export-minigame`** | 导出完整引擎微信小游戏工程（支持本地分包与 `--remote-url` CDN 持久化缓存双模式，零 WASM 重编） | `--project <dir>` `--platform wechat` `[--out <dir>]` `[--orientation landscape\|portrait]` `[--app-id <id>]` `[--remote-url <url>]` `[--use-saved-profile]` |
+| 11 | **`export-minigame`** | 导出完整引擎国内 **13 大平台小游戏与快游戏（`.rpk`）**（`wechat`/`douyin`/`kuaishou`/`bilibili`/`qq`/`alipay`/`taobao`/`meituan`/`oppo`/`vivo`/`xiaomi`/`huawei`/`honor`，支持本地分包与 `--remote-url` CDN 双模式，零 WASM 重编） | `--project <dir>` `--platform <13平台之一>` `[--out <dir>]` `[--orientation landscape\|portrait]` `[--app-id <id>]` `[--package-name <pkg>]` `[--private-key <pem>]` `[--certificate <pem>]` `[--remote-url <url>]` `[--use-saved-profile]` |
 | 12 | **`hotupdate-build`** | 构建跨平台双槽 C# `.dll` + 可选 `patch.pck` 热更新补丁包与四端 SHA-256 清单 | `--project <dir>` `--version <ver>` `[--version-code <int>]` `[--target windows\|android\|web\|minigame\|all]` `[--patch-assets <dir>]` `--out <dir>` |
-| 13 | **`audit-minigame`** | 体检微信小游戏 `MB` 包体配额、GDPC `.pck` Top-10 大文件归因、敏感/调试文件泄漏与移动端 `ETC2/ASTC` 贴图防黑块风险 | `--project <dir>` `[--minigame-dir <dir>]` `[--platform wechat]` `[--fail-on-error]` `[--json]` |
-| 14 | **`open-devtools`** | 调起本机微信开发者工具打开已导出的小游戏工程（支持 `--dry-run` 预检命令行参数） | `--project <dir>` `[--minigame-dir <dir>]` `--platform wechat` `[--dry-run]` |
+| 13 | **`audit-minigame`** | 按所选 13 平台精确体检 `MB` 包体配额（`30.0000 MB` vs `20.0000 MB`）、`.rpk` 签名与布局、GDPC `.pck` Top-10 大文件归因、敏感/调试文件（`.pdb`/`.pem`/真实 `wx`/`tt` AppID）防泄漏与移动端 `ETC2/ASTC` 贴图防黑块风险 | `--project <dir>` `[--minigame-dir <dir>]` `[--platform <13平台之一>]` `[--fail-on-error]` `[--json]` |
+| 14 | **`open-devtools`** | 调起本机微信开发者工具或**抖音开发者工具**（`bytedanceide:?path=<encoded>&project-type=microgame`）打开已导出的小游戏工程（支持 `--dry-run` 预检命令行与 URI） | `--project <dir>` `[--minigame-dir <dir>]` `--platform wechat\|douyin` `[--dry-run]` |
 | 15 | **`pack-release`** | （`v1.1.0` 新增 · 源码仓库）一键打包全套独立发行资产：`GodotCSX.Runtime.<ver>.nupkg`、`godotcsx-addon.zip`、`godotcsx-assetlib.zip`、`godotcsx-toolchain.tar.gz`、分平台/全平台运行库 `.tar.gz`、`SHA256SUMS.txt` 与 `release-manifest.json`（亦可运行 `npm run package:release`） | `[--version 1.1.0]` `[--release-tag v1.1.0]` `[--out release/v1.1.0]` |
 
 ### 1.2 常用命令组合示例
@@ -73,11 +73,11 @@ GodotCSX Studio (addons/godotcsx_editor/)
 │   ├── 一键解压 godotcsx-toolchain.tar.gz -> 初始化离线 NuGet.Config/.csproj -> 安装所选三端运行库 -> 离线编译 -> doctor
 │   └── 仅在真实 GUI 编辑器且缺失运行库时延迟自动弹出（无头 --headless 模式绝不弹窗阻塞）
 ├── 独立全平台构建发布中心窗口 (1060 × 700)
-│   ├── 左侧搜索框 + 5 平台导航：Windows x64 / Android APK / WebGL2 & Overseas H5 / WeChat MiniGame / C# HotUpdate
-│   ├── 右侧动态参数表单 + 一键导出 / 体检 / 调起微信开发者工具
+│   ├── 左侧搜索框 + 5 大平台入口：Windows x64 / Android APK / WebGL2 & Overseas H5 / 国内 13 平台小游戏与快游戏 (.rpk) / C# HotUpdate
+│   ├── 小游戏页签内置 13 平台下拉选择、实时 MB 配额上限提示与一键 Export / Audit / Open DevTools (微信 & 抖音)
 │   └── 配置自动持久化至 .godotcsx/export-profiles.json（关闭重开自动回填）
 └── GodotCSXUniversalExporter (EditorExportPlugin)
-    ├── 自动剔除 libs/godotcsx/**、*.nupkg、NuGet.Config、bin/、obj/、.godotcsx/、addons/godotcsx_editor/、*.pdb、*.keystore、*.jks、*.key
+    ├── 自动剔除 libs/godotcsx/**、*.nupkg、NuGet.Config、*.rpk、*.pem、bin/、obj/、.godotcsx/、addons/godotcsx_editor/、*.pdb、*.keystore、*.jks、*.key
     └── 按目标平台智能剔除跨平台原生库（如导出 Windows 时剥离 Android .so，导出 Web 时剥离所有桌面/移动原生库）
 ```
 
@@ -91,9 +91,10 @@ GodotCSX Studio (addons/godotcsx_editor/)
 
 | 检查维度 | 校验规则（`MB`） | 失败拦截场景 |
 | :--- | :--- | :--- |
-| **微信包体配额** | 主包 `<= 4.0000 MB` · 单分包 `<= 20.0000 MB` · 总包 `<= 30.0000 MB` | 任一配额超标即报 Error 并建议开启 `--remote-url` CDN 缓存模式 |
+| **13 平台包体配额** | 主包 `<= 4.0000 MB` · 微信/抖音/快手/B站/QQ 单分包 `<= 20.0000 MB` / 总包 `<= 30.0000 MB`；支付宝/淘宝/美团/OPPO/vivo/小米/华为/荣耀 单分包 `<= 16.0000 MB` / 总包 `<= 20.0000 MB` | 任一配额超标即报 Error 并建议开启 `--remote-url` CDN 缓存模式 |
+| **快游戏 `.rpk` 签名与布局** | 校验 `manifest.json`、`logo.png`、`META-INF/{MANIFEST.MF,CERT.SF,CERT.RSA}`（vivo 额外核对 `minigame.config.json`） | 缺失 `.rpk`、签名不完整或混入 `.pem`/`.key` 私钥即失败 |
 | **GDPC `.pck` 资源归因** | 解析 `godot.pck` V3 索引并输出 **Top-10 最大资源文件清单（单位 `MB`）** | 快速定位意外打入的未压缩音频、超大贴图或冗余资源 |
-| **敏感与调试文件防泄漏** | 扫描 `.pck` 与分包目录中的非法后缀 | 发现 `.pdb`、`.keystore`、`.jks`、`.key`、`.cs` 原始未替换源码或非占位真实 AppID 即强制失败 |
+| **敏感与调试文件防泄漏** | 扫描 `.pck` 与分包目录中的非法后缀与配置文件 | 发现 `.pdb`、`.pem`、`.keystore`、`.jks`、`.key`、`.rpk`、`libs/godotcsx/`、`.cs` 原始源码或真实 `wx`/`tt` 18 位十六进制 AppID 即强制失败 |
 | **移动端 `ETC2/ASTC` 贴图防黑块** | 扫描工程 `*.import` 中的 `CompressedTexture2D`（`compress/mode=2` VRAM 压缩）并核对 `project.godot` | 存在 VRAM 压缩贴图且 `textures/vram_compression/import_etc2_astc != true` 时标记 `blackTextureRisk=true` 并报错阻断 |
 
 ---

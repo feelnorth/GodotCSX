@@ -3,6 +3,8 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { unpackPck } = require('../../stage0/web/editor/pck-tools.cjs');
+const { getPlatformSpec, isLikelyRealSecretAppId } = require('./minigame-platforms.cjs');
+const { inspectRpkArchive } = require('./rpk-builder.cjs');
 
 const BYTES_PER_MB = 1048576;
 const toMB = bytes => Number((bytes / BYTES_PER_MB).toFixed(4));
@@ -41,8 +43,17 @@ function detectForbiddenPckEntry(relPath, contentBuf) {
   const norm = String(relPath).replace(/\\/g, '/');
   const lower = norm.toLowerCase();
   if (lower.endsWith('.pdb')) return 'debug_symbols_pdb';
-  if (lower.endsWith('.keystore') || lower.endsWith('.jks') || lower.endsWith('.key') || lower.endsWith('.idsig')) {
+  if (lower.endsWith('.keystore') || lower.endsWith('.jks') || lower.endsWith('.key') || lower.endsWith('.pem') || lower.endsWith('.idsig')) {
     return 'secret_signing_key';
+  }
+  if (lower.endsWith('.rpk')) {
+    return 'nested_rpk_artifact';
+  }
+  if (lower.startsWith('libs/godotcsx/') || lower.includes('/libs/godotcsx/')) {
+    return 'standalone_toolchain_leak';
+  }
+  if (lower.endsWith('.nupkg') || lower === 'nuget.config') {
+    return 'nuget_artifact_leak';
   }
   if (/(^|\/)(obj|bin)\//i.test(norm) && !lower.startsWith('.godotcsx/bin/')) {
     return 'build_intermediate_dir';
@@ -236,15 +247,18 @@ function inspectProjectTextures(projectDir, warnThresholdMB = DEFAULT_QUOTAS_MB.
   };
 }
 
-function locateMiniGameDir(projectDir, explicitMiniGameDir) {
+function locateMiniGameDir(projectDir, explicitMiniGameDir, platformSpec) {
   if (explicitMiniGameDir) return path.resolve(explicitMiniGameDir);
+  const sub = platformSpec ? platformSpec.outputSubdir : 'wechat-minigame';
+  const cfgFile = platformSpec && platformSpec.family === 'quickgame-rpk' ? 'manifest.json' : 'game.json';
   const candidates = [
-    path.join(projectDir, 'build', 'wechat-minigame', 'wechat-minigame'),
-    path.join(projectDir, 'build', 'wechat-minigame'),
-    path.join(projectDir, 'dist', 'wechat-minigame'),
+    path.join(projectDir, 'build', sub, sub),
+    path.join(projectDir, 'build', sub),
+    path.join(projectDir, 'dist', sub, sub),
+    path.join(projectDir, 'dist', sub),
   ];
   for (const c of candidates) {
-    if (fs.existsSync(path.join(c, 'game.json'))) return c;
+    if (fs.existsSync(path.join(c, cfgFile))) return c;
   }
   return candidates[0];
 }
@@ -267,20 +281,21 @@ function locatePckFile(miniGameDir, explicitPck) {
 function auditMiniGamePackage(options) {
   const tStart = Date.now();
   const projectDir = path.resolve(String(options.project || ''));
-  const platform = String(options.platform || 'wechat').trim().toLowerCase();
-  const maxMainMB = Number(options.maxMainMB ?? DEFAULT_QUOTAS_MB.maxMainPackageMB);
-  const maxSubMB = Number(options.maxSubpackageMB ?? DEFAULT_QUOTAS_MB.maxSubpackageMB);
-  const maxTotalMB = Number(options.maxTotalMB ?? DEFAULT_QUOTAS_MB.maxTotalPackageMB);
+  const platformSpec = getPlatformSpec(options.platform || 'wechat');
+  const platform = platformSpec.id;
+  const maxMainMB = Number(options.maxMainMB ?? platformSpec.quotasMB.maxMainPackageMB);
+  const maxSubMB = Number(options.maxSubpackageMB ?? platformSpec.quotasMB.maxSubpackageMB);
+  const maxTotalMB = Number(options.maxTotalMB ?? platformSpec.quotasMB.maxTotalPackageMB);
 
   if (!options.project || !fs.existsSync(projectDir)) {
     throw new Error(`Invalid --project directory: ${projectDir}`);
   }
 
-  const miniGameDir = locateMiniGameDir(projectDir, options.minigameDir);
+  const miniGameDir = locateMiniGameDir(projectDir, options.minigameDir, platformSpec);
   const errors = [];
   const warnings = [];
 
-  // 1. Package Quota Audit (100% MB)
+  // 1. Package Quota & Platform Config Audit (100% MB)
   let quotaAudit = {
     checked: false,
     miniGameDir,
@@ -292,19 +307,29 @@ function auditMiniGamePackage(options) {
     passed: false,
   };
 
-  if (!fs.existsSync(path.join(miniGameDir, 'game.json'))) {
+  let rpkAudit = null;
+  const primaryManifestFile = platformSpec.family === 'quickgame-rpk' ? 'manifest.json' : 'game.json';
+  const primaryManifestPath = path.join(miniGameDir, primaryManifestFile);
+
+  if (!fs.existsSync(primaryManifestPath)) {
     errors.push({
       code: 'MINIGAME_DIR_MISSING',
-      message: `MiniGame package directory or game.json not found: ${miniGameDir}`,
+      message: `${platformSpec.displayName} directory or ${primaryManifestFile} not found: ${miniGameDir}`,
     });
   } else {
-    const gameJson = JSON.parse(fs.readFileSync(path.join(miniGameDir, 'game.json'), 'utf8'));
-    const subSpecs = Array.isArray(gameJson.subpackages) ? gameJson.subpackages : [];
+    const manifestJson = JSON.parse(fs.readFileSync(primaryManifestPath, 'utf8'));
+    const subSpecs = Array.isArray(manifestJson.subpackages) ? manifestJson.subpackages : [];
     const subResults = [];
     let subTotalBytes = 0;
     let maxSubBytes = 0;
 
     for (const sp of subSpecs) {
+      if (platformSpec.lowercaseSubpackages && /[A-Z]/.test(String(sp.root || '') + String(sp.name || ''))) {
+        errors.push({
+          code: 'UPPERCASE_SUBPACKAGE_PATH',
+          message: `Platform '${platform}' requires lowercase subpackage names/roots: ${sp.name} (${sp.root})`,
+        });
+      }
       const spRoot = path.join(miniGameDir, String(sp.root || ''));
       const spBytes = sumDirBytes(spRoot);
       subTotalBytes += spBytes;
@@ -321,7 +346,7 @@ function auditMiniGamePackage(options) {
       if (!spPassed) {
         errors.push({
           code: 'SUBPACKAGE_QUOTA_EXCEEDED',
-          message: `Subpackage '${sp.name}' (${spMB} MB) exceeds ${maxSubMB.toFixed(3)} MB limit.`,
+          message: `Subpackage '${sp.name}' (${spMB} MB) exceeds ${maxSubMB.toFixed(4)} MB limit for ${platform}.`,
         });
       }
     }
@@ -338,14 +363,85 @@ function auditMiniGamePackage(options) {
     if (!mainOk) {
       errors.push({
         code: 'MAIN_PACKAGE_QUOTA_EXCEEDED',
-        message: `Main package (${mainMB} MB) exceeds ${maxMainMB.toFixed(3)} MB limit.`,
+        message: `Main package (${mainMB} MB) exceeds ${maxMainMB.toFixed(4)} MB limit for ${platform}.`,
       });
     }
     if (!totalOk) {
       errors.push({
         code: 'TOTAL_PACKAGE_QUOTA_EXCEEDED',
-        message: `Total package (${totalMB} MB) exceeds ${maxTotalMB.toFixed(3)} MB limit.`,
+        message: `Total package (${totalMB} MB) exceeds ${maxTotalMB.toFixed(4)} MB limit for ${platform}.`,
       });
+    }
+
+    // Platform-specific config file & secret/AppID leak verification
+    const cfgPath = path.join(miniGameDir, platformSpec.configFile);
+    if (fs.existsSync(cfgPath)) {
+      try {
+        const cfgObj = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+        const appidVal = cfgObj.appid || cfgObj.appId || '';
+        if (appidVal && isLikelyRealSecretAppId(appidVal)) {
+          errors.push({
+            code: 'REAL_APPID_LEAK',
+            message: `Detected likely real non-placeholder AppID in ${platformSpec.configFile}. Use placeholder '${platformSpec.placeholderAppId}' in repository/shared builds.`,
+          });
+        }
+      } catch (e) {
+        errors.push({
+          code: 'INVALID_PLATFORM_CONFIG',
+          message: `Failed to parse ${platformSpec.configFile}: ${e.message}`,
+        });
+      }
+    } else if (platformSpec.family === 'minigame' && platformSpec.configFile === 'mini.project.json') {
+      errors.push({
+        code: 'PLATFORM_CONFIG_MISSING',
+        message: `Missing required ${platformSpec.configFile} for ${platformSpec.displayName}.`,
+      });
+    }
+
+    if (platformSpec.extraConfigFile && !fs.existsSync(path.join(miniGameDir, platformSpec.extraConfigFile))) {
+      errors.push({
+        code: 'PLATFORM_EXTRA_CONFIG_MISSING',
+        message: `Missing required ${platformSpec.extraConfigFile} for ${platformSpec.displayName}.`,
+      });
+    }
+
+    // Scan output directory for leaked .pem / .key / .keystore / .pdb files
+    (function scanSecretFiles(dir, relPrefix) {
+      for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, ent.name);
+        const rel = relPrefix ? `${relPrefix}/${ent.name}` : ent.name;
+        if (ent.isDirectory()) scanSecretFiles(full, rel);
+        else if (ent.isFile() && /\.(pem|key|keystore|jks|pdb)$/i.test(ent.name)) {
+          errors.push({
+            code: 'FORBIDDEN_FILE_IN_MINIGAME_DIR',
+            message: `Forbidden secret/debug file found in package directory: ${rel}`,
+          });
+        }
+      }
+    })(miniGameDir, '');
+
+    // QuickGame .rpk signature & structure audit
+    if (platformSpec.family === 'quickgame-rpk') {
+      const parentDir = path.dirname(miniGameDir);
+      let rpkPath = options.rpkPath ? path.resolve(options.rpkPath) : null;
+      if (!rpkPath && fs.existsSync(parentDir)) {
+        const found = fs.readdirSync(parentDir).find(n => n.toLowerCase().endsWith('.rpk'));
+        if (found) rpkPath = path.join(parentDir, found);
+      }
+      if (!rpkPath || !fs.existsSync(rpkPath)) {
+        errors.push({
+          code: 'RPK_ARCHIVE_MISSING',
+          message: `Missing signed .rpk archive for QuickGame platform '${platform}' in ${parentDir}.`,
+        });
+      } else {
+        rpkAudit = inspectRpkArchive(rpkPath);
+        if (!rpkAudit.passed) {
+          errors.push({
+            code: 'RPK_SIGNATURE_OR_LAYOUT_INVALID',
+            message: `QuickGame .rpk archive failed structure/signature audit: ${rpkPath}`,
+          });
+        }
+      }
     }
 
     quotaAudit = {
@@ -416,6 +512,7 @@ function auditMiniGamePackage(options) {
   return {
     schemaVersion: 1,
     platform,
+    family: platformSpec.family,
     unitStandard: 'MB (1 MB = 1,048,576 bytes), ms',
     passed,
     elapsedMs: Date.now() - tStart,
@@ -424,6 +521,7 @@ function auditMiniGamePackage(options) {
     errors,
     warnings,
     quotaAudit,
+    rpkAudit,
     pckAudit,
     textureAudit,
   };
