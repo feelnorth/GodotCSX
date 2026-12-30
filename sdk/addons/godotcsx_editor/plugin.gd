@@ -5,9 +5,11 @@ const I18n := preload("res://addons/godotcsx_editor/godotcsx_i18n.gd")
 const StudioPanelScript := preload("res://addons/godotcsx_editor/godotcsx_studio_panel.gd")
 const ExportCenterScript := preload("res://addons/godotcsx_editor/godotcsx_export_center.gd")
 const ExportPluginScript := preload("res://addons/godotcsx_editor/godotcsx_export_plugin.gd")
+const InstallerWizardScript := preload("res://addons/godotcsx_editor/godotcsx_installer_wizard.gd")
 
 var _studio_panel: VBoxContainer
 var _export_center_window: Window
+var _installer_window: Window
 var _export_plugin: EditorExportPlugin
 var _tool_menu_items: Array[String] = []
 var _registered_in_editor: bool = false
@@ -29,6 +31,7 @@ func _enter_tree() -> void:
 	_studio_panel = StudioPanelScript.new()
 	_studio_panel.call("set_cli_runner", Callable(self, "run_godotcsx_cli"))
 	_studio_panel.call("set_open_export_center_callback", Callable(self, "open_export_center_window"))
+	_studio_panel.call("set_open_installer_callback", Callable(self, "open_installer_window"))
 
 	_registered_in_editor = _has_editor_node()
 	if _registered_in_editor:
@@ -45,6 +48,10 @@ func _enter_tree() -> void:
 
 		_tool_menu_items.clear()
 		if _registered_in_editor:
+			var installer_label: String = I18n.t(
+				"GodotCSX: 一键安装与环境向导 (Installer)...",
+				"GodotCSX: One-Click Installer & Setup Wizard..."
+			)
 			var export_center_label: String = I18n.t(
 				"GodotCSX: 打开构建与全平台发布中心...",
 				"GodotCSX: Open Build & Multi-Platform Export Center..."
@@ -52,12 +59,18 @@ func _enter_tree() -> void:
 			var build_label: String = I18n.t("GodotCSX: 增量编译 C#", "GodotCSX: Build C#")
 			var doctor_label: String = I18n.t("GodotCSX: 环境体检 (Doctor)", "GodotCSX: Environment Doctor")
 
+			add_tool_menu_item(installer_label, Callable(self, "open_installer_window"))
 			add_tool_menu_item(export_center_label, Callable(self, "open_export_center_window"))
 			add_tool_menu_item(build_label, Callable(self, "_menu_build_csharp"))
 			add_tool_menu_item(doctor_label, Callable(self, "_menu_doctor"))
+			_tool_menu_items.append(installer_label)
 			_tool_menu_items.append(export_center_label)
 			_tool_menu_items.append(build_label)
 			_tool_menu_items.append(doctor_label)
+
+			# In real GUI editor only (never headless), auto-open Installer if host runtime is not installed yet
+			if DisplayServer.get_name() != "headless" and not _is_runtime_installed():
+				call_deferred("open_installer_window")
 
 
 func _exit_tree() -> void:
@@ -89,6 +102,12 @@ func _exit_tree() -> void:
 		_export_center_window.queue_free()
 	_export_center_window = null
 
+	if _installer_window != null and is_instance_valid(_installer_window):
+		if _installer_window.get_parent() != null:
+			_installer_window.get_parent().remove_child(_installer_window)
+		_installer_window.queue_free()
+	_installer_window = null
+
 
 # Godot 4.6 F5 Pre-Run Hook: automatically builds C# before launching a scene.
 # Returns true on success; on C# compile failure, surfaces file/line errors in GodotCSX Studio and returns false!
@@ -110,6 +129,59 @@ func get_studio_panel() -> VBoxContainer:
 
 func get_export_plugin_instance() -> EditorExportPlugin:
 	return _export_plugin
+
+
+func get_installer_window() -> Window:
+	return _installer_window
+
+
+static func _is_runtime_installed() -> bool:
+	var project_dir: String = ProjectSettings.globalize_path("res://").strip_edges().trim_suffix("/").trim_suffix("\\")
+	var bin_dir: String = project_dir.path_join("addons/godotcsx_runtime/bin")
+	if not DirAccess.dir_exists_absolute(bin_dir):
+		return false
+	var da := DirAccess.open(bin_dir)
+	if da == null:
+		return false
+	da.list_dir_begin()
+	var fname: String = da.get_next()
+	while not fname.is_empty():
+		var low: String = fname.to_lower()
+		if not da.current_is_dir() and (low.ends_with(".dll") or low.ends_with(".so") or low.ends_with(".dylib")):
+			da.list_dir_end()
+			return true
+		fname = da.get_next()
+	da.list_dir_end()
+	return false
+
+
+func open_installer_window() -> Window:
+	if _installer_window == null or not is_instance_valid(_installer_window):
+		_installer_window = InstallerWizardScript.new()
+		var host_node: Node = null
+		if _has_editor_node() and EditorInterface != null and EditorInterface.get_base_control() != null:
+			host_node = EditorInterface.get_base_control()
+		elif is_inside_tree() and get_tree() != null:
+			host_node = get_tree().root
+		if host_node != null:
+			host_node.add_child(_installer_window)
+	else:
+		_installer_window.call("refresh_language")
+
+	_installer_window.size = Vector2i(760, 540)
+	if DisplayServer.get_name() != "headless":
+		_installer_window.popup_centered(Vector2i(760, 540))
+	else:
+		_installer_window.visible = true
+	return _installer_window
+
+
+func close_installer_window() -> void:
+	if _installer_window != null and is_instance_valid(_installer_window):
+		if _installer_window.get_parent() != null:
+			_installer_window.get_parent().remove_child(_installer_window)
+		_installer_window.queue_free()
+	_installer_window = null
 
 
 func open_export_center_window() -> Window:
@@ -145,6 +217,11 @@ func close_export_center_window() -> void:
 
 static func resolve_cli_script_path() -> String:
 	var project_dir: String = ProjectSettings.globalize_path("res://").strip_edges().trim_suffix("/").trim_suffix("\\")
+	# Priority 1: Standalone project-local toolchain unpacked by Installer or CLI
+	var standalone_cli: String = project_dir.path_join("libs/godotcsx/tools/godotcsx-cli/godotcsx-cli.cjs")
+	if FileAccess.file_exists(standalone_cli):
+		return standalone_cli
+
 	var hint_res: String = "res://addons/godotcsx_editor/godotcsx_cli_hint.json"
 	if FileAccess.file_exists(hint_res):
 		var hf := FileAccess.open(hint_res, FileAccess.READ)

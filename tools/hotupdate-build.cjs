@@ -21,6 +21,17 @@ function resolveDotnetExe() {
   return 'dotnet';
 }
 
+function getDotnetEnv(dotnetExe) {
+  const env = { ...process.env };
+  if (path.isAbsolute(dotnetExe)) {
+    env.DOTNET_ROOT = path.dirname(dotnetExe);
+    env.DOTNET_MULTILEVEL_LOOKUP = '0';
+  }
+  env.MSBUILDDISABLENODEREUSE = '1';
+  env.DOTNET_CLI_USE_MSBUILD_SERVER = '0';
+  return env;
+}
+
 function findProjectCsproj(projectDir) {
   const entries = fs.readdirSync(projectDir, { withFileTypes: true });
   const csprojs = entries.filter(e => e.isFile() && e.name.toLowerCase().endsWith('.csproj')).map(e => e.name).sort();
@@ -51,7 +62,13 @@ function walkDirectoryFiles(rootDir, prefix = '') {
   return out;
 }
 
-function ensureMetadataGeneratorDll(dotnetExe) {
+function ensureMetadataGeneratorDll(dotnetExe, projectDir) {
+  const prebuiltRepo = path.join(REPO_ROOT, 'prebuilt', 'metadata-generator', 'GodotCSX.MetadataGenerator.dll');
+  if (fs.existsSync(prebuiltRepo)) return prebuiltRepo;
+  if (projectDir) {
+    const prebuiltProj = path.join(projectDir, 'libs', 'godotcsx', 'prebuilt', 'metadata-generator', 'GodotCSX.MetadataGenerator.dll');
+    if (fs.existsSync(prebuiltProj)) return prebuiltProj;
+  }
   const metaProj = path.join(REPO_ROOT, 'tools', 'metadata-generator', 'GodotCSX.MetadataGenerator.csproj');
   const metaDll = path.join(REPO_ROOT, 'tools', 'metadata-generator', 'bin', 'Release', 'net10.0', 'GodotCSX.MetadataGenerator.dll');
   if (!fs.existsSync(metaDll)) {
@@ -87,12 +104,13 @@ function buildHotUpdatePackage(options) {
     const csprojPath = findProjectCsproj(projectDir);
     if (!assemblyName) assemblyName = inferAssemblyName(csprojPath);
     if (!skipBuild) {
-      const buildRes = spawnSync(dotnetExe, ['build', csprojPath, '-c', configuration, '-v', 'minimal'], { encoding: 'utf8' });
+      const dotnetEnv = getDotnetEnv(dotnetExe);
+      const buildRes = spawnSync(dotnetExe, ['build', csprojPath, '-c', configuration, '-v', 'minimal'], { encoding: 'utf8', env: dotnetEnv });
       if (buildRes.status !== 0) {
         throw new Error(`dotnet build failed for ${csprojPath}:\n${buildRes.stdout}\n${buildRes.stderr}`);
       }
-      const metaDll = ensureMetadataGeneratorDll(dotnetExe);
-      const metaRes = spawnSync(dotnetExe, [metaDll, '--project', projectDir, '--assembly-name', assemblyName], { encoding: 'utf8' });
+      const metaDll = ensureMetadataGeneratorDll(dotnetExe, projectDir);
+      const metaRes = spawnSync(dotnetExe, [metaDll, '--project', projectDir, '--assembly-name', assemblyName], { encoding: 'utf8', env: dotnetEnv });
       if (metaRes.status !== 0) {
         throw new Error(`MetadataGenerator failed:\n${metaRes.stdout}\n${metaRes.stderr}`);
       }

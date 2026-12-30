@@ -1,8 +1,8 @@
 <div align="center">
 
-# GodotCSX Commercial v1.0
+# GodotCSX Commercial v1.1
 
-**面向官方标准版 Godot 4.6.2 的完整引擎、无限制 `.NET 10` C# 13 运行时、代码热更与四端交付工具链**
+**面向官方标准版 Godot 4.6.2 的完整引擎、无限制 `.NET 10` C# 13 运行时、代码热更、独立离线发行包与四端交付工具链**
 
 [![Godot Engine](https://img.shields.io/badge/Godot-4.6.2%20Standard-478CBF?logo=godotengine&logoColor=white)](https://godotengine.org/)
 [![.NET 10 / C# 13](https://img.shields.io/badge/.NET%2010-C%23%2013%20Unrestricted-512BD4?logo=dotnet&logoColor=white)](https://dotnet.microsoft.com/)
@@ -25,7 +25,7 @@
 - **100% 无限制现代 `.NET 10` / C# 13 与 `944` 个全量引擎类**：由官方 `extension_api.json` 全量生成 `namespace Godot` 强类型绑定，业务项目可自由使用 `try / catch / finally`、`using`、`async / await`、`ToSignal(...)`、`System.Linq`、`System.Text.Json`、泛型、委托事件与常规反射，彻底取消零 IL 与语法限制。
 - **开发期保状态 HMR 热重载 & VS Code `F5` CoreCLR 断点调试**：编辑器态不加载 CoreCLR、不锁 `.dll`；运行期通过 `godotcsx-cli build --watch` 增量编译，在**不重启 Godot 进程**的情况下保留 `[Export]` 与 `[PersistState]` 字段及 3D 节点状态并秒级生效新代码（实测 `1995.67 ms`）。
 - **生产期双槽 `Godot.HotUpdate` 真实 C# `.dll` 代码 + `.pck` 资源热更新与崩溃自动回滚**：业务 `<Game>.dll` 与宿主彻底解耦，通过 `slot-a` / `slot-b` 原子切换 + 纯托管 RFC 6234 SHA-256 校验 + 单调 `versionCode` 保护 + 启动前连续 3 次崩溃自动回滚（`BeginBootAttempt` / `CheckAndUpdateAsync` / `MarkBootHealthy` / `Rollback`），**无需重新编译 `.exe` 或 `godot.wasm.br`**。
-- **对齐 `GodotTSX` 的 13 命令 `godotcsx-cli` 与 `GodotCSX Studio` 发布中心**：内置编辑器底部工作台、`F5` 运行前 `_build()` 编译报错定位、`1060 × 700` 独立全平台构建发布中心、`GodotCSXUniversalExporter` 自动防虚胖裁剪与 `audit-minigame` 包体/PCK/移动端 `ETC2/ASTC` 贴图防黑块体检器。
+- **对齐 `GodotTSX` 的 15 命令 `godotcsx-cli`、独立离线发行体系与 `GodotCSX Studio` 发布中心**：内置编辑器底部工作台、`F5` 运行前 `_build()` 编译报错定位、`760 × 540` 一键安装与环境向导（`Installer`，纯 GDScript 强校验 `SHA256SUMS.txt` 并离线安装 `libs/godotcsx/` + `GodotCSX.Runtime.1.1.0.nupkg`）、`1060 × 700` 独立全平台构建发布中心、`GodotCSXUniversalExporter` 自动防虚胖裁剪（含自动剥离 `libs/godotcsx/**` 与 `*.nupkg`）与 `audit-minigame` 包体/PCK/移动端 `ETC2/ASTC` 贴图防黑块体检器。
 
 > **全局度量规范**：本仓库全部文档、基准表与验收报告中，一切包体、分包与内存指标统一使用 **`MB`（`1 MB = 1,048,576 bytes`）**，耗时统一使用 **`ms`**（除 Android 操作系统专有名词 `16 KB` 页对齐外，文件体积严禁使用 `KB`）。
 
@@ -133,7 +133,29 @@ npm run godotcsx -- doctor --project samples/squash-the-creeps-3d --json
 2. 在底部 **`GodotCSX Studio`** 面板中点击 **Watch HMR** 开启实时保状态热重载，或点击 **打开构建与全平台发布中心（`1060 × 700`）** 一键配置并导出 PC / Android / Web H5 / 微信小游戏与 C# 热更包；
 3. 或用 VS Code 打开 `samples/squash-the-creeps-3d/` 按 **`F5`** 启动 CoreCLR 源码断点调试。
 
-### 路径 B：命令行初始化全新商业 3D/2D 工程
+### 路径 B：独立业务工程离线安装（无需克隆 `GodotCSX` 源码仓库 · `v1.1.0`）
+
+业务团队无需克隆本源码仓库，只需从 Releases 下载独立发行资产即可在任意空白 Godot 4.6.2 工程中离线闭环开发与四端发布：
+
+1. 将 **`godotcsx-addon.zip`**（`0.0203 MB`，或 Godot Asset Library 专用的 `godotcsx-assetlib.zip` `0.0205 MB`）解压到空白工程根目录，并在 Godot 4.6.2 中启用 **`GodotCSX Studio`** 插件；
+2. 将对应版本的离线归档与 `SHA256SUMS.txt` 放入 `%USERPROFILE%\.godotcsx\cache\v1.1.0\`（或通过环境变量 `GODOTCSX_CACHE_DIR` 指定）；
+3. 在编辑器中打开 **`项目 -> 工具 -> GodotCSX: 一键安装与环境向导 (Installer)...`**（`760 × 540`，中英双语），点击 **一键安装所选平台并初始化项目**，向导将自动完成 `SHA256SUMS.txt` 强校验、解压 `libs/godotcsx/`（含离线 `GodotCSX.Runtime.1.1.0.nupkg` 与预编译 Roslyn `MetadataGenerator`）、生成离线 `NuGet.Config` 与 `<PackageReference Include="GodotCSX.Runtime" Version="1.1.0" />` 的 `.csproj`、安装所选平台运行库并完成首轮离线编译与 `doctor` 体检（实测外置带空格空白工程全链路安装编译仅 `7090 ms`，导出 `.pck` `0` 工具链泄漏）。
+
+#### `v1.1.0` 独立发行资产清单（`npm run package:release` · 100% `MB`）
+
+| 发行资产文件名 | 体积（`MB`） | 用途说明 |
+| :--- | ---: | :--- |
+| `GodotCSX.Runtime.1.1.0.nupkg` | `1.0013 MB` | 标准离线 NuGet 运行时包（含 XML 注释文档） |
+| `godotcsx-addon.zip` | `0.0203 MB` | 标准插件包（`addons/godotcsx_editor/*` + `installer_manifest.json`） |
+| `godotcsx-assetlib.zip` | `0.0205 MB` | Godot Asset Library 单级顶层目录归档（`godotcsx-1.1.0/addons/godotcsx_editor/*`） |
+| `godotcsx-toolchain.tar.gz` | `13.7120 MB` | 自包含项目本地工具链（`libs/godotcsx/`：CLI + 导出脚本 + 离线 `.nupkg` + 预编译 `MetadataGenerator`） |
+| `godotcsx-runtime-windows-x86_64.tar.gz` | `1.5573 MB` | Windows x86_64 原生 `GDExtension` 与托管运行时 |
+| `godotcsx-runtime-android.tar.gz` | `13.1537 MB` | Android `arm64`+`x86_64` `16 KB` 页对齐 `GDExtension` + Mono 原生库与离线 `bcl-bundle.gz` |
+| `godotcsx-runtime-web-wasm.tar.gz` | `24.5781 MB` | 完整 2D+3D Web / 微信静态 WASM 模板（含 `godot.wasm.br` `7.1061 MB` 与 `bcl-bundle.gz`） |
+| `godotcsx-runtime-all-platforms.tar.gz` | `39.2954 MB` | Windows + Android + Web 三端一站式合集归档 |
+| **合计（含 `SHA256SUMS.txt` 与 `release-manifest.json`）** | **`93.3386 MB`** | 打包总耗时 `13811 ms`，所有归档安装前强制 SHA-256 校验 |
+
+### 路径 C：源码仓库命令行初始化全新商业 3D/2D 工程
 
 ```powershell
 # 初始化新工程（自动生成 .csproj、VS Code F5 调试配置、防虚胖 export_presets.cfg 与 Studio 插件）
@@ -142,6 +164,9 @@ npm run godotcsx -- init --project my-3d-game --name My3DGame --with-starter
 # 新建强类型 C# 脚本并开启增量监听 HMR
 npm run godotcsx -- new-script --project my-3d-game --name BossController --base CharacterBody3D
 npm run godotcsx -- build --project my-3d-game --configuration Debug --watch
+
+# 构建本机独立发行资产目录（含 .nupkg / .zip / .tar.gz / SHA256SUMS.txt / release-manifest.json）
+npm run package:release -- --version 1.1.0 --output-dir release/v1.1.0
 ```
 
 ---

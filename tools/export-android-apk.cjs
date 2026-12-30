@@ -62,6 +62,17 @@ function resolveDotnetExe() {
   return 'dotnet';
 }
 
+function getDotnetEnv(dotnetExe) {
+  const env = { ...process.env };
+  if (path.isAbsolute(dotnetExe)) {
+    env.DOTNET_ROOT = path.dirname(dotnetExe);
+    env.DOTNET_MULTILEVEL_LOOKUP = '0';
+  }
+  env.MSBUILDDISABLENODEREUSE = '1';
+  env.DOTNET_CLI_USE_MSBUILD_SERVER = '0';
+  return env;
+}
+
 function findProjectCsproj(projectDir) {
   const entries = fs.readdirSync(projectDir, { withFileTypes: true });
   const csprojs = entries
@@ -80,7 +91,13 @@ function inferAssemblyName(csprojPath) {
   return m ? m[1].trim() : path.basename(csprojPath, path.extname(csprojPath));
 }
 
-function ensureMetadataGeneratorDll(dotnetExe) {
+function ensureMetadataGeneratorDll(dotnetExe, projectDir) {
+  const prebuiltRepo = path.join(REPO_ROOT, 'prebuilt', 'metadata-generator', 'GodotCSX.MetadataGenerator.dll');
+  if (fs.existsSync(prebuiltRepo)) return prebuiltRepo;
+  if (projectDir) {
+    const prebuiltProj = path.join(projectDir, 'libs', 'godotcsx', 'prebuilt', 'metadata-generator', 'GodotCSX.MetadataGenerator.dll');
+    if (fs.existsSync(prebuiltProj)) return prebuiltProj;
+  }
   const metaProj = path.join(REPO_ROOT, 'tools', 'metadata-generator', 'GodotCSX.MetadataGenerator.csproj');
   const metaDll = path.join(REPO_ROOT, 'tools', 'metadata-generator', 'bin', 'Release', 'net10.0', 'GodotCSX.MetadataGenerator.dll');
   if (!fs.existsSync(metaDll)) {
@@ -92,7 +109,19 @@ function ensureMetadataGeneratorDll(dotnetExe) {
   return metaDll;
 }
 
-function ensureFullRuntimeDll(dotnetExe) {
+function ensureFullRuntimeDll(dotnetExe, projectDir) {
+  if (projectDir) {
+    const candidates = [
+      path.join(projectDir, '.godotcsx', 'runtime-cache', 'android', 'runtime', 'GodotCSX.Runtime.dll'),
+      path.join(projectDir, '.godotcsx', 'runtime-cache', 'windows', 'runtime', 'GodotCSX.Runtime.dll'),
+      path.join(projectDir, '.godotcsx', 'bin', 'GodotCSX.Runtime.dll'),
+      path.join(projectDir, 'bin', 'Release', 'net10.0', 'GodotCSX.Runtime.dll'),
+      path.join(projectDir, 'bin', 'Debug', 'net10.0', 'GodotCSX.Runtime.dll'),
+    ];
+    for (const c of candidates) {
+      if (fs.existsSync(c)) return c;
+    }
+  }
   const rtProj = path.join(REPO_ROOT, 'sdk', 'GodotCSX.Runtime', 'FullEngine', 'GodotCSX.FullRuntime.csproj');
   const rtDll = path.join(REPO_ROOT, 'sdk', 'GodotCSX.Runtime', 'FullEngine', 'bin', 'Release', 'net10.0', 'GodotCSX.Runtime.dll');
   if (!fs.existsSync(rtDll)) {
@@ -105,7 +134,11 @@ function ensureFullRuntimeDll(dotnetExe) {
 }
 
 function ensureDebugKeystore(javaInfo, explicitKeystore, alias, password) {
-  const ksPath = path.resolve(explicitKeystore || path.join(DEFAULT_KEYSTORE_DIR, 'godotcsx-debug.keystore'));
+  const isStandalone = fs.existsSync(path.join(REPO_ROOT, 'prebuilt', 'toolchain-manifest.json'));
+  const defaultKsDir = isStandalone
+    ? path.join(os.homedir(), '.godotcsx', 'android-keystore')
+    : DEFAULT_KEYSTORE_DIR;
+  const ksPath = path.resolve(explicitKeystore || path.join(defaultKsDir, 'godotcsx-debug.keystore'));
   const ksAlias = alias || DEFAULT_KEYSTORE_ALIAS;
   const ksPass = password || DEFAULT_KEYSTORE_PASS;
 
@@ -235,7 +268,7 @@ dedicated_server=false
 custom_features=""
 export_filter="all_resources"
 include_filter="godotcsx_android/*,scripts/*.cs,data/*"
-exclude_filter="addons/godotcsx_runtime/bin/*.dll,addons/godotcsx_runtime/bin/*.exp,addons/godotcsx_runtime/bin/*.lib,addons/godotcsx_runtime/bin/*.pdb,*.wasm,*.wasm.br,*.keystore,*.jks,*.idsig,*.pdb,*.csproj,*.sln,bin/*,obj/*,tools_check/*"
+exclude_filter="addons/godotcsx_runtime/bin/*.dll,addons/godotcsx_runtime/bin/*.exp,addons/godotcsx_runtime/bin/*.lib,addons/godotcsx_runtime/bin/*.pdb,addons/godotcsx_editor/*,addons/godotcsx_editor/**,libs/*,libs/**,.godotcsx/*,.godotcsx/**,NuGet.Config,*.nupkg,*.wasm,*.wasm.br,*.keystore,*.jks,*.idsig,*.pdb,*.csproj,*.sln,bin/*,bin/**,obj/*,obj/**,tools_check/*"
 export_path=""
 patches=PackedStringArray()
 encryption_include_filters=""
@@ -660,37 +693,54 @@ async function exportAndroidApk(options) {
 
   // Step 1: Ensure Android Mono .NET 10.0.16 runtimes & stage native .so libraries into project addon
   const tStageStart = Date.now();
-  const monoByArch = {};
-  for (const arch of arches) {
-    monoByArch[arch] = await ensureAndroidMonoRuntime(arch);
-  }
-
   const addonDir = path.join(projectDir, 'addons', 'godotcsx_runtime');
   const addonBinDir = path.join(addonDir, 'bin');
   fs.mkdirSync(addonBinDir, { recursive: true });
-  fs.copyFileSync(
-    path.join(REPO_ROOT, 'native', 'godotcsx_runtime', 'godotcsx_runtime.gdextension.template'),
-    path.join(addonDir, 'godotcsx_runtime.gdextension')
-  );
+  const gdextTpl = path.join(REPO_ROOT, 'native', 'godotcsx_runtime', 'godotcsx_runtime.gdextension.template');
+  if (fs.existsSync(gdextTpl) && !fs.existsSync(path.join(addonDir, 'godotcsx_runtime.gdextension'))) {
+    fs.copyFileSync(gdextTpl, path.join(addonDir, 'godotcsx_runtime.gdextension'));
+  }
 
-  const nativeBinRoot = path.join(REPO_ROOT, 'native', 'godotcsx_runtime', 'bin');
-  for (const arch of arches) {
-    const mono = monoByArch[arch];
-    for (const tgt of ['template_release', 'template_debug']) {
-      const soName = `libgodotcsx_runtime.android.${tgt}.${arch}.so`;
-      const srcSo = path.join(nativeBinRoot, soName);
-      if (fs.existsSync(srcSo)) {
-        fs.copyFileSync(srcSo, path.join(addonBinDir, soName));
-      } else if ((target === 'release' && tgt === 'template_release') || (target === 'debug' && tgt === 'template_debug')) {
-        throw new Error(`Missing built Android GDExtension: ${srcSo}. Run tools/build-native-runtime.cjs --platform=android --arch=${arch} first.`);
-      }
+  const cachedAndRoot = path.join(projectDir, '.godotcsx', 'runtime-cache', 'android');
+  const cachedBclPath = path.join(cachedAndRoot, 'mono-runtime', 'bcl-bundle.gz');
+  const cachedMonoInfoPath = path.join(cachedAndRoot, 'mono-runtime', 'mono-info.json');
+  const hasOfflineAndroidCache = fs.existsSync(cachedBclPath) && arches.every(arch => {
+    const abi = arch === 'arm64' ? 'arm64-v8a' : 'x86_64';
+    const soName = `libgodotcsx_runtime.android.template_${target}.${arch}.so`;
+    return fs.existsSync(path.join(addonBinDir, soName)) &&
+           fs.existsSync(path.join(addonBinDir, 'android', abi, 'libmonosgen-2.0.so'));
+  });
+
+  const monoByArch = {};
+  let offlineMonoMeta = null;
+  if (hasOfflineAndroidCache) {
+    offlineMonoMeta = fs.existsSync(cachedMonoInfoPath)
+      ? JSON.parse(fs.readFileSync(cachedMonoInfoPath, 'utf8'))
+      : { monoVersion: '10.0.16', bclAssemblyCount: 137, bclRawAssembliesMB: 0, bclBundleGzipMB: toMB(fs.statSync(cachedBclPath).size), bclBundleSha256: sha256Hex(fs.readFileSync(cachedBclPath)) };
+  } else {
+    for (const arch of arches) {
+      monoByArch[arch] = await ensureAndroidMonoRuntime(arch);
     }
-    const abiDest = path.join(addonBinDir, 'android', mono.abi);
-    fs.mkdirSync(abiDest, { recursive: true });
-    for (const depName of ['libmonosgen-2.0.so', 'libSystem.Native.so']) {
-      const depSrc = path.join(mono.nativeDir, depName);
-      if (fs.existsSync(depSrc)) {
-        fs.copyFileSync(depSrc, path.join(abiDest, depName));
+
+    const nativeBinRoot = path.join(REPO_ROOT, 'native', 'godotcsx_runtime', 'bin');
+    for (const arch of arches) {
+      const mono = monoByArch[arch];
+      for (const tgt of ['template_release', 'template_debug']) {
+        const soName = `libgodotcsx_runtime.android.${tgt}.${arch}.so`;
+        const srcSo = path.join(nativeBinRoot, soName);
+        if (fs.existsSync(srcSo)) {
+          fs.copyFileSync(srcSo, path.join(addonBinDir, soName));
+        } else if (!fs.existsSync(path.join(addonBinDir, soName)) && ((target === 'release' && tgt === 'template_release') || (target === 'debug' && tgt === 'template_debug'))) {
+          throw new Error(`Missing built Android GDExtension: ${srcSo}. Run install-runtime --platforms android or tools/build-native-runtime.cjs first.`);
+        }
+      }
+      const abiDest = path.join(addonBinDir, 'android', mono.abi);
+      fs.mkdirSync(abiDest, { recursive: true });
+      for (const depName of ['libmonosgen-2.0.so', 'libSystem.Native.so']) {
+        const depSrc = path.join(mono.nativeDir, depName);
+        if (fs.existsSync(depSrc)) {
+          fs.copyFileSync(depSrc, path.join(abiDest, depName));
+        }
       }
     }
   }
@@ -699,19 +749,20 @@ async function exportAndroidApk(options) {
   const dotnetExe = resolveDotnetExe();
   const csprojPath = findProjectCsproj(projectDir);
   const assemblyName = options.assemblyName ? String(options.assemblyName).trim() : inferAssemblyName(csprojPath);
-  const runtimeDllSrc = ensureFullRuntimeDll(dotnetExe);
 
   if (!options.skipDotnetBuild) {
-    const buildRes = spawnSync(dotnetExe, ['build', csprojPath, '-c', configuration, '-v', 'minimal'], { encoding: 'utf8' });
+    const dotnetEnv = getDotnetEnv(dotnetExe);
+    const buildRes = spawnSync(dotnetExe, ['build', csprojPath, '-c', configuration, '-v', 'minimal'], { encoding: 'utf8', env: dotnetEnv });
     if (buildRes.status !== 0) {
       throw new Error(`dotnet build failed for ${csprojPath}:\n${buildRes.stdout}\n${buildRes.stderr}`);
     }
-    const metaDll = ensureMetadataGeneratorDll(dotnetExe);
-    const metaRes = spawnSync(dotnetExe, [metaDll, '--project', projectDir, '--assembly-name', assemblyName], { encoding: 'utf8' });
+    const metaDll = ensureMetadataGeneratorDll(dotnetExe, projectDir);
+    const metaRes = spawnSync(dotnetExe, [metaDll, '--project', projectDir, '--assembly-name', assemblyName], { encoding: 'utf8', env: dotnetEnv });
     if (metaRes.status !== 0) {
       throw new Error(`MetadataGenerator failed:\n${metaRes.stdout}\n${metaRes.stderr}`);
     }
   }
+  const runtimeDllSrc = ensureFullRuntimeDll(dotnetExe, projectDir);
 
   const builtGameDll = path.join(projectDir, 'bin', configuration, 'net10.0', `${assemblyName}.dll`);
   const fallbackGameDll = path.join(projectDir, '.godotcsx', 'bin', `${assemblyName}.dll`);
@@ -743,9 +794,26 @@ async function exportAndroidApk(options) {
   fs.copyFileSync(metaSrc, path.join(androidManagedDir, 'scripts-metadata.json'));
 
   // Pack Android .NET 10 BCL bundle (architecture-independent managed IL + CoreLib)
-  const primaryMono = monoByArch.arm64 || monoByArch[arches[0]];
   const bclBundlePath = path.join(androidManagedDir, 'bcl-bundle.gz');
-  const bclInfo = buildAndroidBclBundle(primaryMono, bclBundlePath);
+  let bclInfo;
+  let monoVersionStr;
+  if (hasOfflineAndroidCache) {
+    fs.copyFileSync(cachedBclPath, bclBundlePath);
+    const bclBuf = fs.readFileSync(bclBundlePath);
+    const parsedBcl = parseBclBundleGz(bclBuf);
+    bclInfo = {
+      bundlePath: bclBundlePath,
+      assemblyCount: parsedBcl.size,
+      rawAssembliesMB: offlineMonoMeta.bclRawAssembliesMB || 0,
+      bundleGzipMB: toMB(bclBuf.length),
+      bundleSha256: sha256Hex(bclBuf),
+    };
+    monoVersionStr = offlineMonoMeta.monoVersion || '10.0.16';
+  } else {
+    const primaryMono = monoByArch.arm64 || monoByArch[arches[0]];
+    bclInfo = buildAndroidBclBundle(primaryMono, bclBundlePath);
+    monoVersionStr = primaryMono.version;
+  }
   const stageMs = Date.now() - tStageStart;
 
   // Step 3: Ensure ignored signing keystore (NEVER inside projectDir!)
@@ -858,7 +926,7 @@ async function exportAndroidApk(options) {
     officialTemplateApk,
     officialTemplateSizeMB: toMB(fs.statSync(officialTemplateApk).size),
     androidBuildToolsVersion: androidEnv.buildTools.version,
-    monoVersion: primaryMono.version,
+    monoVersion: monoVersionStr,
     bclBundle: {
       assemblyCount: bclInfo.assemblyCount,
       rawAssembliesMB: bclInfo.rawAssembliesMB,

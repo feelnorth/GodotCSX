@@ -1,13 +1,14 @@
 {
   "name": "godotcsx",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
-  "description": "GodotCSX Commercial v1.0 - Full-Engine Unrestricted .NET 10 C# SDK, CLI & Studio Toolchain for Godot 4.6.2",
+  "description": "GodotCSX Commercial v1.1 - Full-Engine Unrestricted .NET 10 C# SDK, CLI, Offline NuGet & Studio Toolchain for Godot 4.6.2",
   "bin": {
     "godotcsx": "./tools/godotcsx-cli/godotcsx-cli.cjs"
   },
   "scripts": {
     "godotcsx": "node tools/godotcsx-cli/godotcsx-cli.cjs",
+    "package:release": "node tools/package-release/package-godotcsx-release.cjs",
     "test": "node --test stage0/web/editor/*.test.cjs"
   },
   "engines": {

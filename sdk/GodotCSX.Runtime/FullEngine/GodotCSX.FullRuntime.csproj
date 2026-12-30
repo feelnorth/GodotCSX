@@ -3,6 +3,12 @@
     <TargetFramework>net10.0</TargetFramework>
     <AssemblyName>GodotCSX.Runtime</AssemblyName>
     <RootNamespace>Godot</RootNamespace>
+    <PackageId>GodotCSX.Runtime</PackageId>
+    <Version>1.1.0</Version>
+    <Authors>GodotCSX</Authors>
+    <Description>Unrestricted .NET 10 full-engine C# runtime for official Godot 4.6.2+</Description>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <Nullable>enable</Nullable>
     <ImplicitUsings>disable</ImplicitUsings>

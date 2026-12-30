@@ -3,6 +3,7 @@ extends EditorExportPlugin
 
 const UNIVERSAL_SKIP_PREFIXES: PackedStringArray = [
 	"res://addons/godotcsx_editor/",
+	"res://libs/godotcsx/",
 	"res://bin/",
 	"res://obj/",
 	"res://build/",
@@ -17,6 +18,7 @@ const UNIVERSAL_SKIP_PREFIXES: PackedStringArray = [
 
 const UNIVERSAL_SKIP_EXTENSIONS: PackedStringArray = [
 	".pdb",
+	".nupkg",
 	".key",
 	".keystore",
 	".jks",
@@ -38,6 +40,7 @@ const UNIVERSAL_SKIP_EXACT: PackedStringArray = [
 	"res://.godotcsx/hmr-ready.json",
 	"res://godotcsx.minigame.json",
 	"res://export_presets.cfg",
+	"res://nuget.config",
 ]
 
 var _cli_runner: Callable = Callable()

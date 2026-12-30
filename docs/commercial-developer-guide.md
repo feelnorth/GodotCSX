@@ -1,6 +1,6 @@
-# GodotCSX Commercial v1.0 商业研发手册
+# GodotCSX Commercial v1.1 商业研发手册
 
-> **适用版本**：Godot 4.6.2 官方标准版 + `.NET 10`（C# 13 无限制模式）+ 全量 `944` 引擎类 SDK + 原生 `GDExtension`（PC / Android）+ 完整引擎 Web / 微信小游戏静态模板（`full-engine-v3`）  
+> **适用版本**：Godot 4.6.2 官方标准版 + `.NET 10`（C# 13 无限制模式）+ 全量 `944` 引擎类 SDK（支持离线 NuGet 包 `GodotCSX.Runtime.1.1.0.nupkg`）+ 原生 `GDExtension`（PC / Android）+ 完整引擎 Web / 微信小游戏静态模板（`full-engine-v3`）  
 > **全局度量规范**：本文档一切包体、分包与内存指标均以 **`MB`（`1 MB = 1,048,576 bytes`）** 表示，一切耗时均以 **`ms`** 表示（除 Android 系统 `16 KB` 页对齐专有名词外，不使用 `KB`）。
 
 ---
@@ -10,7 +10,7 @@
 ### 1.1 基础开发环境
 - **Godot 4.6.2 官方标准版**（Windows `Godot_v4.6.2-stable_win64_console.exe` / 桌面编辑器，无需 `.NET` 版 Godot，零引擎编辑器修改）
 - **`.NET 10` SDK**（用于编译无限制 C# 13 业务程序集与 Roslyn 元数据生成器）
-- **Node.js `20.0.0+`**（运行 `tools/godotcsx-cli/godotcsx-cli.cjs` 全部 13 个商业子命令）
+- **Node.js `20.0.0+`**（运行 `godotcsx-cli` 全部 15 个商业子命令）
 - **VS Code + C# Dev Kit / C# 扩展**（可选，支持 `F5` CoreCLR 源码断点调试）
 
 ### 1.2 平台导出可选环境
@@ -49,11 +49,17 @@ my-commercial-game/
 └── .gitignore                          # 严格忽略 .godot/、.godotcsx/、bin/、obj/、*.dll、*.so、*.pck、*.apk、*.keystore
 ```
 
-> **重要**：Git 仓库绝不提交二进制运行库或私钥证书。团队新成员拉取代码后只需运行两条命令即可直接按 `F5`：
-> ```powershell
-> npm run godotcsx -- install-runtime --project <project-dir> --platforms all
-> npm run godotcsx -- build --project <project-dir> --configuration Debug
-> ```
+> **重要**：Git 仓库绝不提交二进制运行库或私钥证书。
+> - **源码仓库开发模式**：团队新成员拉取代码后只需运行两条命令即可直接按 `F5`：
+>   ```powershell
+>   npm run godotcsx -- install-runtime --project <project-dir> --platforms all
+>   npm run godotcsx -- build --project <project-dir> --configuration Debug
+>   ```
+> - **独立商业工程离线模式（`v1.1.0` Standalone Mode，零源码仓库依赖）**：
+>   1. 将 `godotcsx-addon.zip`（`0.0203 MB`）解压到任意空白 Godot 4.6.2 工程（支持带空格路径），在编辑器打开 **`GodotCSX Studio` -> `安装向导 (Installer)`**（`760 × 540`），或将发行缓存置于 `%USERPROFILE%\.godotcsx\cache\v1.1.0\`（或 `GODOTCSX_CACHE_DIR`）；
+>   2. 向导在纯 GDScript 中强制校验 `SHA256SUMS.txt`（缺失清单、缺条目或 1 字节篡改均会立即阻断且不修改工程文件），校验通过后解压 `godotcsx-toolchain.tar.gz`（`13.7120 MB`）至工程内 `libs/godotcsx/`；
+>   3. 自动生成工程根 `NuGet.Config`（`<clear />` + `./libs/godotcsx/nuget` 本地包源，确保离线零联网秒级还原；如需引入外部 NuGet 包可传 `--allow-online-nuget` 追加 `nuget.org`）以及使用 `<PackageReference Include="GodotCSX.Runtime" Version="1.1.0" />` 与 `<RestorePackagesPath>.godotcsx/nuget-packages</RestorePackagesPath>` 的 `.csproj`；
+>   4. 编译时自动调用 `libs/godotcsx/prebuilt/metadata-generator/GodotCSX.MetadataGenerator.dll` 预编译程序集生成元数据；导出四端时 `MANAGED_EXCLUDE_RULES` 与 `GodotCSXUniversalExporter` 自动彻底剔除 `libs/godotcsx/**`、`*.nupkg`、`NuGet.Config` 与 `.godotcsx/**`，保证业务 `.pck` 与 `.apk` **0 工具链文件混入**。
 
 ---
 

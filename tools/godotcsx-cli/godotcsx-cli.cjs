@@ -44,6 +44,15 @@ const STAGE3_SUBCOMMANDS = Object.freeze([
   'open-devtools',
 ]);
 
+const STAGE4_SUBCOMMANDS = Object.freeze([
+  'pack-release',
+]);
+
+const ALL_SUBCOMMANDS = Object.freeze([
+  ...STAGE3_SUBCOMMANDS,
+  ...STAGE4_SUBCOMMANDS,
+]);
+
 const MANAGED_EXCLUDE_RULES = [
   'bin/*',
   'bin/**',
@@ -51,9 +60,13 @@ const MANAGED_EXCLUDE_RULES = [
   'obj/**',
   '.godotcsx/*',
   '.godotcsx/**',
+  'libs/godotcsx/*',
+  'libs/godotcsx/**',
   'addons/godotcsx_editor/*',
   'addons/godotcsx_editor/**',
   'tools_check/*',
+  'NuGet.Config',
+  '*.nupkg',
   '*.pdb',
   '*.key',
   '*.keystore',
@@ -64,6 +77,136 @@ const MANAGED_EXCLUDE_RULES = [
   '*.exp',
   '*.lib',
 ];
+
+function detectToolchainMode(projectDir) {
+  const repoManifestPath = path.join(REPO_ROOT, 'prebuilt', 'toolchain-manifest.json');
+  if (fs.existsSync(repoManifestPath)) {
+    try {
+      return {
+        standalone: true,
+        toolchainRoot: REPO_ROOT,
+        manifest: JSON.parse(fs.readFileSync(repoManifestPath, 'utf8')),
+      };
+    } catch {}
+  }
+  if (projectDir) {
+    const projToolchainRoot = path.join(projectDir, 'libs', 'godotcsx');
+    const projManifestPath = path.join(projToolchainRoot, 'prebuilt', 'toolchain-manifest.json');
+    if (fs.existsSync(projManifestPath)) {
+      try {
+        return {
+          standalone: true,
+          toolchainRoot: projToolchainRoot,
+          manifest: JSON.parse(fs.readFileSync(projManifestPath, 'utf8')),
+        };
+      } catch {}
+    }
+  }
+  return {
+    standalone: false,
+    toolchainRoot: REPO_ROOT,
+    manifest: null,
+  };
+}
+
+function writeStandaloneNugetConfig(projectDir, options = {}) {
+  const cfgPath = path.join(projectDir, 'NuGet.Config');
+  const onlineLine = options.allowOnlineNuget
+    ? '\n    <add key="nuget.org" value="https://api.nuget.org/v3/index.json" />'
+    : '';
+  const xml = `<?xml version="1.0" encoding="utf-8"?>
+<configuration>
+  <packageSources>
+    <clear />
+    <add key="GodotCSXLocal" value="./libs/godotcsx/nuget" />${onlineLine}
+  </packageSources>
+</configuration>
+`;
+  fs.writeFileSync(cfgPath, xml, 'utf8');
+  return cfgPath;
+}
+
+function parseSha256Sums(sumsPath) {
+  if (!fs.existsSync(sumsPath)) {
+    throw new Error(`Missing SHA256SUMS.txt in cache directory: ${sumsPath}`);
+  }
+  const map = new Map();
+  const lines = fs.readFileSync(sumsPath, 'utf8').split(/\r?\n/);
+  for (const raw of lines) {
+    const line = raw.trim();
+    if (!line || line.startsWith('#')) continue;
+    const m = line.match(/^([0-9a-fA-F]{64})\s+\*?(.+)$/);
+    if (!m) continue;
+    map.set(m[2].trim(), m[1].toLowerCase());
+  }
+  return map;
+}
+
+function verifyCacheArchives(cacheDir, requiredFiles) {
+  const sumsPath = path.join(cacheDir, 'SHA256SUMS.txt');
+  const sums = parseSha256Sums(sumsPath);
+  const verified = [];
+  for (const fname of requiredFiles) {
+    const expected = sums.get(fname);
+    if (!expected) {
+      throw new Error(`SHA256SUMS.txt is missing required archive entry '${fname}' in ${cacheDir}`);
+    }
+    const full = path.join(cacheDir, fname);
+    if (!fs.existsSync(full)) {
+      throw new Error(`Missing cached archive '${fname}' in ${cacheDir}`);
+    }
+    const actual = sha256File(full);
+    if (actual !== expected) {
+      throw new Error(`SHA-256 verification failed for '${fname}': expected ${expected}, got ${actual}`);
+    }
+    verified.push({
+      file: fname,
+      sha256: actual,
+      sizeMB: toMB(fs.statSync(full).size),
+    });
+  }
+  return verified;
+}
+
+function extractTarGzToDir(archivePath, destDir) {
+  fs.mkdirSync(destDir, { recursive: true });
+  const res = spawnSync('tar', ['-xzf', path.resolve(archivePath), '-C', path.resolve(destDir)], { encoding: 'utf8' });
+  if (res.status !== 0) {
+    throw new Error(`tar -xzf failed for ${archivePath}:\n${res.stdout}\n${res.stderr}`);
+  }
+}
+
+function resolveDotnetRootFromExe(dotnetExe) {
+  if (path.isAbsolute(dotnetExe)) return path.dirname(dotnetExe);
+  if (process.env.GODOTCSX_DOTNET_ROOT && fs.existsSync(process.env.GODOTCSX_DOTNET_ROOT)) {
+    return process.env.GODOTCSX_DOTNET_ROOT;
+  }
+  if (process.env.DOTNET_ROOT && fs.existsSync(process.env.DOTNET_ROOT)) {
+    return process.env.DOTNET_ROOT;
+  }
+  const locator = process.platform === 'win32' ? 'where.exe' : 'which';
+  const loc = spawnSync(locator, ['dotnet'], { encoding: 'utf8' });
+  if (loc.status === 0) {
+    const first = (loc.stdout || '').split(/\r?\n/).map(s => s.trim()).find(Boolean);
+    if (first && fs.existsSync(first)) return path.dirname(first);
+  }
+  return '';
+}
+
+function ensureStandaloneRuntimeConfig(dstCfgPath) {
+  const cfg = {
+    runtimeOptions: {
+      tfm: 'net10.0',
+      framework: {
+        name: 'Microsoft.NETCore.App',
+        version: '10.0.0',
+      },
+    },
+  };
+  fs.mkdirSync(path.dirname(dstCfgPath), { recursive: true });
+  fs.writeFileSync(dstCfgPath, `${JSON.stringify(cfg, null, 2)}\n`, 'utf8');
+  return dstCfgPath;
+}
 
 function sanitizeIdentifier(rawName, fallback = 'GodotCSXGame') {
   const cleaned = String(rawName || '')
@@ -99,6 +242,8 @@ function getDotnetEnv(dotnetExe) {
   }
   env.MSBUILDDISABLENODEREUSE = '1';
   env.DOTNET_CLI_USE_MSBUILD_SERVER = '0';
+  env.DOTNET_CLI_DO_NOT_USE_MSBUILD_SERVER = '1';
+  env.UseSharedCompilation = 'false';
   return env;
 }
 
@@ -165,7 +310,29 @@ function inferAssemblyName(csprojPath) {
   return m ? m[1].trim() : path.basename(csprojPath, path.extname(csprojPath));
 }
 
-function ensureFullRuntimeBuilt(dotnetExe) {
+function ensureFullRuntimeBuilt(dotnetExe, projectDir, stageOutDir) {
+  if (projectDir) {
+    const cachedDll = path.join(projectDir, '.godotcsx', 'runtime-cache', 'windows', 'runtime', 'GodotCSX.Runtime.dll');
+    const cachedCfg = path.join(projectDir, '.godotcsx', 'runtime-cache', 'windows', 'runtime', 'GodotCSX.Runtime.runtimeconfig.json');
+    if (fs.existsSync(cachedDll)) {
+      if (!fs.existsSync(cachedCfg)) ensureStandaloneRuntimeConfig(cachedCfg);
+      return { rtDll: cachedDll, rtCfg: cachedCfg };
+    }
+    const projBinDll = path.join(projectDir, '.godotcsx', 'bin', 'GodotCSX.Runtime.dll');
+    const projBinCfg = path.join(projectDir, '.godotcsx', 'bin', 'GodotCSX.Runtime.runtimeconfig.json');
+    if (fs.existsSync(projBinDll)) {
+      if (!fs.existsSync(projBinCfg)) ensureStandaloneRuntimeConfig(projBinCfg);
+      return { rtDll: projBinDll, rtCfg: projBinCfg };
+    }
+    if (stageOutDir) {
+      const stageDll = path.join(stageOutDir, 'GodotCSX.Runtime.dll');
+      if (fs.existsSync(stageDll)) {
+        const genCfg = path.join(projectDir, '.godotcsx', 'bin', 'GodotCSX.Runtime.runtimeconfig.json');
+        ensureStandaloneRuntimeConfig(genCfg);
+        return { rtDll: stageDll, rtCfg: genCfg };
+      }
+    }
+  }
   const env = getDotnetEnv(dotnetExe);
   const rtDll = path.join(REPO_ROOT, 'sdk', 'GodotCSX.Runtime', 'FullEngine', 'bin', 'Release', 'net10.0', 'GodotCSX.Runtime.dll');
   const rtCfg = path.join(REPO_ROOT, 'sdk', 'GodotCSX.Runtime', 'FullEngine', 'bin', 'Release', 'net10.0', 'GodotCSX.Runtime.runtimeconfig.json');
@@ -178,7 +345,13 @@ function ensureFullRuntimeBuilt(dotnetExe) {
   return { rtDll, rtCfg };
 }
 
-function ensureMetadataGeneratorBuilt(dotnetExe) {
+function ensureMetadataGeneratorBuilt(dotnetExe, projectDir) {
+  const prebuiltRepo = path.join(REPO_ROOT, 'prebuilt', 'metadata-generator', 'GodotCSX.MetadataGenerator.dll');
+  if (fs.existsSync(prebuiltRepo)) return prebuiltRepo;
+  if (projectDir) {
+    const prebuiltProj = path.join(projectDir, 'libs', 'godotcsx', 'prebuilt', 'metadata-generator', 'GodotCSX.MetadataGenerator.dll');
+    if (fs.existsSync(prebuiltProj)) return prebuiltProj;
+  }
   const env = getDotnetEnv(dotnetExe);
   const metaDll = path.join(REPO_ROOT, 'tools', 'metadata-generator', 'bin', 'Release', 'net10.0', 'GodotCSX.MetadataGenerator.dll');
   if (!fs.existsSync(metaDll)) {
@@ -191,6 +364,11 @@ function ensureMetadataGeneratorBuilt(dotnetExe) {
 }
 
 function formatCsprojReference(projectDir) {
+  const tcMode = detectToolchainMode(projectDir);
+  if (tcMode.standalone) {
+    const pkgVer = (tcMode.manifest && (tcMode.manifest.nugetPackageVersion || tcMode.manifest.version)) || '1.1.0';
+    return `    <PackageReference Include="GodotCSX.Runtime" Version="${pkgVer}" />`;
+  }
   if (fs.existsSync(FULL_RUNTIME_CSPROJ)) {
     const rel = path.relative(projectDir, FULL_RUNTIME_CSPROJ);
     const usePath = (!path.isAbsolute(rel) && rel.split(path.sep).length <= 8) ? rel : FULL_RUNTIME_CSPROJ;
@@ -200,6 +378,10 @@ function formatCsprojReference(projectDir) {
 }
 
 function buildCsprojContent(projectDir, assemblyName) {
+  const tcMode = detectToolchainMode(projectDir);
+  const restorePathLine = tcMode.standalone
+    ? '\n    <RestorePackagesPath>.godotcsx\\nuget-packages</RestorePackagesPath>'
+    : '';
   return `<Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
@@ -208,8 +390,8 @@ function buildCsprojContent(projectDir, assemblyName) {
     <Nullable>enable</Nullable>
     <ImplicitUsings>disable</ImplicitUsings>
     <LangVersion>13.0</LangVersion>
-    <DebugType>portable</DebugType>
-    <DefaultItemExcludes>$(DefaultItemExcludes);addons\\**;build\\**;dist\\**;export_templates\\**;.godot\\**;.godotcsx\\**;tools_check\\**</DefaultItemExcludes>
+    <DebugType>portable</DebugType>${restorePathLine}
+    <DefaultItemExcludes>$(DefaultItemExcludes);addons\\**;libs\\**;build\\**;dist\\**;export_templates\\**;.godot\\**;.godotcsx\\**;tools_check\\**</DefaultItemExcludes>
   </PropertyGroup>
   <ItemGroup>
 ${formatCsprojReference(projectDir)}
@@ -322,13 +504,23 @@ vram_texture_compression/for_mobile=true
 }
 
 function buildVscodeConfigs(projectDir, options = {}) {
-  const godotBin = options.godotBin || detectGodotConsoleBin() || '${env:GODOT_EDITOR}';
+  const tcMode = detectToolchainMode(projectDir);
+  const godotBin = tcMode.standalone
+    ? '${env:GODOT_EDITOR}'
+    : (options.godotBin || detectGodotConsoleBin() || '${env:GODOT_EDITOR}');
   const dotnetExe = resolveDotnetExe();
-  const dotnetRoot = path.isAbsolute(dotnetExe) ? path.dirname(dotnetExe) : '${env:GODOTCSX_DOTNET_ROOT}';
-  const relCli = path.relative(projectDir, CLI_SCRIPT_PATH);
-  const cliArg = (!path.isAbsolute(relCli) && relCli.split(path.sep).length <= 6)
-    ? `\${workspaceFolder}/${relCli.replace(/\\/g, '/')}`
-    : CLI_SCRIPT_PATH.replace(/\\/g, '/');
+  const dotnetRoot = tcMode.standalone
+    ? '${env:GODOTCSX_DOTNET_ROOT}'
+    : (path.isAbsolute(dotnetExe) ? path.dirname(dotnetExe) : '${env:GODOTCSX_DOTNET_ROOT}');
+  let cliArg;
+  if (tcMode.standalone) {
+    cliArg = '${workspaceFolder}/libs/godotcsx/tools/godotcsx-cli/godotcsx-cli.cjs';
+  } else {
+    const relCli = path.relative(projectDir, CLI_SCRIPT_PATH);
+    cliArg = (!path.isAbsolute(relCli) && relCli.split(path.sep).length <= 6)
+      ? `\${workspaceFolder}/${relCli.replace(/\\/g, '/')}`
+      : CLI_SCRIPT_PATH.replace(/\\/g, '/');
+  }
 
   const launchJson = {
     version: '0.2.0',
@@ -400,12 +592,21 @@ function writeEditorAddonToProject(projectDir) {
   }
   const destDir = path.join(projectDir, 'addons', 'godotcsx_editor');
   copyDirRecursive(SDK_EDITOR_ADDON_DIR, destDir);
-  const hint = {
-    schemaVersion: 1,
-    cliPath: CLI_SCRIPT_PATH.replace(/\\/g, '/'),
-    repoRoot: REPO_ROOT.replace(/\\/g, '/'),
-  };
-  fs.writeFileSync(path.join(destDir, 'godotcsx_cli_hint.json'), `${JSON.stringify(hint, null, 2)}\n`, 'utf8');
+  const tcMode = detectToolchainMode(projectDir);
+  const hintPath = path.join(destDir, 'godotcsx_cli_hint.json');
+  if (tcMode.standalone) {
+    // Standalone projects resolve ./libs/godotcsx/tools/godotcsx-cli/godotcsx-cli.cjs directly with zero machine paths
+    if (fs.existsSync(hintPath)) {
+      try { fs.unlinkSync(hintPath); } catch {}
+    }
+  } else {
+    const hint = {
+      schemaVersion: 1,
+      cliPath: CLI_SCRIPT_PATH.replace(/\\/g, '/'),
+      repoRoot: REPO_ROOT.replace(/\\/g, '/'),
+    };
+    fs.writeFileSync(hintPath, `${JSON.stringify(hint, null, 2)}\n`, 'utf8');
+  }
   return destDir;
 }
 
@@ -498,6 +699,58 @@ function parsePlatformsOption(raw) {
   return [...new Set(list)];
 }
 
+function ensureExtensionListRegistered(projectDir) {
+  const extListPath = path.join(projectDir, '.godot', 'extension_list.cfg');
+  const gdextRes = 'res://addons/godotcsx_runtime/godotcsx_runtime.gdextension';
+  fs.mkdirSync(path.dirname(extListPath), { recursive: true });
+  const existingLines = fs.existsSync(extListPath)
+    ? fs.readFileSync(extListPath, 'utf8').split(/\r?\n/).map(s => s.trim()).filter(Boolean)
+    : [];
+  if (!existingLines.includes(gdextRes)) {
+    existingLines.push(gdextRes);
+    fs.writeFileSync(extListPath, `${existingLines.join('\n')}\n`, 'utf8');
+  }
+}
+
+function resolveCacheDirForInstall(options, releaseTag) {
+  if (options.cacheDir) return path.resolve(String(options.cacheDir));
+  if (process.env.GODOTCSX_CACHE_DIR) return path.resolve(process.env.GODOTCSX_CACHE_DIR);
+  if (releaseTag) return path.join(os.homedir(), '.godotcsx', 'cache', releaseTag);
+  return '';
+}
+
+function isPlatformAlreadyInstalledUnmodified(projectDir, ownership, platforms, releaseTag) {
+  if (!ownership || !ownership.files) return false;
+  if (releaseTag && ownership.releaseTag !== releaseTag) return false;
+  const needed = new Set(['common', ...platforms]);
+  const matchingEntries = Object.entries(ownership.files).filter(([, rec]) => rec && needed.has(rec.platform));
+  if (matchingEntries.length === 0) return false;
+  for (const p of platforms) {
+    if (!matchingEntries.some(([, rec]) => rec.platform === p)) return false;
+  }
+  for (const [relPath, rec] of matchingEntries) {
+    const full = path.join(projectDir, relPath);
+    if (!fs.existsSync(full)) return false;
+    if (sha256File(full) !== rec.sha256) return false;
+  }
+  return true;
+}
+
+function copyTreeManaged(projectDir, srcRoot, relDstRoot, ownership, force, platformTag, installedOut) {
+  if (!fs.existsSync(srcRoot)) return;
+  function walk(curDir, relPrefix) {
+    for (const ent of fs.readdirSync(curDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+      const full = path.join(curDir, ent.name);
+      const rel = relPrefix ? `${relPrefix}/${ent.name}` : ent.name;
+      if (ent.isDirectory()) walk(full, rel);
+      else if (ent.isFile()) {
+        installedOut.push(copyManagedFile(projectDir, full, `${relDstRoot}/${rel}`, ownership, force, platformTag));
+      }
+    }
+  }
+  walk(srcRoot, '');
+}
+
 // -----------------------------------------------------------------------------
 // Subcommand 2: install-runtime
 // -----------------------------------------------------------------------------
@@ -509,9 +762,210 @@ function cmdInstallRuntime(options) {
   }
   const platforms = parsePlatformsOption(options.platforms || 'host');
   const force = Boolean(options.force);
-  const templateDir = path.resolve(String(options.templateDir || DEFAULT_WEB_TEMPLATE_DIR));
   const ownership = readOwnershipFile(projectDir);
+  const tcMode = detectToolchainMode(projectDir);
 
+  const hasExplicitCacheOrVersion = Boolean(options.cacheDir || options.version);
+  const hasSourceBinaries = fs.existsSync(path.join(NATIVE_BIN_DIR, 'godotcsx_runtime.windows.template_release.x86_64.dll'));
+  const useCacheMode = hasExplicitCacheOrVersion || tcMode.standalone || (!hasSourceBinaries && Boolean(process.env.GODOTCSX_CACHE_DIR));
+
+  if (useCacheMode) {
+    const releaseTag = String(
+      options.version ||
+      (tcMode.manifest && tcMode.manifest.releaseTag) ||
+      'v1.1.0'
+    ).trim();
+    const cacheDir = resolveCacheDirForInstall(options, releaseTag);
+    if (!cacheDir || !fs.existsSync(cacheDir)) {
+      throw new Error(`Release cache directory not found: ${cacheDir || '<unspecified>'} (set --cache-dir or GODOTCSX_CACHE_DIR).`);
+    }
+
+    // Check if local managed files were modified without --force BEFORE doing anything
+    if (!force) {
+      for (const [relPath] of Object.entries(ownership.files || {})) {
+        assertManagedWriteAllowed(projectDir, relPath, ownership, false);
+      }
+    }
+
+    const sumsPath = path.join(cacheDir, 'SHA256SUMS.txt');
+    const sums = parseSha256Sums(sumsPath);
+
+    const needsToolchainExtract = !fs.existsSync(path.join(projectDir, 'libs', 'godotcsx', 'prebuilt', 'toolchain-manifest.json'));
+    const requiredArchives = [];
+    if (needsToolchainExtract && (sums.has('godotcsx-toolchain.tar.gz') || fs.existsSync(path.join(cacheDir, 'godotcsx-toolchain.tar.gz')))) {
+      requiredArchives.push('godotcsx-toolchain.tar.gz');
+    }
+
+    const useAllArchive =
+      platforms.includes('windows') &&
+      platforms.includes('android') &&
+      platforms.includes('web') &&
+      sums.has('godotcsx-runtime-all-platforms.tar.gz') &&
+      fs.existsSync(path.join(cacheDir, 'godotcsx-runtime-all-platforms.tar.gz'));
+
+    if (useAllArchive) {
+      requiredArchives.push('godotcsx-runtime-all-platforms.tar.gz');
+    } else {
+      if (platforms.includes('windows')) requiredArchives.push('godotcsx-runtime-windows-x86_64.tar.gz');
+      if (platforms.includes('android')) requiredArchives.push('godotcsx-runtime-android.tar.gz');
+      if (platforms.includes('web')) requiredArchives.push('godotcsx-runtime-web-wasm.tar.gz');
+    }
+
+    // Mandatory SHA-256 verification BEFORE touching any file in projectDir!
+    const verifiedArchives = verifyCacheArchives(cacheDir, requiredArchives);
+
+    // Idempotent skip if same releaseTag already installed & unmodified
+    if (!force && !needsToolchainExtract && isPlatformAlreadyInstalledUnmodified(projectDir, ownership, platforms, releaseTag)) {
+      if (options.withStarter) {
+        cmdInit({
+          project: projectDir,
+          name: options.name,
+          withStarter: true,
+          allowOnlineNuget: Boolean(options.allowOnlineNuget),
+          skipRuntimeInstall: true,
+        });
+      }
+      return {
+        command: 'install-runtime',
+        mode: 'cache',
+        projectDir,
+        releaseTag,
+        cacheDir,
+        platforms,
+        force,
+        skipped: true,
+        installedCount: 0,
+        totalInstalledMB: 0,
+        verifiedArchives,
+        unitStandard: 'MB (1 MB = 1,048,576 bytes), ms',
+        elapsedMs: Date.now() - tStart,
+        installed: [],
+        warnings: [],
+        ownershipFile: path.join(projectDir, '.godotcsx', 'runtime-ownership.json'),
+      };
+    }
+
+    const installed = [];
+    const warnings = [];
+    const extractTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'godotcsx-rt-extract-'));
+
+    try {
+      if (needsToolchainExtract && requiredArchives.includes('godotcsx-toolchain.tar.gz')) {
+        extractTarGzToDir(path.join(cacheDir, 'godotcsx-toolchain.tar.gz'), projectDir);
+      }
+
+      const gdextSrc = fs.existsSync(path.join(projectDir, 'libs', 'godotcsx', 'native', 'godotcsx_runtime', 'godotcsx_runtime.gdextension.template'))
+        ? path.join(projectDir, 'libs', 'godotcsx', 'native', 'godotcsx_runtime', 'godotcsx_runtime.gdextension.template')
+        : NATIVE_GDEXT_TEMPLATE;
+      if (fs.existsSync(gdextSrc)) {
+        installed.push(copyManagedFile(
+          projectDir,
+          gdextSrc,
+          'addons/godotcsx_runtime/godotcsx_runtime.gdextension',
+          ownership,
+          force,
+          'common'
+        ));
+        ensureExtensionListRegistered(projectDir);
+      }
+
+      for (const archName of requiredArchives) {
+        if (archName === 'godotcsx-toolchain.tar.gz') continue;
+        extractTarGzToDir(path.join(cacheDir, archName), extractTmp);
+      }
+
+      if (platforms.includes('windows')) {
+        const winBinSrc = path.join(extractTmp, 'windows', 'addons', 'godotcsx_runtime', 'bin');
+        copyTreeManaged(projectDir, winBinSrc, 'addons/godotcsx_runtime/bin', ownership, force, 'windows', installed);
+        const winRtSrc = path.join(extractTmp, 'windows', 'runtime');
+        copyTreeManaged(projectDir, winRtSrc, '.godotcsx/runtime-cache/windows/runtime', ownership, force, 'windows', installed);
+        if (fs.existsSync(winRtSrc)) {
+          fs.mkdirSync(path.join(projectDir, '.godotcsx', 'bin'), { recursive: true });
+          for (const f of ['GodotCSX.Runtime.dll', 'GodotCSX.Runtime.runtimeconfig.json']) {
+            const s = path.join(winRtSrc, f);
+            if (fs.existsSync(s)) fs.copyFileSync(s, path.join(projectDir, '.godotcsx', 'bin', f));
+          }
+        }
+      }
+
+      if (platforms.includes('android')) {
+        const andBinSrc = path.join(extractTmp, 'android', 'addons', 'godotcsx_runtime', 'bin');
+        copyTreeManaged(projectDir, andBinSrc, 'addons/godotcsx_runtime/bin', ownership, force, 'android', installed);
+        const andMonoSrc = path.join(extractTmp, 'android', 'mono-runtime');
+        copyTreeManaged(projectDir, andMonoSrc, '.godotcsx/runtime-cache/android/mono-runtime', ownership, force, 'android', installed);
+        const andRtSrc = path.join(extractTmp, 'android', 'runtime');
+        copyTreeManaged(projectDir, andRtSrc, '.godotcsx/runtime-cache/android/runtime', ownership, force, 'android', installed);
+      }
+
+      if (platforms.includes('web')) {
+        const webRootSrc = path.join(extractTmp, 'web');
+        copyTreeManaged(projectDir, webRootSrc, '.godotcsx/runtime-cache/web', ownership, force, 'web', installed);
+        const tplManifestPath = path.join(projectDir, '.godotcsx', 'runtime-cache', 'web', 'template-manifest.json');
+        const tplWasmBr = path.join(projectDir, '.godotcsx', 'runtime-cache', 'web', 'template', 'godot.wasm.br');
+        const tplWasm = path.join(projectDir, '.godotcsx', 'runtime-cache', 'web', 'template', 'godot.wasm');
+        if (fs.existsSync(tplManifestPath) && fs.existsSync(tplWasmBr)) {
+          const manifest = JSON.parse(fs.readFileSync(tplManifestPath, 'utf8'));
+          installed.push(writeManagedJson(
+            projectDir,
+            'export_templates/web-full/web-template-info.json',
+            {
+              schemaVersion: 1,
+              managedBy: 'godotcsx-cli',
+              releaseTag,
+              profile: manifest.profile || 'full-engine-v3',
+              templateDir: '.godotcsx/runtime-cache/web',
+              godotWasmMB: fs.existsSync(tplWasm) ? toMB(fs.statSync(tplWasm).size) : 0,
+              godotWasmBrMB: toMB(fs.statSync(tplWasmBr).size),
+              godotWasmSha256: manifest.hashes?.godotWasmSha256 || null,
+              godotWasmBrSha256: manifest.hashes?.godotWasmBrSha256 || null,
+              installedAtUtc: new Date().toISOString(),
+            },
+            ownership,
+            force,
+            'web'
+          ));
+        }
+      }
+
+      ownership.releaseTag = releaseTag;
+      ownership.sourceMode = 'cache';
+      writeOwnershipFile(projectDir, ownership);
+
+      if (options.withStarter) {
+        cmdInit({
+          project: projectDir,
+          name: options.name,
+          withStarter: true,
+          allowOnlineNuget: Boolean(options.allowOnlineNuget),
+          skipRuntimeInstall: true,
+        });
+      }
+
+      const totalInstalledMB = Number(installed.reduce((acc, x) => acc + (x.sizeMB || 0), 0).toFixed(4));
+      return {
+        command: 'install-runtime',
+        mode: 'cache',
+        projectDir,
+        releaseTag,
+        cacheDir,
+        platforms,
+        force,
+        skipped: false,
+        installedCount: installed.length,
+        totalInstalledMB,
+        verifiedArchives,
+        unitStandard: 'MB (1 MB = 1,048,576 bytes), ms',
+        elapsedMs: Date.now() - tStart,
+        installed,
+        warnings,
+        ownershipFile: path.join(projectDir, '.godotcsx', 'runtime-ownership.json'),
+      };
+    } finally {
+      fs.rmSync(extractTmp, { recursive: true, force: true });
+    }
+  }
+
+  const templateDir = path.resolve(String(options.templateDir || DEFAULT_WEB_TEMPLATE_DIR));
   const installed = [];
   const warnings = [];
 
@@ -525,16 +979,7 @@ function cmdInstallRuntime(options) {
       force,
       'common'
     ));
-    const extListPath = path.join(projectDir, '.godot', 'extension_list.cfg');
-    const gdextRes = 'res://addons/godotcsx_runtime/godotcsx_runtime.gdextension';
-    fs.mkdirSync(path.dirname(extListPath), { recursive: true });
-    const existingLines = fs.existsSync(extListPath)
-      ? fs.readFileSync(extListPath, 'utf8').split(/\r?\n/).map(s => s.trim()).filter(Boolean)
-      : [];
-    if (!existingLines.includes(gdextRes)) {
-      existingLines.push(gdextRes);
-      fs.writeFileSync(extListPath, `${existingLines.join('\n')}\n`, 'utf8');
-    }
+    ensureExtensionListRegistered(projectDir);
   }
 
   if (platforms.includes('windows')) {
@@ -856,7 +1301,14 @@ function cmdInit(options) {
     enablePlugin,
   });
 
-  // 2. <Name>.csproj
+  // 2. <Name>.csproj + standalone offline NuGet.Config
+  const tcMode = detectToolchainMode(projectDir);
+  let nugetConfigPath = null;
+  if (tcMode.standalone) {
+    nugetConfigPath = writeStandaloneNugetConfig(projectDir, {
+      allowOnlineNuget: Boolean(options.allowOnlineNuget),
+    });
+  }
   const csprojPath = path.join(projectDir, `${safeName}.csproj`);
   if (!fs.existsSync(csprojPath) || force) {
     fs.writeFileSync(csprojPath, buildCsprojContent(projectDir, safeName), 'utf8');
@@ -865,8 +1317,27 @@ function cmdInit(options) {
   // 3. addons/godotcsx_editor/
   const editorAddonDir = writeEditorAddonToProject(projectDir);
 
-  // 4. addons/godotcsx_runtime/ (install host runtime if built locally)
-  const runtimeInstall = cmdInstallRuntime({ project: projectDir, platforms: 'host', force: true });
+  // 4. addons/godotcsx_runtime/ (install host runtime if built locally or via cache when provided)
+  let runtimeInstall = { installedCount: 0 };
+  if (!options.skipRuntimeInstall) {
+    const canInstallFromRepo = !tcMode.standalone;
+    const canInstallFromCache = Boolean(options.cacheDir || process.env.GODOTCSX_CACHE_DIR);
+    if (canInstallFromRepo || canInstallFromCache) {
+      runtimeInstall = cmdInstallRuntime({
+        project: projectDir,
+        platforms: options.platforms || 'host',
+        version: options.version,
+        cacheDir: options.cacheDir,
+        force: true,
+      });
+    } else if (fs.existsSync(NATIVE_GDEXT_TEMPLATE)) {
+      const own = readOwnershipFile(projectDir);
+      copyManagedFile(projectDir, NATIVE_GDEXT_TEMPLATE, 'addons/godotcsx_runtime/godotcsx_runtime.gdextension', own, true, 'common');
+      ensureExtensionListRegistered(projectDir);
+      writeOwnershipFile(projectDir, own);
+      runtimeInstall = { installedCount: 1 };
+    }
+  }
 
   // 5. .vscode/launch.json & .vscode/tasks.json (CoreCLR F5 debugging)
   const vscodeDir = path.join(projectDir, '.vscode');
@@ -920,6 +1391,8 @@ function cmdInit(options) {
       'dist/',
       'export_templates/',
       'godotcsx_android/',
+      'libs/godotcsx/',
+      '*.nupkg',
       '*.pdb',
       '*.keystore',
       '*.jks',
@@ -945,6 +1418,8 @@ function cmdInit(options) {
     projectDir,
     name: rawName,
     assemblyName: safeName,
+    standaloneMode: tcMode.standalone,
+    nugetConfigPath,
     csprojPath,
     editorAddonDir,
     withStarter,
@@ -1011,6 +1486,19 @@ function cmdUpgrade(options) {
     }
   }
 
+  // 2b. Standalone offline NuGet.Config refresh
+  const tcMode = detectToolchainMode(projectDir);
+  if (tcMode.standalone) {
+    actions.push({
+      target: 'NuGet.Config',
+      action: 'sync_standalone_nuget_config',
+      applied: !dryRun,
+    });
+    if (!dryRun) {
+      writeStandaloneNugetConfig(projectDir, { allowOnlineNuget: Boolean(options.allowOnlineNuget) });
+    }
+  }
+
   // 3. SDK reference & generated .g.cs include in .csproj (preserves all custom user sections!)
   let csprojPath = null;
   try {
@@ -1026,7 +1514,7 @@ function cmdUpgrade(options) {
       );
       xmlChanged = true;
     }
-    if (!xml.includes('GodotCSX.FullRuntime.csproj') && !xml.includes('GodotCSX.Runtime.dll')) {
+    if (!xml.includes('GodotCSX.FullRuntime.csproj') && !xml.includes('GodotCSX.Runtime.dll') && !xml.includes('Include="GodotCSX.Runtime"')) {
       xml = xml.replace(
         /<\/Project>/i,
         `  <ItemGroup>\n${formatCsprojReference(projectDir)}\n  </ItemGroup>\n</Project>`
@@ -1088,11 +1576,29 @@ function cmdDoctor(options) {
     if (gRes.status === 0) godotVersion = gRes.stdout.trim();
   }
 
-  const winRel = path.join(NATIVE_BIN_DIR, 'godotcsx_runtime.windows.template_release.x86_64.dll');
-  const winDbg = path.join(NATIVE_BIN_DIR, 'godotcsx_runtime.windows.template_debug.x86_64.dll');
-  const andArmRel = path.join(NATIVE_BIN_DIR, 'libgodotcsx_runtime.android.template_release.arm64.so');
-  const andX64Rel = path.join(NATIVE_BIN_DIR, 'libgodotcsx_runtime.android.template_release.x86_64.so');
-  const webTplWasmBr = path.join(DEFAULT_WEB_TEMPLATE_DIR, 'template', 'godot.wasm.br');
+  const projBinDir = projectDir ? path.join(projectDir, 'addons', 'godotcsx_runtime', 'bin') : '';
+  const pickFirstExisting = cands => cands.find(p => p && fs.existsSync(p)) || cands[0];
+
+  const winRel = pickFirstExisting([
+    projBinDir ? path.join(projBinDir, 'godotcsx_runtime.windows.template_release.x86_64.dll') : '',
+    path.join(NATIVE_BIN_DIR, 'godotcsx_runtime.windows.template_release.x86_64.dll'),
+  ]);
+  const winDbg = pickFirstExisting([
+    projBinDir ? path.join(projBinDir, 'godotcsx_runtime.windows.template_debug.x86_64.dll') : '',
+    path.join(NATIVE_BIN_DIR, 'godotcsx_runtime.windows.template_debug.x86_64.dll'),
+  ]);
+  const andArmRel = pickFirstExisting([
+    projBinDir ? path.join(projBinDir, 'libgodotcsx_runtime.android.template_release.arm64.so') : '',
+    path.join(NATIVE_BIN_DIR, 'libgodotcsx_runtime.android.template_release.arm64.so'),
+  ]);
+  const andX64Rel = pickFirstExisting([
+    projBinDir ? path.join(projBinDir, 'libgodotcsx_runtime.android.template_release.x86_64.so') : '',
+    path.join(NATIVE_BIN_DIR, 'libgodotcsx_runtime.android.template_release.x86_64.so'),
+  ]);
+  const webTplWasmBr = pickFirstExisting([
+    projectDir ? path.join(projectDir, '.godotcsx', 'runtime-cache', 'web', 'template', 'godot.wasm.br') : '',
+    path.join(DEFAULT_WEB_TEMPLATE_DIR, 'template', 'godot.wasm.br'),
+  ]);
 
   const winExportTpl = envProbe.templatesDir ? path.join(envProbe.templatesDir, 'windows_release_x86_64.exe') : null;
   const andExportTpl = envProbe.templatesDir ? path.join(envProbe.templatesDir, 'android_release.apk') : null;
@@ -1282,6 +1788,8 @@ function runSingleBuild(projectDir, configuration = 'Debug', options = {}) {
     '-o', stageOutDir,
     '-v', 'minimal',
     '--nologo',
+    '--disable-build-servers',
+    '-p:UseSharedCompilation=false',
   ];
   const buildRes = spawnSync(dotnetExe, buildArgs, { encoding: 'utf8', env });
   const combinedOut = `${buildRes.stdout || ''}\n${buildRes.stderr || ''}`.trim();
@@ -1327,16 +1835,20 @@ function runSingleBuild(projectDir, configuration = 'Debug', options = {}) {
   }
 
   // Stage GodotCSX.Runtime.dll + runtimeconfig.json if missing or outdated
-  const { rtDll, rtCfg } = ensureFullRuntimeBuilt(dotnetExe);
+  const { rtDll, rtCfg } = ensureFullRuntimeBuilt(dotnetExe, projectDir, stageOutDir);
   const dstRtDll = path.join(binDir, 'GodotCSX.Runtime.dll');
   const dstRtCfg = path.join(binDir, 'GodotCSX.Runtime.runtimeconfig.json');
   if (!options.skipHostRuntimeCopy || !fs.existsSync(dstRtDll)) {
-    try { fs.copyFileSync(rtDll, dstRtDll); } catch {}
-    try { fs.copyFileSync(rtCfg, dstRtCfg); } catch {}
+    if (path.resolve(rtDll) !== path.resolve(dstRtDll)) {
+      try { fs.copyFileSync(rtDll, dstRtDll); } catch {}
+    }
+    if (path.resolve(rtCfg) !== path.resolve(dstRtCfg)) {
+      try { fs.copyFileSync(rtCfg, dstRtCfg); } catch {}
+    }
   }
 
   // Run Roslyn MetadataGenerator to refresh .godotcsx/scripts-metadata.json
-  const metaDll = ensureMetadataGeneratorBuilt(dotnetExe);
+  const metaDll = ensureMetadataGeneratorBuilt(dotnetExe, projectDir);
   const metaRes = spawnSync(dotnetExe, [metaDll, '--project', projectDir, '--assembly-name', assemblyName], {
     encoding: 'utf8',
     env,
@@ -1714,9 +2226,7 @@ function cmdExportWindows(options) {
 
   // 5. Stage minimal bundled .NET 10 runtime (host/fxr/<latest> + shared/Microsoft.NETCore.App/<latest>)
   const dotnetExe = resolveDotnetExe();
-  const dotnetRoot = path.isAbsolute(dotnetExe)
-    ? path.dirname(dotnetExe)
-    : (process.env.DOTNET_ROOT || process.env.GODOTCSX_DOTNET_ROOT || '');
+  const dotnetRoot = resolveDotnetRootFromExe(dotnetExe);
   const stagedDotnetDir = path.join(outDir, 'dotnet-runtime');
   let dotnetRuntimeVersion = null;
   if (dotnetRoot && fs.existsSync(path.join(dotnetRoot, 'host', 'fxr')) && fs.existsSync(path.join(dotnetRoot, 'shared', 'Microsoft.NETCore.App'))) {
@@ -1820,8 +2330,19 @@ async function cmdExportAndroid(options) {
 // -----------------------------------------------------------------------------
 // Subcommand 10: export-web-h5
 // -----------------------------------------------------------------------------
+function resolveWebTemplateDirForProject(projectDir, explicitTemplateDir) {
+  if (explicitTemplateDir) return path.resolve(String(explicitTemplateDir));
+  const projCached = path.join(projectDir, '.godotcsx', 'runtime-cache', 'web');
+  if (fs.existsSync(path.join(projCached, 'template', 'godot.wasm.br'))) {
+    return projCached;
+  }
+  return DEFAULT_WEB_TEMPLATE_DIR;
+}
+
 function cmdExportWebH5(options) {
-  const result = exportWebH5Package(options);
+  const projectDir = path.resolve(String(options.project || ''));
+  const resolvedTpl = options.project ? resolveWebTemplateDirForProject(projectDir, options.templateDir) : options.templateDir;
+  const result = exportWebH5Package({ ...options, templateDir: resolvedTpl });
   return { command: 'export-web-h5', ...result };
 }
 
@@ -1868,7 +2389,7 @@ function cmdExportMiniGame(options) {
 
   const res = exportWebAndWeChatFull({
     project: projectDir,
-    templateDir: options.templateDir || DEFAULT_WEB_TEMPLATE_DIR,
+    templateDir: resolveWebTemplateDirForProject(projectDir, options.templateDir),
     outputDir: outDir,
     configuration: options.configuration || 'Release',
     skipDotnetBuild: Boolean(options.skipDotnetBuild),
@@ -2119,17 +2640,35 @@ function normalizeFlagOptions(flags) {
     godotBin: flags.godot,
     templateDir: flags['template-dir'],
     cliPath: flags['cli-path'],
+    cacheDir: flags['cache-dir'],
+    releaseTag: flags['release-tag'],
+    allowOnlineNuget: Boolean(flags['allow-online-nuget']),
+    skipRuntimeInstall: Boolean(flags['skip-runtime-install']),
   };
 }
 
+async function cmdPackRelease(options) {
+  const packagerPath = path.join(REPO_ROOT, 'tools', 'package-release', 'package-godotcsx-release.cjs');
+  if (!fs.existsSync(packagerPath)) {
+    throw new Error('pack-release is only available from the GodotCSX source repository.');
+  }
+  const { packageGodotCsxRelease } = require(packagerPath);
+  return packageGodotCsxRelease({
+    version: options.version,
+    releaseTag: options.releaseTag,
+    outputDir: options.out,
+    templateDir: options.templateDir,
+  });
+}
+
 function printUsage() {
-  console.log(`GodotCSX Commercial CLI v1.0 (100% MB / ms units, zero third-party deps)
+  console.log(`GodotCSX Commercial CLI v1.1 (100% MB / ms units, zero third-party deps)
 Usage: godotcsx <command> [options]
 
 Commands:
-  init              --project <dir> [--name <Name>] [--with-starter] [--no-enable-plugin] [--force]
-  install-runtime   --project <dir> [--platforms host|windows,android,web|all] [--force]
-  upgrade           --project <dir> [--dry-run]
+  init              --project <dir> [--name <Name>] [--with-starter] [--allow-online-nuget] [--no-enable-plugin] [--force]
+  install-runtime   --project <dir> [--platforms host|windows,android,web|all] [--version <tag>] [--cache-dir <dir>] [--with-starter] [--force]
+  upgrade           --project <dir> [--dry-run] [--allow-online-nuget]
   doctor            [--project <dir>] [--json]
   new-script        --project <dir> --name <ClassName> [--base Node3D] [--dir scripts] [--force]
   build             --project <dir> [--configuration Debug|Release] [--watch]
@@ -2141,6 +2680,7 @@ Commands:
   hotupdate-build   --project <dir> --version <ver> [--version-code <int>] [--target windows|android|web|minigame|all] [--patch-assets <dir>] --out <dir>
   audit-minigame    --project <dir> [--minigame-dir <dir>] [--platform wechat] [--fail-on-error] [--json]
   open-devtools     --project <dir> [--minigame-dir <dir>] --platform wechat [--dry-run]
+  pack-release      [--version 1.1.0] [--release-tag v1.1.0] --out <dir>
 `);
 }
 
@@ -2226,6 +2766,11 @@ async function runCli(argv) {
       console.log(JSON.stringify(res, null, 2));
       return res;
     }
+    case 'pack-release': {
+      const res = await cmdPackRelease(opts);
+      console.log(JSON.stringify(res, null, 2));
+      return res;
+    }
     default:
       throw new Error(`Unknown command '${command}'. Run 'godotcsx help' for usage.`);
   }
@@ -2244,8 +2789,14 @@ if (require.main === module) {
 
 module.exports = {
   STAGE3_SUBCOMMANDS,
+  STAGE4_SUBCOMMANDS,
+  ALL_SUBCOMMANDS,
   MANAGED_EXCLUDE_RULES,
   sanitizeIdentifier,
+  detectToolchainMode,
+  writeStandaloneNugetConfig,
+  parseSha256Sums,
+  verifyCacheArchives,
   parseCliArgs,
   parseMsbuildDiagnostics,
   parseTscnNodes,
@@ -2266,5 +2817,6 @@ module.exports = {
   cmdHotUpdateBuild,
   cmdAuditMiniGame,
   cmdOpenDevTools,
+  cmdPackRelease,
   runCli,
 };

@@ -13,12 +13,18 @@
 # Native and Web build outputs
 build/
 dist/
+release/
 artifacts/
+libs/godotcsx/
+**/libs/godotcsx/
 .godotcsx/
 **/.godotcsx/
 **/addons/godotcsx_runtime/bin/**
 *.pck
 *.wasm
+*.wasm.br
+*.nupkg
+*.tar.gz
 *.a
 *.lib
 *.dll

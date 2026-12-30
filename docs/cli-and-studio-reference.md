@@ -4,28 +4,33 @@
 
 ---
 
-## 1. `godotcsx-cli` 全部 13 个商业子命令速查
+## 1. `godotcsx-cli` 全部 15 个商业子命令速查
 
-CLI 入口：`npm run godotcsx -- <command> [options]`（或 `node tools/godotcsx-cli/godotcsx-cli.cjs <command> [options]`）。所有命令默认输出结构化 JSON，零第三方 `npm` 依赖，可直接集成进 CI/CD 与编辑器插件。
+CLI 入口：
+- **源码仓库模式**：`npm run godotcsx -- <command> [options]`（或 `node tools/godotcsx-cli/godotcsx-cli.cjs <command> [options]`）；
+- **独立工程模式（`v1.1.0`）**：`node ./libs/godotcsx/tools/godotcsx-cli/godotcsx-cli.cjs <command> [options]`（完全脱离源码仓库，支持离线 NuGet 与缓存运行库）。
+
+所有命令默认输出结构化 JSON，零第三方 `npm` 依赖，可直接集成进 CI/CD 与编辑器插件（其中 `STAGE3_SUBCOMMANDS` 保持 14 项向后兼容，`STAGE4_SUBCOMMANDS` 新增 `pack-release`，合计 `ALL_SUBCOMMANDS` 共 15 项）。
 
 ### 1.1 子命令总览表
 
 | # | 子命令 | 核心作用 | 关键参数 |
 | :-: | :--- | :--- | :--- |
-| 1 | **`init`** | 初始化完整引擎无限制 C# 工程（`project.godot`、`.csproj`、`.vscode/` F5 调试配置、防虚胖 `export_presets.cfg`、`godotcsx.minigame.json`、`GodotCSX Studio` 插件） | `--project <dir>` `[--name <Name>]` `[--with-starter]` `[--no-enable-plugin]` `[--force]` |
-| 2 | **`install-runtime`** | 按平台安装受管原生运行库与 Web 静态模板元信息，并写入 `.godotcsx/runtime-ownership.json`（防误覆盖用户修改文件） | `--project <dir>` `[--platforms host\|windows,android,web\|all]` `[--force]` |
-| 3 | **`upgrade`** | 升级编辑器插件、`godotcsx_runtime.gdextension`、`.csproj` SDK 引用与导出排除规则，**100% 保留用户脚本与场景** | `--project <dir>` `[--dry-run]` |
-| 4 | **`doctor`** | 一键体检 Node.js、`.NET 10`、Godot `4.6.2`、PC/Android/Web 运行库、官方导出模板、Android NDK/JDK/Build-Tools 与微信开发者工具 | `[--project <dir>]` `[--json]` |
+| 1 | **`init`** | 初始化完整引擎无限制 C# 工程（`project.godot`、`.csproj`、独立模式下的离线 `NuGet.Config`、`.vscode/` F5 调试配置、防虚胖 `export_presets.cfg`、`godotcsx.minigame.json`、`GodotCSX Studio` 插件） | `--project <dir>` `[--name <Name>]` `[--with-starter]` `[--allow-online-nuget]` `[--version <tag>]` `[--cache-dir <dir>]` `[--no-enable-plugin]` `[--force]` |
+| 2 | **`install-runtime`** | 按平台安装受管原生运行库与 Web 静态模板元信息（独立缓存模式下先按 `SHA256SUMS.txt` 强校验再解压，同版本未修改自动 `skipped: true`），并写入 `.godotcsx/runtime-ownership.json` | `--project <dir>` `[--platforms host\|windows,android,web\|all]` `[--version <tag>]` `[--cache-dir <dir>]` `[--with-starter]` `[--force]` |
+| 3 | **`upgrade`** | 升级编辑器插件、`godotcsx_runtime.gdextension`、`.csproj` SDK / NuGet 引用、离线 `NuGet.Config` 与防虚胖导出排除规则，**100% 保留用户脚本与场景** | `--project <dir>` `[--allow-online-nuget]` `[--dry-run]` |
+| 4 | **`doctor`** | 一键体检 Node.js、`.NET 10`、Godot `4.6.2`、PC/Android/Web 运行库（兼容工程本地 `.godotcsx/runtime-cache/`）、官方导出模板、Android NDK/JDK/Build-Tools 与微信开发者工具 | `[--project <dir>]` `[--json]` |
 | 5 | **`new-script`** | 生成带 `[Export]` 与生命周期骨架的强类型 C# 13 脚本 | `--project <dir>` `--name <ClassName>` `[--base Node3D]` `[--dir scripts]` `[--force]` |
-| 6 | **`build`** | 编译 `<Game>.csproj`、拷贝 `.dll`/`.pdb` 并运行 Roslyn `MetadataGenerator`；加 `--watch` 开启保存自动增量编译与运行期保状态 HMR | `--project <dir>` `[--configuration Debug\|Release]` `[--watch]` |
+| 6 | **`build`** | 编译 `<Game>.csproj`（禁用构建后台服务防编辑器管道阻塞）、拷贝 `.dll`/`.pdb` 并运行 Roslyn `MetadataGenerator`（独立模式直调预编译程序集）；加 `--watch` 开启保存自动增量编译与运行期保状态 HMR | `--project <dir>` `[--configuration Debug\|Release]` `[--watch]` |
 | 7 | **`codegen`** | 扫描工程内全部 `.tscn` 场景，生成 `.godotcsx/generated/SceneNodes.g.cs` 强类型节点路径与 `Get<Node>()` 访问器 | `--project <dir>` `[--skip-build]` |
-| 8 | **`export-windows`** | 基于官方 Godot 4.6.2 模板导出 Windows x86_64 独立 `.exe` + `.pck` + `GDExtension` + 自包含 `.NET 10` 运行时与 `distribution.json` | `--project <dir>` `--out <dir>` `[--name <Exe>]` `[--configuration Release\|Debug]` `[--write-report]` |
-| 9 | **`export-android`** | 基于官方模板导出 `arm64` / `x86_64` 双架构 `16 KB` 页对齐签名 `.apk`，自动执行 `apksigner` v2/v3 验签与防泄漏审计 | `--project <dir>` `--out <apk>` `[--archs arm64\|arm64,x86_64]` `[--package-name <id>]` `[--write-report]` |
-| 10 | **`export-web-h5`** | 导出严格 CSP（零内联、零 `eval`）WebGL2 流式 H5 包（支持 5 大渠道、Brotli/Gzip 预压缩、服务器配置与一键上传 ZIP） | `--project <dir>` `[--channel standard\|itch\|poki\|discord\|telegram]` `[--compression br-gz\|gz\|br\|none]` `[--max-dpr 2]` `[--scale-mode responsive\|fit-landscape\|fit-portrait]` `--out <dir>` `[--zip]` |
+| 8 | **`export-windows`** | 基于官方 Godot 4.6.2 模板导出 Windows x86_64 独立 `.exe` + `.pck` + `GDExtension` + 自包含 `.NET 10` 运行时与 `distribution.json`（自动剔除 `libs/godotcsx/**` 与 `*.nupkg`） | `--project <dir>` `--out <dir>` `[--name <Exe>]` `[--configuration Release\|Debug]` `[--write-report]` |
+| 9 | **`export-android`** | 基于官方模板导出 `arm64` / `x86_64` 双架构 `16 KB` 页对齐签名 `.apk`（支持从 `.godotcsx/runtime-cache/android/` 全离线组装），自动执行 `apksigner` v2/v3 验签与防泄漏审计 | `--project <dir>` `--out <apk>` `[--archs arm64\|arm64,x86_64]` `[--package-name <id>]` `[--write-report]` |
+| 10 | **`export-web-h5`** | 导出严格 CSP（零内联、零 `eval`）WebGL2 流式 H5 包（支持 5 大渠道、Brotli/Gzip 预压缩、服务器配置与一键上传 ZIP，支持离线读取 `.godotcsx/runtime-cache/web/`） | `--project <dir>` `[--channel standard\|itch\|poki\|discord\|telegram]` `[--compression br-gz\|gz\|br\|none]` `[--max-dpr 2]` `[--scale-mode responsive\|fit-landscape\|fit-portrait]` `--out <dir>` `[--zip]` |
 | 11 | **`export-minigame`** | 导出完整引擎微信小游戏工程（支持本地分包与 `--remote-url` CDN 持久化缓存双模式，零 WASM 重编） | `--project <dir>` `--platform wechat` `[--out <dir>]` `[--orientation landscape\|portrait]` `[--app-id <id>]` `[--remote-url <url>]` `[--use-saved-profile]` |
 | 12 | **`hotupdate-build`** | 构建跨平台双槽 C# `.dll` + 可选 `patch.pck` 热更新补丁包与四端 SHA-256 清单 | `--project <dir>` `--version <ver>` `[--version-code <int>]` `[--target windows\|android\|web\|minigame\|all]` `[--patch-assets <dir>]` `--out <dir>` |
-| 13a | **`audit-minigame`** | 体检微信小游戏 `MB` 包体配额、GDPC `.pck` Top-10 大文件归因、敏感/调试文件泄漏与移动端 `ETC2/ASTC` 贴图防黑块风险 | `--project <dir>` `[--minigame-dir <dir>]` `[--platform wechat]` `[--fail-on-error]` `[--json]` |
-| 13b | **`open-devtools`** | 调起本机微信开发者工具打开已导出的小游戏工程（支持 `--dry-run` 预检命令行参数） | `--project <dir>` `[--minigame-dir <dir>]` `--platform wechat` `[--dry-run]` |
+| 13 | **`audit-minigame`** | 体检微信小游戏 `MB` 包体配额、GDPC `.pck` Top-10 大文件归因、敏感/调试文件泄漏与移动端 `ETC2/ASTC` 贴图防黑块风险 | `--project <dir>` `[--minigame-dir <dir>]` `[--platform wechat]` `[--fail-on-error]` `[--json]` |
+| 14 | **`open-devtools`** | 调起本机微信开发者工具打开已导出的小游戏工程（支持 `--dry-run` 预检命令行参数） | `--project <dir>` `[--minigame-dir <dir>]` `--platform wechat` `[--dry-run]` |
+| 15 | **`pack-release`** | （`v1.1.0` 新增 · 源码仓库）一键打包全套独立发行资产：`GodotCSX.Runtime.<ver>.nupkg`、`godotcsx-addon.zip`、`godotcsx-assetlib.zip`、`godotcsx-toolchain.tar.gz`、分平台/全平台运行库 `.tar.gz`、`SHA256SUMS.txt` 与 `release-manifest.json`（亦可运行 `npm run package:release`） | `[--version 1.1.0]` `[--release-tag v1.1.0]` `[--out release/v1.1.0]` |
 
 ### 1.2 常用命令组合示例
 
@@ -48,7 +53,7 @@ npm run godotcsx -- audit-minigame --project samples/squash-the-creeps-3d --mini
 
 ## 2. `GodotCSX Studio` 编辑器工作台与全平台发布中心
 
-启用工程插件 **项目设置 -> 插件 -> `GodotCSX Studio`**（`addons/godotcsx_editor/plugin.cfg`）后，官方原版 Godot 4.6.2 编辑器即获得与 `GodotTSX Studio` 对齐的完整可视化研发工作台（中英文随编辑器语言自动切换）：
+启用工程插件 **项目设置 -> 插件 -> `GodotCSX Studio`**（`addons/godotcsx_editor/plugin.cfg`）后，官方原版 Godot 4.6.2 编辑器即获得与 `GodotTSX Studio` 对齐的完整可视化研发工作台（中英文随编辑器语言自动切换，亦可在项目设置 `godotcsx/editor/language` 显式设为 `"auto"` / `"zh"` / `"en"`；CLI 路径解析自动优先选择独立工程内的 `libs/godotcsx/tools/godotcsx-cli/godotcsx-cli.cjs`）：
 
 ```text
 GodotCSX Studio (addons/godotcsx_editor/)
@@ -57,21 +62,26 @@ GodotCSX Studio (addons/godotcsx_editor/)
 │   ├── Build C#               # 增量编译 .csproj + 刷新 Roslyn 元数据（不锁 DLL）
 │   ├── Watch HMR              # 一键启停后台 --watch 实时保状态热重载
 │   ├── Doctor                 # 一键运行全栈环境体检并输出诊断日志
+│   ├── Installer              # 打开 760 × 540 一键安装与环境向导
 │   ├── Open Build & Export    # 打开 1060 × 700 独立全平台构建发布中心窗口
 │   └── BuildLogView           # 实时展示编译耗时 (ms)、产物大小 (MB) 与文件行号错误定位
 ├── F5 运行前自动编译钩子 (_build() -> bool)
 │   ├── 按 F5 运行前自动执行 C# 增量编译
 │   └── 编译存在语法/类型错误时自动阻断启动，并在底部日志高亮定位 `脚本.cs(行,列)`
+├── 一键安装与环境向导窗口 (760 × 540 · godotcsx_installer_wizard.gd)
+│   ├── 零预装 libs/godotcsx 即可启动：纯 GDScript 解析并按 FileAccess.get_sha256() 强校验缓存目录 SHA256SUMS.txt
+│   ├── 一键解压 godotcsx-toolchain.tar.gz -> 初始化离线 NuGet.Config/.csproj -> 安装所选三端运行库 -> 离线编译 -> doctor
+│   └── 仅在真实 GUI 编辑器且缺失运行库时延迟自动弹出（无头 --headless 模式绝不弹窗阻塞）
 ├── 独立全平台构建发布中心窗口 (1060 × 700)
 │   ├── 左侧搜索框 + 5 平台导航：Windows x64 / Android APK / WebGL2 & Overseas H5 / WeChat MiniGame / C# HotUpdate
 │   ├── 右侧动态参数表单 + 一键导出 / 体检 / 调起微信开发者工具
 │   └── 配置自动持久化至 .godotcsx/export-profiles.json（关闭重开自动回填）
 └── GodotCSXUniversalExporter (EditorExportPlugin)
-    ├── 自动剔除 bin/、obj/、.godotcsx/、addons/godotcsx_editor/、*.pdb、*.keystore、*.jks、*.key
+    ├── 自动剔除 libs/godotcsx/**、*.nupkg、NuGet.Config、bin/、obj/、.godotcsx/、addons/godotcsx_editor/、*.pdb、*.keystore、*.jks、*.key
     └── 按目标平台智能剔除跨平台原生库（如导出 Windows 时剥离 Android .so，导出 Web 时剥离所有桌面/移动原生库）
 ```
 
-> 也可随时通过编辑器顶部菜单 **项目 -> 工具 -> GodotCSX: 打开构建与全平台发布中心...** 打开 `1060 × 700` 发布中心窗口。
+> 也可随时通过编辑器顶部菜单 **项目 -> 工具 -> GodotCSX: 一键安装与环境向导 (Installer)...** 或 **GodotCSX: 打开构建与全平台发布中心...** 打开对应窗口。
 
 ---
 

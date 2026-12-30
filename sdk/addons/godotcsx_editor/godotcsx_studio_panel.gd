@@ -5,10 +5,12 @@ const I18n := preload("res://addons/godotcsx_editor/godotcsx_i18n.gd")
 
 var _cli_runner: Callable = Callable()
 var _open_export_center_cb: Callable = Callable()
+var _open_installer_cb: Callable = Callable()
 var _new_script_btn: Button
 var _build_btn: Button
 var _watch_btn: Button
 var _doctor_btn: Button
+var _installer_btn: Button
 var _export_center_btn: Button
 var _script_name_edit: LineEdit
 var _script_base_opt: OptionButton
@@ -32,6 +34,10 @@ func set_cli_runner(cb: Callable) -> void:
 
 func set_open_export_center_callback(cb: Callable) -> void:
 	_open_export_center_cb = cb
+
+
+func set_open_installer_callback(cb: Callable) -> void:
+	_open_installer_cb = cb
 
 
 func _build_ui() -> void:
@@ -75,6 +81,12 @@ func _build_ui() -> void:
 	_doctor_btn.text = I18n.t("环境体检 (Doctor)", "Doctor")
 	_doctor_btn.pressed.connect(_on_doctor_pressed)
 	top_bar.add_child(_doctor_btn)
+
+	_installer_btn = Button.new()
+	_installer_btn.name = "InstallerButton"
+	_installer_btn.text = I18n.t("安装向导 (Installer)", "Installer")
+	_installer_btn.pressed.connect(_on_open_installer_pressed)
+	top_bar.add_child(_installer_btn)
 
 	var spacer := Control.new()
 	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -236,3 +248,8 @@ func _on_watch_toggled(enabled: bool) -> void:
 func _on_open_export_center_pressed() -> void:
 	if _open_export_center_cb.is_valid():
 		_open_export_center_cb.call()
+
+
+func _on_open_installer_pressed() -> void:
+	if _open_installer_cb.is_valid():
+		_open_installer_cb.call()
